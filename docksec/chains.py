@@ -17,9 +17,16 @@ the shapes these rules miss, and explaining impact in context. It is not load
 bearing for the detection itself.
 """
 
-from typing import Dict, List, Optional
+import posixpath
+from typing import Dict, List, Optional, Tuple
 
 from docksec.enums import Severity
+
+# Sensitive host paths that expose host credentials, configuration, or kernel
+# interfaces when bind-mounted into a container. "/" matches only the root mount
+# itself; the others also match subpaths (except /var/run/docker.sock, which is
+# handled separately by chain-exposed-escape-path).
+SENSITIVE_HOST_PREFIXES = ("/etc", "/root", "/var/run", "/proc", "/sys")
 
 # Ports whose exposure means the service speaks a protocol worth attacking
 # directly: databases, caches, brokers, admin interfaces.
@@ -119,6 +126,76 @@ def _is_internet_facing(config: Dict) -> bool:
     return False
 
 
+def _is_root_user(config: Dict) -> bool:
+    """Return True when a service has no non-root user configured."""
+    user = config.get("user")
+    if user is None:
+        return True
+    return str(user).strip().lower() in ("", "0", "0:0", "root", "root:root")
+
+
+def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
+    """Return ``(host_source, read_only)`` for a host bind mount, else ``None``."""
+    if isinstance(entry, dict):
+        vol_type = str(entry.get("type") or "").strip().lower()
+        if vol_type and vol_type != "bind":
+            return None
+        source = str(entry.get("source") or "").strip()
+        if not source.startswith("/"):
+            return None
+        return source, bool(entry.get("read_only"))
+
+    text = str(entry).strip()
+    if ":" not in text:
+        return None
+    parts = text.split(":")
+    source = parts[0].strip()
+    if not source.startswith("/"):
+        return None
+    read_only = False
+    if len(parts) >= 3:
+        modes = {m.strip().lower() for m in parts[2].split(",") if m.strip()}
+        read_only = "ro" in modes
+    return source, read_only
+
+
+def _normalize_posix_path(path: str) -> str:
+    """Normalize redundant slashes and dot segments while keeping POSIX roots."""
+    collapsed = posixpath.normpath("/" + path.lstrip("/"))
+    return "/" if collapsed == "//" else collapsed
+
+
+def _is_sensitive_host_path(source: str) -> bool:
+    """Return True for sensitive host paths, excluding the Docker socket."""
+    normalized = _normalize_posix_path(source)
+    # Docker socket mounts fall under /var/run, but chain-exposed-escape-path
+    # already covers them on internet-facing services.
+    if normalized == "/var/run/docker.sock" or normalized.startswith("/var/run/docker.sock/"):
+        return False
+    if normalized == "/":
+        return True
+    return any(
+        normalized == prefix or normalized.startswith(prefix + "/")
+        for prefix in SENSITIVE_HOST_PREFIXES
+    )
+
+
+def _sensitive_host_mounts(config: Dict) -> List[Dict]:
+    """Return sensitive host bind mounts for a service as ``{path, read_only}``."""
+    volumes = config.get("volumes")
+    if not isinstance(volumes, list):
+        return []
+    mounts = []
+    for entry in volumes:
+        parsed = _parse_volume(entry)
+        if not parsed:
+            continue
+        source, read_only = parsed
+        if _is_sensitive_host_path(source):
+            mounts.append({"path": _normalize_posix_path(source), "read_only": read_only})
+    return mounts
+
+
 def _chain(chain_id, title, severity, services, finding_ids, narrative, fix) -> Dict:
     return {
         "chain_id": chain_id,
@@ -161,6 +238,8 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                     "service_type": SENSITIVE_SERVICE_PORTS[port],
                     "public": not bound_locally,
                 })
+        volumes = config.get("volumes")
+        volume_list = volumes if isinstance(volumes, list) else []
         view[name] = {
             "config": config,
             "networks": set(_service_networks(config)),
@@ -169,9 +248,10 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "internet_facing": _is_internet_facing(config),
             "privileged": bool(config.get("privileged")),
             "socket_mounted": any(
-                "/var/run/docker.sock" in str(v) for v in (config.get("volumes") or [])
+                "/var/run/docker.sock" in str(v) for v in volume_list
             ),
-            "root_user": "user" not in config,
+            "sensitive_host_mounts": _sensitive_host_mounts(config),
+            "root_user": _is_root_user(config),
         }
 
     chains: List[Dict] = []
@@ -219,6 +299,68 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 f"container boundary provides no containment.",
                 f"Remove the {'socket mount' if data['socket_mounted'] else 'privileged flag'} "
                 f"first - it is what turns a service compromise into a host compromise.",
+            ))
+
+        # Chain 4: internet-facing service with a sensitive host bind mount.
+        # Already covered by chain-exposed-escape-path when the service is
+        # privileged or mounts the Docker socket; emitting both on the same
+        # service would report two host-compromise chains for one exposure.
+        if (
+            data["internet_facing"]
+            and data["sensitive_host_mounts"]
+            and not (data["privileged"] or data["socket_mounted"])
+        ):
+            paths = list(dict.fromkeys(m["path"] for m in data["sensitive_host_mounts"]))
+            path_list = ", ".join(paths)
+            has_writable = any(not m["read_only"] for m in data["sensitive_host_mounts"])
+            is_critical = has_writable and data["root_user"]
+            severity = Severity.CRITICAL.value if is_critical else Severity.HIGH.value
+            exposure_finding = (
+                "compose-host-network"
+                if (
+                    data["config"].get("network_mode") == "host"
+                    and not data["config"].get("ports")
+                )
+                else "compose-port-bound-all-interfaces"
+            )
+            if is_critical:
+                access_detail = (
+                    f"mounts {path_list} writable as root. Remote code execution in "
+                    f"this service can read host secrets and write host files such as "
+                    f"SSH keys, cron jobs, or systemd units directly."
+                )
+                fix = (
+                    f"Remove the host mount ({paths[0]}), or mount only the specific "
+                    f"path needed read-only (:ro) and set a non-root 'user:'."
+                )
+            elif has_writable:
+                access_detail = (
+                    f"mounts {path_list} writable as a non-root user. Remote code "
+                    f"execution in this service can read or modify host files "
+                    f"accessible to that UID."
+                )
+                fix = (
+                    f"Remove the host mount ({paths[0]}), or mount only the specific "
+                    f"path needed read-only (:ro)."
+                )
+            else:
+                access_detail = (
+                    f"mounts {path_list} read-only. While read-only blocks direct "
+                    f"writes, remote code execution in this service can still read "
+                    f"sensitive host files or credentials."
+                )
+                fix = (
+                    f"Remove the host mount ({paths[0]}), or mount only the specific "
+                    f"subpath needed and drop external port exposure."
+                )
+            chains.append(_chain(
+                "chain-exposed-host-mount",
+                f"'{name}' is internet-facing and bind-mounts sensitive host path {path_list}",
+                severity,
+                [name],
+                ["compose-sensitive-host-mount", exposure_finding],
+                f"'{name}' accepts connections from outside the host and {access_detail}",
+                fix,
             ))
 
     # Chain 3: lateral movement. An internet-facing service shares a network

@@ -168,6 +168,149 @@ class TestLateralMovement(unittest.TestCase):
         )
 
 
+class TestExposedHostMount(unittest.TestCase):
+    """An internet-facing service that bind-mounts a sensitive host path."""
+
+    def test_writable_mount_as_root_is_critical(self):
+        found = chains.detect(_stack({
+            "web": {
+                "image": "nginx",
+                "ports": ["80:80"],
+                "volumes": ["/etc:/host_etc"],
+            }
+        }))
+        host_mounts = [c for c in found if c["chain_id"] == "chain-exposed-host-mount"]
+        self.assertEqual(len(host_mounts), 1)
+        self.assertEqual(host_mounts[0]["severity"], "CRITICAL")
+        self.assertEqual(host_mounts[0]["services"], ["web"])
+        self.assertIn("compose-sensitive-host-mount", host_mounts[0]["finding_ids"])
+        self.assertIn("/etc", host_mounts[0]["title"])
+
+    def test_readonly_mount_as_root_is_high(self):
+        found = chains.detect(_stack({
+            "web": {
+                "image": "nginx",
+                "ports": ["80:80"],
+                "volumes": ["/etc:/host_etc:ro"],
+            }
+        }))
+        host_mounts = [c for c in found if c["chain_id"] == "chain-exposed-host-mount"]
+        self.assertEqual(len(host_mounts), 1)
+        self.assertEqual(host_mounts[0]["severity"], "HIGH")
+
+    def test_writable_mount_with_non_root_user_is_high(self):
+        found = chains.detect(_stack({
+            "web": {
+                "image": "nginx",
+                "user": "1000:1000",
+                "ports": ["80:80"],
+                "volumes": ["/root/.ssh:/keys"],
+            }
+        }))
+        host_mounts = [c for c in found if c["chain_id"] == "chain-exposed-host-mount"]
+        self.assertEqual(len(host_mounts), 1)
+        self.assertEqual(host_mounts[0]["severity"], "HIGH")
+
+    def test_long_syntax_bind_mount_is_detected(self):
+        found = chains.detect(_stack({
+            "web": {
+                "image": "nginx",
+                "ports": ["80:80"],
+                "volumes": [
+                    {"type": "bind", "source": "/proc", "target": "/host_proc", "read_only": True}
+                ],
+            }
+        }))
+        host_mounts = [c for c in found if c["chain_id"] == "chain-exposed-host-mount"]
+        self.assertEqual(len(host_mounts), 1)
+        self.assertEqual(host_mounts[0]["severity"], "HIGH")
+
+    def test_root_filesystem_mount_is_critical(self):
+        found = chains.detect(_stack({
+            "web": {
+                "image": "nginx",
+                "ports": ["80:80"],
+                "volumes": ["/:/host"],
+            }
+        }))
+        host_mounts = [c for c in found if c["chain_id"] == "chain-exposed-host-mount"]
+        self.assertEqual(len(host_mounts), 1)
+        self.assertEqual(host_mounts[0]["severity"], "CRITICAL")
+
+    def test_not_internet_facing_is_not_a_chain(self):
+        found = chains.detect(_stack({
+            "worker": {
+                "image": "alpine",
+                "volumes": ["/etc:/host_etc"],
+            }
+        }))
+        self.assertEqual(found, [])
+
+    def test_localhost_only_port_is_not_a_chain(self):
+        found = chains.detect(_stack({
+            "web": {
+                "image": "nginx",
+                "ports": ["127.0.0.1:8080:80"],
+                "volumes": ["/etc:/host_etc"],
+            }
+        }))
+        self.assertEqual(found, [])
+
+    def test_named_volume_and_non_sensitive_paths_do_not_fire(self):
+        found = chains.detect(_stack({
+            "web": {
+                "image": "nginx",
+                "ports": ["80:80"],
+                "volumes": [
+                    "appdata:/var/lib/app",
+                    "./data:/app/data",
+                    "/srv/appdata:/data:ro",
+                    "/etcetera:/app",
+                    {"type": "volume", "source": "mydata", "target": "/etc"},
+                ],
+            }
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-exposed-host-mount"], []
+        )
+
+    def test_does_not_duplicate_exposed_escape_path(self):
+        """Docker socket and privileged services are already covered by
+        chain-exposed-escape-path on the same service."""
+        found = chains.detect(_stack({
+            "sock_web": {
+                "image": "nginx",
+                "ports": ["80:80"],
+                "volumes": ["/var/run/docker.sock:/var/run/docker.sock"],
+            },
+            "priv_web": {
+                "image": "nginx",
+                "ports": ["81:80"],
+                "privileged": True,
+                "volumes": ["/etc:/host_etc"],
+            },
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-exposed-host-mount"], []
+        )
+        escape = [c for c in found if c["chain_id"] == "chain-exposed-escape-path"]
+        self.assertEqual(len(escape), 2)
+
+    def test_multiple_sensitive_mounts_emit_single_chain_for_service(self):
+        found = chains.detect(_stack({
+            "web": {
+                "image": "nginx",
+                "ports": ["80:80"],
+                "volumes": ["/etc:/host_etc:ro", "/sys:/host_sys"],
+            }
+        }))
+        host_mounts = [c for c in found if c["chain_id"] == "chain-exposed-host-mount"]
+        self.assertEqual(len(host_mounts), 1)
+        self.assertEqual(host_mounts[0]["severity"], "CRITICAL")
+        self.assertIn("/etc", host_mounts[0]["title"])
+        self.assertIn("/sys", host_mounts[0]["title"])
+
+
 class TestChainQuality(unittest.TestCase):
     def test_chains_are_ordered_most_severe_first(self):
         found = chains.detect(_stack({
