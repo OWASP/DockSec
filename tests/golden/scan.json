@@ -13,6 +13,7 @@
     "scan_time": "2026-01-01T00:00:00",
     "score_version": 2
   },
+  "schema_version": 1,
   "severity_counts": {
     "CRITICAL": 1,
     "HIGH": 3,

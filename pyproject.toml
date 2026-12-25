@@ -52,6 +52,8 @@ dev = [
     "flake8",
     "mypy",
     "ruff",
+    "jsonschema",
+    "types-jsonschema",
 ]
 
 [project.scripts]

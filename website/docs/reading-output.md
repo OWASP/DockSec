@@ -93,3 +93,11 @@ to make CI treat any gap as fatal.
 | `--json` | Full payload on stdout; human output goes to stderr |
 | `--sarif` | SARIF 2.1.0, including EPSS and priority per result |
 | `--sbom` | CycloneDX SBOM of the scanned image |
+
+The `--json` payload and the JSON report carry a `schema_version`, and their
+shape is published as a
+[JSON Schema](https://github.com/OWASP/DockSec/blob/main/docs/docksec-output-schema.json).
+The version is bumped only for a breaking change, such as a renamed key. New
+keys can appear without a bump, so ignore the ones you do not recognise. The
+[full rule](https://github.com/OWASP/DockSec/blob/main/README.md#output-schema-and-versioning)
+is in the README.

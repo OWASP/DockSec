@@ -110,9 +110,11 @@ class TestJsonPayloadGolden(unittest.TestCase):
 
     def test_json_payload(self):
         from docksec import epss as epss_mod
+        from docksec.report_generator import SCHEMA_VERSION
         from docksec.score_calculator import SCORE_VERSION
 
         payload = {
+            "schema_version": SCHEMA_VERSION,
             "scan_info": {
                 "image": _Scanner.image_name,
                 "dockerfile": "Dockerfile",

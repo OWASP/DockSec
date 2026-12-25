@@ -461,6 +461,25 @@ With `--json` alone, no report files are written; combine it with `--format` to 
 files and print JSON in the same run. All human-readable messages move to stderr in
 `--json` mode, so stdout only ever contains the JSON payload.
 
+#### Output schema and versioning
+
+The payload, and the JSON report file, are described by a JSON Schema in
+[`docs/docksec-output-schema.json`](docs/docksec-output-schema.json). Both carry a
+top-level `schema_version`, an integer that is bumped only for a breaking change:
+
+| Change | Breaking? |
+|---|---|
+| Removing or renaming a key, or no longer always emitting a required one | Yes |
+| Changing the type or meaning of a value | Yes |
+| Adding a value to, or removing one from, a fixed set such as `Severity` or `scan_mode` | Yes |
+| Adding a new key | No |
+| New rule IDs, different findings, or changed wording | No |
+
+Check `schema_version` in your automation and ignore keys you do not recognise. The
+contents of `ai_analysis` are model output and are not covered. A scoring change bumps
+`scan_info.score_version` instead, and every bump is recorded in the
+[CHANGELOG](CHANGELOG.md).
+
 ### Report formats
 
 `--format` accepts a comma-separated list of file outputs:
