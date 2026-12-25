@@ -189,7 +189,7 @@ def pr_link_action(author: str, issue: dict, maintainer: str) -> str | None:
     return None
 
 
-def rows(path: str, jq: str) -> list[dict]:
+def api_rows(path: str, jq: str) -> list[dict]:
     """Every row of a paginated API list.
 
     With --paginate, gh applies --jq to each page separately, so a filter that
@@ -200,7 +200,7 @@ def rows(path: str, jq: str) -> list[dict]:
 
 
 def comments(repo: str, number: int) -> list[dict]:
-    return rows(f"repos/{repo}/issues/{number}/comments",
+    return api_rows(f"repos/{repo}/issues/{number}/comments",
                 "{id, body, login: .user.login, created_at}")
 
 
@@ -236,7 +236,7 @@ def set_assignee(repo: str, number: int, login: str, add: bool, dry: bool) -> bo
 
 
 def seen(repo: str, comment_id: int) -> bool:
-    reactions = rows(f"repos/{repo}/issues/comments/{comment_id}/reactions?per_page=100",
+    reactions = api_rows(f"repos/{repo}/issues/comments/{comment_id}/reactions?per_page=100",
                      "{content, login: .user.login}")
     return any(r["login"] == BOT_LOGIN and r["content"] == SEEN for r in reactions)
 
@@ -340,7 +340,7 @@ def missed_comments(rows: list[dict], numbers: set[int], at: datetime,
 
 
 def assigned_at(repo: str, number: int, login: str) -> datetime | None:
-    events = rows(f"repos/{repo}/issues/{number}/events",
+    events = api_rows(f"repos/{repo}/issues/{number}/events",
                   "select(.event == \"assigned\") | {login: .assignee.login, created_at}")
     times = [ts(e["created_at"]) for e in events if e["login"] == login]
     return max(times) if times else None
@@ -409,7 +409,7 @@ def sweep(repo: str, maintainer: str, dry: bool) -> None:
     open_numbers = {i["number"] for i in issues
                     if {lbl["name"] for lbl in i["labels"]} & OPEN_LABELS}
     since = (at - RECHECK).strftime("%Y-%m-%dT%H:%M:%SZ")
-    recent = rows(f"repos/{repo}/issues/comments?since={since}&per_page=100",
+    recent = api_rows(f"repos/{repo}/issues/comments?since={since}&per_page=100",
                   "{id, issue_url, created_at, login: .user.login, type: .user.type}")
     for number, comment_id in missed_comments(recent, open_numbers, at, maintainer):
         if dry:
