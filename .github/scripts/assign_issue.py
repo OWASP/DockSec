@@ -53,6 +53,11 @@ RELEASE_DAYS = 14
 # comment whose own run is still queued is left to that run).
 RECHECK = timedelta(hours=4)
 GRACE = timedelta(minutes=15)
+# Bounds the model calls one sweep makes, so the job finishes inside its timeout.
+MAX_MISSED = 20
+# Left on every comment once it is processed, whatever the outcome, so no
+# comment is classified twice and a later run cannot reach a different answer.
+SEEN = "eyes"
 MAX_COMMENT_CHARS = 4000
 MARKER = "<!-- docksec-assign {key} -->"
 CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b", re.I)
@@ -220,6 +225,18 @@ def set_assignee(repo: str, number: int, login: str, add: bool, dry: bool) -> bo
     return (login in current) == add
 
 
+def seen(repo: str, comment_id: int) -> bool:
+    rows = json.loads(gh("api", f"repos/{repo}/issues/comments/{comment_id}/reactions",
+                         "--paginate", "--jq", "[.[] | {content, login: .user.login}]"))
+    return any(r["login"] == BOT_LOGIN and r["content"] == SEEN for r in rows)
+
+
+def mark_seen(repo: str, comment_id: int, dry: bool) -> None:
+    if not dry:
+        gh("api", "-X", "POST", f"repos/{repo}/issues/comments/{comment_id}/reactions",
+           "-f", f"content={SEEN}", write=True)
+
+
 def load_issue(repo: str, number: int) -> dict:
     return json.loads(gh("issue", "view", str(number), "-R", repo, "--json",
                          "number,title,state,labels,assignees"))
@@ -268,12 +285,13 @@ def handle_comment(repo: str, number: int, comment_id: int, maintainer: str, dry
     if comment["type"] == "Bot" or commenter in (maintainer, BOT_LOGIN):
         return
     rows = comments(repo, number)
-    if has_marker(rows, f"comment-{comment_id}"):
+    if has_marker(rows, f"comment-{comment_id}") or seen(repo, comment_id):
         return
 
     intent = classify(comment["body"] or "", issue["title"])
     print(f"#{number}: comment {comment_id} by {commenter}: {intent}")
     if intent == "other":
+        mark_seen(repo, comment_id, dry)
         return
     labels = {lbl["name"] for lbl in issue["labels"]}
     assignees = [a["login"] for a in issue["assignees"]]
@@ -287,6 +305,7 @@ def handle_comment(repo: str, number: int, comment_id: int, maintainer: str, dry
         text = message(kind, issue=number, who=", ".join(who(a) for a in assignees),
                        count=len(active), issues=", ".join(f"#{n}" for n in active))
         post(repo, number, text, f"comment-{comment_id}", dry)
+    mark_seen(repo, comment_id, dry)
 
 
 def missed_comments(rows: list[dict], numbers: set[int], at: datetime,
@@ -294,7 +313,8 @@ def missed_comments(rows: list[dict], numbers: set[int], at: datetime,
     """(issue, comment) pairs the sweep should hand to handle_comment.
 
     rows are repository issue comments, newest window only. handle_comment
-    skips any comment that already has a reply, so this only narrows the set.
+    skips any comment already processed, so this only narrows the set. At most
+    MAX_MISSED, oldest first, so a backlog drains over several sweeps.
     """
     picked = []
     for c in rows:
@@ -302,8 +322,8 @@ def missed_comments(rows: list[dict], numbers: set[int], at: datetime,
         age = at - ts(c["created_at"])
         if (number in numbers and GRACE <= age <= RECHECK
                 and c["type"] != "Bot" and c["login"] not in (maintainer, BOT_LOGIN)):
-            picked.append((number, c["id"]))
-    return picked
+            picked.append((ts(c["created_at"]), number, c["id"]))
+    return [(number, cid) for _, number, cid in sorted(picked)[:MAX_MISSED]]
 
 
 def assigned_at(repo: str, number: int, login: str) -> datetime | None:
@@ -381,6 +401,10 @@ def sweep(repo: str, maintainer: str, dry: bool) -> None:
                            "--paginate", "--jq", "[.[] | {id, issue_url, created_at, "
                            "login: .user.login, type: .user.type}]"))
     for number, comment_id in missed_comments(recent, open_numbers, at, maintainer):
+        if dry:
+            # A dry run never calls the model; it only lists what would be re-checked.
+            print(f"#{number}: would re-check comment {comment_id}")
+            continue
         handle_comment(repo, number, comment_id, maintainer, dry)
 
 

@@ -133,6 +133,45 @@ class MissedCommentTests(unittest.TestCase):
         self.assertEqual(assign.missed_comments(rows, {7}, self.AT, "maint"), [])
 
 
+class MissedCommentCapTests(unittest.TestCase):
+    def test_a_backlog_is_capped_oldest_first(self):
+        at = T0 + timedelta(days=1)
+        rows = [{"id": i, "issue_url": "https://api.github.com/repos/o/r/issues/7",
+                 "created_at": (at - timedelta(minutes=20 + i)).isoformat(),
+                 "login": "alice", "type": "User"} for i in range(assign.MAX_MISSED + 5)]
+        picked = assign.missed_comments(rows, {7}, at, "maint")
+        self.assertEqual(len(picked), assign.MAX_MISSED)
+        self.assertEqual(picked[0], (7, assign.MAX_MISSED + 4))
+
+
+class HandledCommentTests(unittest.TestCase):
+    """A processed comment is never classified again, whatever it was judged."""
+
+    def run_handle(self, already_seen):
+        from unittest import mock
+        issue = {"state": "OPEN", "title": "t", "labels": [{"name": "help wanted"}],
+                 "assignees": []}
+        comment = '{"body": "I will take this", "login": "alice", "type": "User"}'
+        with mock.patch.object(assign, "load_issue", return_value=issue), \
+                mock.patch.object(assign, "gh", return_value=comment), \
+                mock.patch.object(assign, "comments", return_value=[]), \
+                mock.patch.object(assign, "seen", return_value=already_seen), \
+                mock.patch.object(assign, "mark_seen") as mark, \
+                mock.patch.object(assign, "classify", return_value="other") as classify:
+            assign.handle_comment("o/r", 7, 99, "maint", dry=False)
+        return classify, mark
+
+    def test_an_already_handled_other_comment_is_not_reclassified(self):
+        classify, mark = self.run_handle(already_seen=True)
+        classify.assert_not_called()
+        mark.assert_not_called()
+
+    def test_an_other_comment_is_marked_so_the_sweep_skips_it(self):
+        classify, mark = self.run_handle(already_seen=False)
+        classify.assert_called_once()
+        mark.assert_called_once_with("o/r", 99, False)
+
+
 class MessageTests(unittest.TestCase):
     def test_every_message_formats_and_never_pings(self):
         fields = {"issue": 7, "who": assign.who("bob"), "count": 1, "issues": "#3",
