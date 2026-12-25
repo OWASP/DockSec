@@ -24,7 +24,7 @@ There is no privilege boundary left: the container is effectively running as hos
 remote code execution bug in this service becomes a host compromise rather than a contained one.
 
 This is the single most consequential misconfiguration in a compose file, which is why it is also
-a component of the [exploit chains](../exploit-chains.md) DockSec reports.
+a component of the [exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains) DockSec reports.
 
 ## How to fix it
 
@@ -76,4 +76,4 @@ ignores:
 ## References
 
 - Implementation: [`docksec/compose_scanner.py`](../../docksec/compose_scanner.py)
-- [All compose rules](README.md) · [Exploit chains](../exploit-chains.md)
+- [All compose rules](README.md) · [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)

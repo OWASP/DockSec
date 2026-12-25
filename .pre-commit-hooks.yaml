@@ -1,6 +1,7 @@
 # Pre-commit hook definitions.
 #
-# Consumers add DockSec to their .pre-commit-config.yaml; see docs/ci/pre-commit.md.
+# Consumers add DockSec to their .pre-commit-config.yaml; see
+# https://owasp.github.io/DockSec/docs/ci/pre-commit
 #
 # The default hook is scan-only and gates on CRITICAL. A pre-commit hook that is
 # slow or noisy gets bypassed with --no-verify, at which point it protects
@@ -33,4 +34,4 @@
 # --no-verify, at which point it protects nothing.
 #
 # Compose scanning belongs in CI, where the images are built. See
-# docs/ci/ for Jenkins, GitLab, and Azure Pipelines examples.
+# https://owasp.github.io/DockSec/docs/ci for Jenkins, GitLab, and Azure Pipelines examples.

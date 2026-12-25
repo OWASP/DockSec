@@ -1,3 +1,8 @@
+---
+title: Jenkins
+sidebar_position: 1
+---
+
 # DockSec in Jenkins
 
 A declarative pipeline stage that scans a Dockerfile and fails the build on
@@ -50,7 +55,7 @@ pipeline {
 }
 ```
 
-Pin the tag (`ghcr.io/owasp/docksec:2026.8`) rather than using `latest` in CI, so
+Pin the tag (`ghcr.io/owasp/docksec:2026.12.25`) rather than using `latest` in CI, so
 a scan result does not change because of a release you did not choose.
 
 ## Publishing results

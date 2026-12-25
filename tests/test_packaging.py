@@ -66,6 +66,55 @@ class TestVersionIsSingleSourced(unittest.TestCase):
         self.assertEqual(match.group(1), _pyproject_version())
 
 
+def _latest_release() -> str:
+    """The most recent released version heading in CHANGELOG.md."""
+    text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    match = re.search(r"^## (\d{4}\.\d+(?:\.\d+)?)\s*$", text, re.MULTILINE)
+    assert match, "CHANGELOG.md has no released version heading"
+    return match.group(1)
+
+
+class TestExamplePinsFollowTheLatestRelease(unittest.TestCase):
+    """README and site examples kept pinning 2026.9.21 after 2026.12.25
+    shipped, because nothing tied the pins to a release. The release workflow
+    bumps pyproject.toml; this fails until the examples follow."""
+
+    # ghcr.io/owasp/docksec:2026.12.25, OWASP/DockSec@v2026.12.25,
+    # rev: v2026.12.25, const latestVersion = '2026.12.25'
+    PIN = re.compile(
+        r"(?:docksec:|DockSec@v|rev:\s*v|latestVersion = ')(\d{4}\.\d+(?:\.\d+)?)"
+    )
+
+    FILES = (
+        "README.md",
+        "website/docs/getting-started.md",
+        "website/docusaurus.config.ts",
+        "website/src/components/Integrate.tsx",
+        "website/docs/ci/github-actions.md",
+        "website/docs/ci/gitlab.md",
+        "website/docs/ci/azure-pipelines.md",
+        "website/docs/ci/jenkins.md",
+        "website/docs/ci/pre-commit.md",
+    )
+
+    def test_examples_pin_the_latest_release(self):
+        latest = _latest_release()
+        latest_parts = tuple(int(part) for part in latest.split("."))
+        for relative in self.FILES:
+            path = REPO_ROOT / relative
+            if not path.exists():
+                continue  # website/ is absent in packaging-only checkouts
+            for pin in self.PIN.findall(path.read_text(encoding="utf-8")):
+                parts = tuple(int(part) for part in pin.split("."))
+                # A minor series (2026.12) is a valid pin for 2026.12.25.
+                self.assertEqual(
+                    latest_parts[: len(parts)],
+                    parts,
+                    f"{relative} pins DockSec {pin}, which is older than the "
+                    f"latest release {latest} in CHANGELOG.md",
+                )
+
+
 class TestPackagingMetadata(unittest.TestCase):
     def test_entry_point_is_declared(self):
         text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")

@@ -1,3 +1,8 @@
+---
+title: pre-commit
+sidebar_position: 4
+---
+
 # DockSec as a pre-commit hook
 
 Catching a hardcoded secret before it reaches the repository is worth far more
@@ -11,7 +16,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/OWASP/DockSec
-    rev: v2026.8.19       # pin a tag
+    rev: v2026.12.25       # pin a tag
     hooks:
       - id: docksec
 ```
@@ -45,7 +50,7 @@ noisy gets bypassed with `--no-verify`, and a bypassed hook protects nothing.
 ```yaml
 repos:
   - repo: https://github.com/OWASP/DockSec
-    rev: v2026.8.19
+    rev: v2026.12.25
     hooks:
       - id: docksec-strict
         args: ['--scan-only', '--quiet', '--fail-on', 'high', '--no-epss']
@@ -64,8 +69,8 @@ when it never inspected the images. That would make the hook fail on clean input
 so it is not shipped.
 
 Compose scanning belongs in CI, where the images are built. See
-[Jenkins](jenkins.md), [GitLab](gitlab.md), or
-[Azure Pipelines](azure-pipelines.md).
+[Jenkins](/docs/ci/jenkins), [GitLab](/docs/ci/gitlab), or
+[Azure Pipelines](/docs/ci/azure-pipelines).
 
 You can still run it by hand:
 
@@ -81,7 +86,7 @@ SKIP=docksec git commit       # skip just this one
 ```
 
 If you find yourself doing this routinely, the threshold is wrong for your
-project. Lower the gate or add a [waiver](../../README.md#ignoring-findings-waivers)
+project. Lower the gate or add a [waiver](/docs/configuration#waivers)
 rather than training yourself to bypass it.
 
 ## Running against everything

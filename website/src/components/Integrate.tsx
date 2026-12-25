@@ -11,7 +11,7 @@ const SNIPPETS = [
     id: 'actions',
     label: 'GitHub Actions',
     code: `- name: Run DockSec
-  uses: OWASP/DockSec@v2026.9.21
+  uses: OWASP/DockSec@v2026.12.25
   with:
     dockerfile: 'Dockerfile'
     fail_on: 'high'
@@ -23,7 +23,7 @@ const SNIPPETS = [
     id: 'gitlab',
     label: 'GitLab CI',
     code: `docksec:
-  image: ghcr.io/owasp/docksec:2026.9.21
+  image: ghcr.io/owasp/docksec:2026.12.25
   script:
     - docksec Dockerfile --scan-only --fail-on high
   artifacts:
@@ -45,7 +45,7 @@ const SNIPPETS = [
     label: 'pre-commit',
     code: `repos:
   - repo: https://github.com/OWASP/DockSec
-    rev: v2026.9.21
+    rev: v2026.12.25
     hooks:
       - id: docksec`,
   },
@@ -55,7 +55,7 @@ const SNIPPETS = [
     code: `docker run --rm -v "$PWD:/github/workspace" \\
   -e INPUT_DOCKERFILE=Dockerfile \\
   -e INPUT_SCAN_ONLY=true \\
-  ghcr.io/owasp/docksec:2026.9.21`,
+  ghcr.io/owasp/docksec:2026.12.25`,
   },
 ];
 

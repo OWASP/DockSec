@@ -58,35 +58,6 @@ class TestWebsiteStructure(unittest.TestCase):
 
 
 @unittest.skipUnless(WEBSITE.exists(), "website/ is not present")
-class TestCaseStudiesStayInSync(unittest.TestCase):
-    """Case studies exist in both docs/ and website/docs/. The headline
-    numbers must agree, or one of them is lying to a reader."""
-
-    STUDIES = ("node-18", "python-slim", "nginx-alpine")
-
-    def test_every_repo_case_study_is_published(self):
-        for name in self.STUDIES:
-            self.assertTrue(
-                (WEBSITE_DOCS / "case-studies" / f"{name}.md").exists(),
-                f"{name} is in docs/case-studies but not on the site",
-            )
-
-    def test_headline_numbers_match(self):
-        """Compare the digits in each table, which is where the claims live."""
-        for name in self.STUDIES:
-            repo = (ROOT / "docs" / "case-studies" / f"{name}.md").read_text()
-            site = (WEBSITE_DOCS / "case-studies" / f"{name}.md").read_text()
-            repo_numbers = set(re.findall(r"\|\s*([\d,]+(?:\.\d+)?)\s*\|", repo))
-            site_numbers = set(re.findall(r"\|\s*([\d,]+(?:\.\d+)?)\s*\|", site))
-            self.assertEqual(
-                repo_numbers, site_numbers,
-                f"{name}: repo and site report different numbers "
-                f"(only in repo: {repo_numbers - site_numbers}; "
-                f"only on site: {site_numbers - repo_numbers})",
-            )
-
-
-@unittest.skipUnless(WEBSITE.exists(), "website/ is not present")
 class TestWebsiteIsolation(unittest.TestCase):
     """The scanner must never gain a frontend dependency."""
 

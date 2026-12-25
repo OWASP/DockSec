@@ -1,7 +1,8 @@
 include LICENSE
 include README.md
-include requirements.txt
 include .env.example
 recursive-include docksec/templates *
 recursive-include tests *
 global-exclude *.py[cod] __pycache__ *.so .DS_Store
+# Tests for the maintainer-agent scripts in .github/, which are not part of the package
+exclude tests/test_assign_issue.py tests/test_draft_release.py tests/test_pr_comment.py

@@ -25,6 +25,8 @@ services:
     image: postgres:15.19-alpine
     user: "70:70"
     read_only: true
+    security_opt:
+      - no-new-privileges:true
     environment:
       - POSTGRES_PASSWORD_FILE=/run/secrets/db_password
     secrets:

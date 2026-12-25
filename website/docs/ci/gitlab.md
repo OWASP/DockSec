@@ -1,3 +1,8 @@
+---
+title: GitLab CI
+sidebar_position: 2
+---
+
 # DockSec in GitLab CI
 
 ## Minimal job
@@ -33,7 +38,7 @@ container-security:
     - docksec Dockerfile --scan-only --fail-on high
 ```
 
-Pin the tag (`ghcr.io/owasp/docksec:2026.8`) in a pipeline you depend on.
+Pin the tag (`ghcr.io/owasp/docksec:2026.12.25`) in a pipeline you depend on.
 
 ## Merge request annotations with Code Quality
 
