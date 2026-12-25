@@ -12,6 +12,9 @@ never repeats itself:
                  REMIND_DAYS
   needs-info     an issue labelled needs-info has had no reply for
                  REMIND_DAYS; once the author replies, the label is removed
+  welcome        a first-time contributor opened a pull request in the last
+                 WELCOME_DAYS (once per pull request; issues are greeted by
+                 welcome.yml)
 
 Long inactivity is left to stale.yml. Reads use GH_TOKEN; writes use
 BOT_TOKEN.
@@ -30,6 +33,7 @@ from shepherd_prs import BOT_LOGIN, gh
 
 NO_CI_DAYS = 2
 REMIND_DAYS = 14
+WELCOME_DAYS = 7
 MARKER = "<!-- docksec-nudge {kind} {key} -->"
 BAD_CHECK = {"FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"}
 WAITING_RUN = {"queued", "in_progress", "waiting", "pending", "requested", "action_required"}
@@ -44,6 +48,9 @@ MESSAGES = {
              "Please rebase on main and push to start a fresh run.",
     "changes": "Friendly reminder: the review above asks for changes. Push an "
                "update when you can, or reply here if anything is unclear.",
+    "welcome": "Thanks for your first pull request to DockSec! Please make sure "
+               "the test suite passes and take a look at CONTRIBUTING.md if you "
+               "haven't already. A maintainer will review this shortly.",
     "needs-info": "Friendly reminder: this issue is waiting on the details asked "
                   "for above. Without them it may be closed as stale.",
 }
@@ -103,10 +110,15 @@ def main() -> int:
     actions = []  # (number, kind, key, message or None, remove_label)
 
     prs = json.loads(gh("pr", "list", "-R", repo, "--state", "open", "-L", "200", "--json",
-                        "number,isDraft,author,headRefOid,mergeable,statusCheckRollup"))
+                        "number,isDraft,author,headRefOid,mergeable,statusCheckRollup,createdAt"))
     for pr in prs:
         if pr["isDraft"] or pr["author"].get("is_bot"):
             continue
+        association = gh("api", f"repos/{repo}/pulls/{pr['number']}",
+                         "--jq", ".author_association").strip()
+        recent = now - ts(pr["createdAt"]) < timedelta(days=WELCOME_DAYS)
+        if recent and association in ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER"):
+            actions.append((pr["number"], "welcome", "", MESSAGES["welcome"], None))
         for kind, message in pr_nudges(repo, pr, required, now):
             actions.append((pr["number"], kind, pr["headRefOid"], message, None))
 
