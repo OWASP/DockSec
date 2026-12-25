@@ -97,11 +97,23 @@ def _parse_date(value) -> Optional[date]:
         return None
 
 
-def apply_ignores(findings: List[Dict], entries: List[Dict]) -> Tuple[List[Dict], int]:
-    """Filter suppressed findings out. Returns (kept_findings, suppressed_count)."""
+def apply_ignores(
+    findings: List[Dict], entries: List[Dict]
+) -> Tuple[List[Dict], int, List[Dict]]:
+    """Filter suppressed findings out.
+
+    Returns (kept_findings, suppressed_count, removed_findings) so callers
+    can report exactly what was waived from the same operation that counted
+    it, without re-matching IDs or relying on object identity.
+    """
     if not entries:
-        return findings, 0
+        return findings, 0, []
     ignored_ids = {e['id'].upper() for e in entries}
-    kept = [f for f in findings
-            if str(f.get('VulnerabilityID', '')).upper() not in ignored_ids]
-    return kept, len(findings) - len(kept)
+    kept = []
+    removed = []
+    for finding in findings:
+        if str(finding.get('VulnerabilityID', '')).upper() in ignored_ids:
+            removed.append(finding)
+        else:
+            kept.append(finding)
+    return kept, len(removed), removed

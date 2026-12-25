@@ -10,6 +10,23 @@ All notable changes to DockSec are documented in this file.
   Trivy, Hadolint, Docker, the AI provider, the results directory and the
   repository config files, with a fix for anything not OK. `--json` is available
   for CI. (#289)
+- **`--audit-log FILE` appends one NDJSON audit record per scan run.**
+  Utility exits before audit setup (`--help`, `--version`, argument-parse
+  errors, `doctor`, `install-skill`) write no record. Each record
+  carries the timestamp, DockSec version, scan mode, targets, severity
+  counts, score and `score_version`, waivers and disabled rules applied,
+  completeness status, `--fix` changes, and the exit code - including for
+  failed scans. Records are append-only; free-text fields are sanitized
+  (userinfo stripped, paths reduced to base names, identifiers
+  allowlisted, errors reduced to a fixed category) with secret redaction
+  on top (best-effort, not a guarantee - treat audit logs as sensitive).
+  An audit path that is unusable up front (unwritable, a FIFO,
+  `/dev/null`) exits 2. If the final append writes nothing, a clean run
+  exits 3 and attempts one follow-up record documenting the failure,
+  while a run that already failed keeps its code; a partial fragment
+  is left as-is with a non-zero exit, and a record written in full
+  whose sync/close fails makes a clean run exit 3 with a follow-up
+  record documenting the durability failure. (#255)
 
 ### Removed
 
