@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://owasp.org/DockSec/docksec-config-schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/OWASP/DockSec/main/docs/docksec-config-schema.json
 #
 # DockSec repo-level configuration.
 #

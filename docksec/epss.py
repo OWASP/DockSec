@@ -146,7 +146,7 @@ def _fetch_batch(cve_ids: List[str]) -> Dict[str, Dict[str, float]]:
 
     try:
         request = urllib.request.Request(
-            url, headers={"User-Agent": "DockSec (https://owasp.org/DockSec/)"}
+            url, headers={"User-Agent": "DockSec (https://owasp.github.io/DockSec/)"}
         )
         with urllib.request.urlopen(request, timeout=EPSS_TIMEOUT_SECONDS) as response:
             payload = json.loads(response.read().decode("utf-8"))
