@@ -8,6 +8,9 @@ updates:
       interval: "weekly"
       day: "monday"
       time: "06:00"
+    # Only touch a requirement when the new version falls outside its range.
+    # Raising a minimum with no fix behind it only narrows what users can install.
+    versioning-strategy: increase-if-necessary
     open-pull-requests-limit: 10
     reviewers:
       - "advaitpatel"
