@@ -197,6 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
         description='Docker Security Analysis Tool',
         epilog="Other commands: 'docksec doctor' checks the local setup; "
                "'docksec install-skill' writes AI-assistant skill files; "
+               "'docksec mcp' runs the MCP server for coding assistants; "
                "'docksec completion' prints a shell completion script.",
     )
     parser.add_argument('dockerfile', nargs='?', help='Path to the Dockerfile to analyze (optional when using --image-only or --compose)')
@@ -268,6 +269,10 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "completion":
         from docksec.completion import print_completion
         print_completion(build_parser(), sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "mcp":
+        from docksec.mcp_server import serve
+        serve()
         return
 
     parser = build_parser()
@@ -483,6 +488,7 @@ def main() -> None:
         print("  docksec doctor                              # Check the local setup")
         print("  docksec install-skill                       # Install AI-assistant skill files")
         print("  docksec completion bash                     # Print a shell completion script")
+        print("  docksec mcp                                 # Run the MCP server for coding assistants")
         sys.exit(2)
     
     # Validate that the Dockerfile exists (if provided)

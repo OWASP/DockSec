@@ -42,6 +42,9 @@ ai = [
     "langchain-google-genai>=4.2,<5",
     "langchain-ollama>=1.1,<2",
 ]
+mcp = [
+    "mcp>=2.4,<3",
+]
 dev = [
     "pytest",
     "pytest-cov",

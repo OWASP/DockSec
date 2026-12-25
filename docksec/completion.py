@@ -21,6 +21,7 @@ SUBCOMMANDS = {
     "doctor": "Check the local setup",
     "install-skill": "Install AI-assistant skill files",
     "completion": "Print a shell completion script",
+    "mcp": "Run the MCP server for coding assistants",
 }
 
 # Values main() validates itself, so argparse has no choices for them. True
@@ -121,7 +122,7 @@ _docksec() {{
             completion)
                 ((COMP_CWORD == 2)) && COMPREPLY=($(compgen -W "{' '.join(SHELLS)}" -- "$cur"))
                 return ;;
-            doctor|install-skill)
+            doctor|install-skill|mcp)
                 return ;;
         esac
     fi
@@ -196,7 +197,7 @@ _docksec() {{
             completion)
                 ((CURRENT == 3)) && compadd {' '.join(SHELLS)}
                 return ;;
-            doctor|install-skill)
+            doctor|install-skill|mcp)
                 return ;;
         esac
     fi

@@ -33,6 +33,12 @@ All notable changes to DockSec are documented in this file.
   have their own pages, with details on what they check, why they matter,
   examples of risky configurations, and how to fix them. (#314)
 
+- **`docksec mcp` runs DockSec as an MCP server for coding assistants.** It
+  exposes `scan_dockerfile`, `scan_compose`, `scan_image` and `explain_finding`
+  over stdio. Scans run the CLI with `--json` and the AI pass off, paths must stay
+  inside the working directory, and results are redacted. Install with
+  `pip install "docksec[mcp]"`. (#281)
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key

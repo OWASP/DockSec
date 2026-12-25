@@ -73,6 +73,7 @@ docksec -i myapp:latest --image-only --offline     # air-gapped, local Trivy DB 
 docksec --export-vex waivers.vex.json -i myapp:latest  # waivers as an OpenVEX document
 docksec doctor                                     # check the local setup
 docksec completion bash                            # shell completion (bash, zsh, fish)
+docksec mcp                                        # MCP server for coding assistants
 ```
 
 Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-reference).
