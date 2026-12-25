@@ -20,6 +20,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from jsonschema import Draft7Validator
 
@@ -168,29 +169,42 @@ class TestOutputSchema(unittest.TestCase):
         self._assert_valid(json.loads(golden.read_text()))
 
     def test_every_optional_block_validates(self):
-        """Compose findings, chains and coverage gaps come from the real code;
-        only the scanners that need a binary are left out."""
+        """The compose scan, its failures, chains and coverage gaps come from
+        the real code; only the per-service scanner, which needs a binary, is
+        replaced."""
         from docksec import chains, completeness
         from docksec.ai_analysis import to_legacy_shape
-        from docksec.compose_scanner import ComposeScanner
+        from docksec.compose_scanner import ComposeOrchestrator
 
-        compose = ComposeScanner(
+        orchestrator = ComposeOrchestrator(
             str(ROOT / "examples" / "compose" / "docker-compose-insecure.yml")
         )
-        self.assertTrue(compose.parse())
+        # web reports a failed image scan and db raises: the two ways the
+        # orchestrator records a failed service.
+        with patch("docksec.compose_scanner.DockerSecurityScanner") as scanner:
+            scanner.return_value.run_image_only_scan.side_effect = [
+                {"image_scan": {"success": False, "output": None}, "json_data": []},
+                RuntimeError("Docker is not running"),
+            ]
+            compose_results = orchestrator.run_full_scan()
+        self.assertEqual(
+            [entry["service"] for entry in compose_results["failed_services"]],
+            ["web", "db"],
+        )
+
         results = _results()
         results.update(
-            json_data=results["json_data"] + compose.scan(),
-            scan_mode="compose",
+            json_data=results["json_data"] + compose_results["json_data"],
+            scan_mode=compose_results["scan_mode"],
+            failed_services=compose_results["failed_services"],
+            total_services=compose_results["total_services"],
             suppressed_count=1,
             ignore_file=".docksec-ignore.yml",
-            failed_services=[{"service": "web", "reason": "Image scan failed"}],
-            total_services=2,
             ai_findings=to_legacy_shape({"summary": "s"}),
         )
         results["completeness"] = completeness.build(results).to_dict()
         results["exploit_chains"] = chains.to_ai_shape(
-            chains.detect(compose.data, results["json_data"])
+            chains.detect(orchestrator.scanner.data, results["json_data"])
         )
         payload = self._json_stdout(results, {"json": "out.json"})
 
