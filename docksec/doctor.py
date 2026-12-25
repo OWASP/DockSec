@@ -300,7 +300,11 @@ def check_config_file(path: Optional[str], error: Optional[str]) -> CheckResult:
 
 def check_ignore_file(file_config: DocksecFileConfig) -> CheckResult:
     """The ignore file parses, and expired waivers are counted."""
-    from docksec.ignore import find_default_ignore_file, load_ignore_file
+    from docksec.ignore import (
+        IgnoreFileError,
+        find_default_ignore_file,
+        load_ignore_file,
+    )
 
     name = "Ignore file"
     path = file_config.ignore_file or find_default_ignore_file()
@@ -314,9 +318,10 @@ def check_ignore_file(file_config: DocksecFileConfig) -> CheckResult:
             "Create the file, or remove ignore_file from .docksec.yml",
         )
 
-    active, warnings = load_ignore_file(path)
-    if any(w.startswith(("Failed to parse", "Ignore file ")) for w in warnings):
-        return CheckResult(name, FAIL, warnings[0], f"Fix the YAML in {path}")
+    try:
+        active, warnings = load_ignore_file(path, strict=True)
+    except IgnoreFileError as exc:
+        return CheckResult(name, FAIL, str(exc), f"Fix {path}")
 
     expired = sum(" expired on " in w for w in warnings)
     summary = f"{path}: {len(active)} active, {expired} expired"

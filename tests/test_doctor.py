@@ -233,9 +233,27 @@ def test_ignore_file_counts_expired_waivers(tmp_path):
     assert "1 active, 1 expired" in result.message
 
 
-def test_broken_ignore_file_fails(tmp_path):
-    (tmp_path / ".docksec-ignore.yml").write_text("ignores: nope\n")
+@pytest.mark.parametrize(
+    "content",
+    [b"ignores: nope\n", b"- id: CVE-2023-1\n", b"", b"ignores: [\n", b"\xff\xfe\x00"],
+    ids=["not-a-list", "no-top-level-key", "empty", "bad-yaml", "not-utf8"],
+)
+def test_broken_ignore_file_fails(tmp_path, content):
+    (tmp_path / ".docksec-ignore.yml").write_bytes(content)
     assert doctor.check_ignore_file(DocksecFileConfig()).status == doctor.FAIL
+
+
+def test_unreadable_ignore_file_fails(monkeypatch, tmp_path):
+    (tmp_path / ".docksec-ignore.yml").write_text("ignores: []\n")
+
+    def denied(*args, **kwargs):
+        raise PermissionError("denied")
+
+    # Shadow open() inside the loader only.
+    monkeypatch.setattr("docksec.ignore.open", denied, raising=False)
+    result = doctor.check_ignore_file(DocksecFileConfig())
+    assert result.status == doctor.FAIL
+    assert "denied" in result.message
 
 
 def test_invalid_config_file_fails(monkeypatch, tmp_path):
