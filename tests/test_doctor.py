@@ -44,7 +44,8 @@ def fake_tools(monkeypatch, stdout="", stderr="", returncode=0, installed=True):
 def trivy_json(version="0.70.0", age_days=1):
     data = {"Version": version}
     if age_days is not None:
-        updated = datetime.now(timezone.utc) - timedelta(days=age_days)
+        # The extra hour keeps the age stable against sub-second truncation.
+        updated = datetime.now(timezone.utc) - timedelta(days=age_days, hours=1)
         # Trivy writes nanosecond precision.
         data["VulnerabilityDB"] = {
             "UpdatedAt": updated.strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
