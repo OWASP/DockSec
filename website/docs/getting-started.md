@@ -29,14 +29,14 @@ published to both GHCR and Docker Hub:
 docker run --rm -v "$PWD:/github/workspace" \
   -e INPUT_DOCKERFILE=Dockerfile \
   -e INPUT_SCAN_ONLY=true \
-  ghcr.io/owasp/docksec:2026.9.21
+  ghcr.io/owasp/docksec:2026.12.25
 ```
 
 ```bash
 docker run --rm -v "$PWD:/github/workspace" \
   -e INPUT_DOCKERFILE=Dockerfile \
   -e INPUT_SCAN_ONLY=true \
-  owasp/docksec:2026.9.21
+  owasp/docksec:2026.12.25
 ```
 
 ## First scan

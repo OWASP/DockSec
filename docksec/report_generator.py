@@ -185,7 +185,7 @@ class ReportGenerator:
                     "tool": {
                         "driver": {
                             "name": "DockSec",
-                            "informationUri": "https://owasp.org/DockSec/",
+                            "informationUri": "https://owasp.github.io/DockSec/",
                             "version": tool_version,
                             "rules": list(rules.values()),
                         }

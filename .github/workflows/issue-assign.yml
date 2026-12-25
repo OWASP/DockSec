@@ -1,0 +1,101 @@
+# Assign issues to contributors who claim them, and release stale claims.
+#
+# THREAT MODEL. Comments are written by anyone. assign_issue.py asks the
+# model one question (does this comment claim or release the issue?) with no
+# tools and no token, and gets one enum value back. Fixed rules decide the
+# rest, and every reply is a fixed template with mentions broken. The App
+# token is scoped to issues and pull requests in this repository and never
+# reaches the model. Comment text reaches the script only through the API,
+# never through expression interpolation in a run step.
+#
+# Runs on each new issue comment and every three hours (the sweep: reminders,
+# releases, and pull requests that close an issue). Off unless the repository
+# variable AGENTS_ENABLED is 'true'; a manual run defaults to a dry run and is
+# allowed while the switch is off.
+
+name: Issue assignment
+
+on:
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: '41 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number (with comment_id, replays one comment; empty runs the sweep)
+        required: false
+        type: string
+      comment_id:
+        description: Comment id to replay
+        required: false
+        type: string
+      dry_run:
+        description: Print the plan without changing anything
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+# One run at a time, so two claims on the same issue cannot both win.
+concurrency:
+  group: issue-assign
+  cancel-in-progress: false
+
+jobs:
+  assign:
+    if: >-
+      (github.event_name == 'issue_comment' && vars.AGENTS_ENABLED == 'true' &&
+       !github.event.issue.pull_request && github.event.comment.user.type != 'Bot') ||
+      (github.event_name == 'schedule' && vars.AGENTS_ENABLED == 'true') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.dry_run || vars.AGENTS_ENABLED == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Checkout the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install the Anthropic SDK
+        if: github.event_name == 'issue_comment' || inputs.comment_id != ''
+        # Hash-locked, so every package that runs next to the tokens is pinned.
+        run: pip install --require-hashes --no-deps -r .github/requirements-agents.txt
+
+      - name: Mint a docksec-maintainer token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DOCKSEC_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DOCKSEC_BOT_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Assign
+        env:
+          ANTHROPIC_API_KEY: ${{ (github.event_name == 'issue_comment' || inputs.comment_id != '') && secrets.ANTHROPIC_API_KEY || '' }}
+          GH_TOKEN: ${{ github.token }}
+          BOT_TOKEN: ${{ steps.app-token.outputs.token }}
+          MAINTAINER: advaitpatel
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+          COMMENT_ID: ${{ github.event.comment.id || inputs.comment_id }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [ -n "$ISSUE" ] && [ -n "$COMMENT_ID" ]; then
+            args=(--issue "$ISSUE" --comment-id "$COMMENT_ID")
+          else
+            args=(--sweep)
+          fi
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python .github/scripts/assign_issue.py "${args[@]}"

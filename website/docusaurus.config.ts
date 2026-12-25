@@ -3,7 +3,7 @@ import type {Config} from '@docusaurus/types';
 import {themes as prismThemes} from 'prism-react-renderer';
 
 /** Shown in the navbar and on the install card. Bump on release. */
-const latestVersion = '2026.9.21';
+const latestVersion = '2026.12.25';
 
 const config: Config = {
   title: 'OWASP DockSec',
@@ -13,8 +13,8 @@ const config: Config = {
   // The site is served from GitHub Pages. owasp.org/DockSec/ can later be
   // pointed here as a redirect, the way owasp.org/cve-lite-cli/ is - that
   // needs no rebuild, because the canonical URL does not change.
-  url: 'https://docksec.owasp.org',
-  baseUrl: '/',
+  url: 'https://owasp.github.io',
+  baseUrl: '/DockSec/',
   organizationName: 'OWASP',
   projectName: 'DockSec',
   trailingSlash: false,

@@ -127,8 +127,9 @@ def coverage_notes(results: Dict, ai_ran: bool = False) -> List[str]:
         )
     if scan_mode == "compose":
         notes.append(
-            "Compose scan: services are analyzed individually. Cross-service "
-            "exposure is not yet modeled."
+            "Compose scan: exploit chains are rule-based and cover compose topology "
+            "only. They do not span a Dockerfile and a compose file, and do not "
+            "account for firewalls or service-mesh policy."
         )
     if not ai_ran:
         notes.append(
