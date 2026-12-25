@@ -173,9 +173,16 @@ def main() -> None:
         from docksec.install_skill import install_skill
         install_skill()
         return
+    if len(sys.argv) > 1 and sys.argv[1] == "doctor":
+        from docksec.doctor import doctor
+        sys.exit(doctor(sys.argv[2:]))
 
     from docksec.enums import LLMProvider
-    parser = argparse.ArgumentParser(description='Docker Security Analysis Tool')
+    parser = argparse.ArgumentParser(
+        description='Docker Security Analysis Tool',
+        epilog="Other commands: 'docksec doctor' checks the local setup; "
+               "'docksec install-skill' writes AI-assistant skill files.",
+    )
     parser.add_argument('dockerfile', nargs='?', help='Path to the Dockerfile to analyze (optional when using --image-only or --compose)')
     parser.add_argument('-i', '--image', help='Docker image name to scan')
     parser.add_argument('-c', '--compose', nargs='?', const='auto', help='Path to docker-compose file to scan. If no path is provided, auto-detects in current directory.')
@@ -364,6 +371,7 @@ def main() -> None:
         print("  docksec --image-only -i myapp:latest        # Scan only the image")
         print("  docksec --compose docker-compose.yml        # Scan compose file and its services")
         print("  docksec --ai-only Dockerfile                # AI analysis only")
+        print("  docksec doctor                              # Check the local setup")
         print("  docksec install-skill                       # Install AI-assistant skill files")
         sys.exit(2)
     
