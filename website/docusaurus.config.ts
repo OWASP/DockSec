@@ -3,7 +3,7 @@ import type {Config} from '@docusaurus/types';
 import {themes as prismThemes} from 'prism-react-renderer';
 
 /** Shown in the navbar and on the install card. Bump on release. */
-const latestVersion = '2026.9.21';
+const latestVersion = '2026.12.25';
 
 const config: Config = {
   title: 'OWASP DockSec',

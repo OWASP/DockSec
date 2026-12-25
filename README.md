@@ -164,8 +164,8 @@ docker run --rm -v "$PWD:/github/workspace" \
 ```
 
 Published multi-arch (amd64 and arm64) on every release, to both registries
-from the same build. Pin to a specific version (`ghcr.io/owasp/docksec:2026.9.21`,
-`owasp/docksec:2026.9.21`) or a minor series (`ghcr.io/owasp/docksec:2026.9`)
+from the same build. Pin to a specific version (`ghcr.io/owasp/docksec:2026.12.25`,
+`owasp/docksec:2026.12.25`) or a minor series (`ghcr.io/owasp/docksec:2026.12`)
 rather than `latest` in CI. Every GHCR image carries a build provenance
 attestation:
 
@@ -191,7 +191,7 @@ docker run --rm -v "$PWD:/github/workspace" \
 
 ```yaml
 - name: Run DockSec AI Scanner
-  uses: OWASP/DockSec@v2026.9.21
+  uses: OWASP/DockSec@v2026.12.25
   with:
     dockerfile: 'Dockerfile'
     openai_api_key: ${{ secrets.OPENAI_API_KEY }}
@@ -493,7 +493,7 @@ directly on pull requests and in the Security tab:
 
 ```yaml
 - name: Run DockSec
-  uses: OWASP/DockSec@v2026.9.21
+  uses: OWASP/DockSec@v2026.12.25
   with:
     dockerfile: 'Dockerfile'
     sarif: 'true'
