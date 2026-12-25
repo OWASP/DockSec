@@ -13,6 +13,9 @@ from docksec.docker_scanner import DockerSecurityScanner
 
 logger = get_custom_logger(__name__)
 
+RULE_DOC_BASE_URL = "https://github.com/OWASP/DockSec/blob/main/docs/rules"
+
+
 class ComposeScanner:
     def __init__(self, compose_path: str):
         self.compose_path = Path(compose_path).resolve()
@@ -51,7 +54,7 @@ class ComposeScanner:
             "FixedVersion": None,
             "Status": "affected",
             "CVSS": "N/A",
-            "PrimaryURL": ""
+            "PrimaryURL": f"{RULE_DOC_BASE_URL}/{rule_id}.md",
         })
 
     def _get_line(self, node: Any, default: int = 0) -> int:
@@ -381,10 +384,9 @@ class ComposeScanner:
         return self.data.get('services', {})
 
 class ComposeOrchestrator:
-    def __init__(self, compose_path: str, scan_only: bool = False, skip_ai_scoring: bool = False, offline: bool = False):
+    def __init__(self, compose_path: str, scan_only: bool = False, offline: bool = False):
         self.compose_path = compose_path
         self.scan_only = scan_only
-        self.skip_ai_scoring = skip_ai_scoring
         self.offline = offline
         self.scanner = ComposeScanner(compose_path)
         
@@ -447,7 +449,6 @@ class ComposeOrchestrator:
                     dockerfile_path=dockerfile_path,
                     image_name=image_name,
                     scan_only=self.scan_only,
-                    skip_ai_scoring=self.skip_ai_scoring,
                     offline=self.offline
                 )
                 

@@ -52,21 +52,14 @@ class TestCLI(unittest.TestCase):
                     pass
     
     @patch('sys.argv', ['docksec', '--image-only', '-i', 'test:latest', '--skip-ai-scoring'])
-    @patch('docksec.cli.DockerSecurityScanner', create=True)
-    def test_skip_ai_scoring_flag(self, mock_scanner_class):
-        """Test --skip-ai-scoring flag is parsed correctly."""
-        # Mock scanner instance
-        mock_scanner = Mock()
-        mock_scanner_class.return_value = mock_scanner
-        
-        # The flag should be passed to scanner initialization
-        with patch('docksec.cli.print'):
-            with patch('docksec.docker_scanner.subprocess.run') as mock_subprocess:
-                mock_subprocess.return_value = Mock(returncode=0, stdout='', stderr='')
-                
-                # Just test that scanner is initialized with skip_ai_scoring
-                # (the actual test would require more mocking)
-                pass
+    def test_removed_skip_ai_scoring_flag_exits_2(self):
+        """The deprecated flag was removed; argparse rejects it like any unknown flag."""
+        from docksec.cli import main
+
+        with self.assertRaises(SystemExit) as raised:
+            with patch('sys.stderr'):
+                main()
+        self.assertEqual(raised.exception.code, 2)
     
     @patch('sys.argv', ['docksec', '--help'])
     def test_help_flag_includes_new_options(self):

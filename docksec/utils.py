@@ -268,7 +268,7 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
     Supported providers:
     - OpenAI (gpt-4o, gpt-4-turbo, gpt-3.5-turbo)
     - Anthropic (claude-3-5-sonnet-20241022, claude-3-opus-20240229)
-    - Google (gemini-1.5-pro, gemini-1.5-flash)
+    - Google (gemini-3.8-flash, gemini-3.1-flash-lite)
     - Ollama (llama3.1, mistral, phi3, local models)
     
     Returns:
@@ -351,13 +351,15 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
             if not os.getenv("GOOGLE_API_KEY"):
                 os.environ["GOOGLE_API_KEY"] = api_key
 
-            # Remove temperature if using newer models that don't support it
             llm_kwargs = {
                 "model": model,
                 "timeout": timeout,
                 "max_retries": max_retries
             }
-            if not any(model.startswith(prefix) for prefix in ["gemini-1.5", "gemini-2.0"]):
+            # temperature is deprecated on Gemini 3+ models. Allowlist the
+            # older generations that support it instead of enumerating every
+            # new model name.
+            if model.startswith(("gemini-1.5", "gemini-2.0", "gemini-2.5")):
                 llm_kwargs["temperature"] = temperature
 
             llm = ChatGoogleGenerativeAI(**llm_kwargs)

@@ -212,6 +212,63 @@ class TestUtils(unittest.TestCase):
 
         with self.assertRaises(EnvironmentError):
             get_llm()
+
+    def test_google_default_model(self):
+        """Google provider defaults to the current Gemini model when LLM_MODEL is unset."""
+        from docksec.config_manager import DocksecConfig
+
+        with patch.dict(os.environ, {}, clear=True):
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                config = DocksecConfig(llm_provider="google", results_dir=tmp_dir)
+                self.assertEqual(config.llm_model, "gemini-3.8-flash")
+
+    @patch('docksec.utils.GOOGLE_AVAILABLE', True)
+    @patch('docksec.utils.ChatGoogleGenerativeAI', create=True)
+    @patch('docksec.config_manager.get_config')
+    def test_get_llm_google_omits_temperature_for_gemini_3(
+        self, mock_get_config, mock_chatgoogle
+    ):
+        """Gemini 3+ models must not receive the deprecated temperature parameter."""
+        from docksec.utils import get_llm
+
+        mock_config = Mock()
+        mock_config.llm_provider = "google"
+        mock_config.llm_model = "gemini-3.8-flash"
+        mock_config.llm_temperature = 0.0
+        mock_config.timeout_llm = 60
+        mock_config.max_retries_llm = 2
+        mock_config.get_api_key_for_provider.return_value = "test-google-key"
+        mock_get_config.return_value = mock_config
+
+        with patch.dict(os.environ, {"GOOGLE_API_KEY": "test-google-key"}, clear=True):
+            get_llm()
+
+        mock_chatgoogle.assert_called_once()
+        self.assertNotIn("temperature", mock_chatgoogle.call_args.kwargs)
+
+    @patch('docksec.utils.GOOGLE_AVAILABLE', True)
+    @patch('docksec.utils.ChatGoogleGenerativeAI', create=True)
+    @patch('docksec.config_manager.get_config')
+    def test_get_llm_google_keeps_temperature_for_legacy_models(
+        self, mock_get_config, mock_chatgoogle
+    ):
+        """Older Gemini generations (1.5, 2.0, 2.5) still receive temperature."""
+        from docksec.utils import get_llm
+
+        mock_config = Mock()
+        mock_config.llm_provider = "google"
+        mock_config.llm_model = "gemini-2.5-flash"
+        mock_config.llm_temperature = 0.0
+        mock_config.timeout_llm = 60
+        mock_config.max_retries_llm = 2
+        mock_config.get_api_key_for_provider.return_value = "test-google-key"
+        mock_get_config.return_value = mock_config
+
+        with patch.dict(os.environ, {"GOOGLE_API_KEY": "test-google-key"}, clear=True):
+            get_llm()
+
+        mock_chatgoogle.assert_called_once()
+        self.assertEqual(mock_chatgoogle.call_args.kwargs.get("temperature"), 0.0)
     
     def test_print_section_with_items(self):
         """Test print_section with list of items."""

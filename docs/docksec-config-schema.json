@@ -114,19 +114,6 @@
       "description": "Run without network access; skips the AI pass and Docker Scout.",
       "title": "Offline"
     },
-    "skip_ai_scoring": {
-      "anyOf": [
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Use local scoring only, without an LLM scoring call.",
-      "title": "Skip Ai Scoring"
-    },
     "no_redact": {
       "anyOf": [
         {
@@ -187,5 +174,5 @@
   "title": "DockSec configuration",
   "type": "object",
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://owasp.org/DockSec/docksec-config-schema.json"
+  "$id": "https://raw.githubusercontent.com/OWASP/DockSec/main/docs/docksec-config-schema.json"
 }

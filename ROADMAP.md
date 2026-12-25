@@ -18,9 +18,10 @@ the [CHANGELOG](CHANGELOG.md).
   point-in-time scanner into a posture tracker.
 - **Audit log.** An append-only NDJSON record of what a run detected and changed, for
   change-control evidence in regulated environments.
-- **Pull request comment mode** for the GitHub Action: post the priority tiers and any
-  exploit chains as a comment, using a two-stage workflow so a fork PR cannot inject
-  comment content.
+- **Reusable pull request comment guidance.** Document how repositories using the
+  GitHub Action can adapt the existing two-stage [scan](.github/workflows/pr-scan.yml)
+  and [comment](.github/workflows/pr-comment.yml) workflows to post priority tiers
+  and exploit chains while treating fork results as untrusted data.
 - **Faster compose scans.** Scan services in parallel instead of serially.
 - **Versioned JSON output contract.** A `schema_version` field and a published JSON
   Schema so automation built on `--json` cannot break silently. (`score_version` is
@@ -38,11 +39,15 @@ the [CHANGELOG](CHANGELOG.md).
   and eventually Kubernetes manifests - the differentiator there would be cross-resource
   chain analysis, not the detection itself.
 - **SPDX SBOM export** alongside the existing CycloneDX support.
-- **A documentation site**, once there is enough material to warrant one.
 
 ## Recently shipped
 
-See the [CHANGELOG](CHANGELOG.md) for detail. The headline changes since 2026.8.19:
+See the [2026.12.25 release notes](CHANGELOG.md#20261225) and the
+[CHANGELOG](CHANGELOG.md) for detail. This release added the
+[documentation site](https://owasp.github.io/DockSec/) and Docker Hub publishing for
+the container image.
+
+Earlier headline changes since 2026.8.19 include the following:
 
 - **Dockerfile findings are first-class.** Hadolint and Trivy's config scanner both run
   and produce structured findings, so Dockerfile issues participate in `--fail-on`,

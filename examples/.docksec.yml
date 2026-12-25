@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://owasp.org/DockSec/docksec-config-schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/OWASP/DockSec/main/docs/docksec-config-schema.json
 #
 # DockSec repo-level configuration.
 #
@@ -37,9 +37,6 @@ output_dir: ./security-reports
 # Run with no network access: use the local Trivy database and skip both the
 # AI pass and Docker Scout.
 # offline: false
-
-# Score locally instead of asking the model for a score.
-# skip_ai_scoring: false
 
 # Send file content to the AI provider without masking secret-looking values.
 # Leave this off unless you have a specific reason.

@@ -257,7 +257,7 @@ class DockerSecurityScanner:
                     title = title[:57] + "..."
                 ui.detail(f"    - [{vuln.get('Severity')}] {vuln.get('VulnerabilityID', 'N/A')}: {title}")
     
-    def __init__(self, dockerfile_path: Optional[str], image_name: Optional[str], results_dir: str = RESULTS_DIR, scan_only: bool = False, skip_ai_scoring: bool = False, offline: bool = False):
+    def __init__(self, dockerfile_path: Optional[str], image_name: Optional[str], results_dir: str = RESULTS_DIR, scan_only: bool = False, offline: bool = False):
         """
         Initialize the Docker Security Scanner with a Dockerfile path and/or image name.
         Verifies that required tools are installed and the specified files exist.
@@ -267,7 +267,6 @@ class DockerSecurityScanner:
             image_name: Name of the Docker image to scan
             results_dir: Directory to store scan results
             scan_only: When True, skip LLM initialization and use local scoring only
-            skip_ai_scoring: When True, skip AI-based scoring
 
         Raises:
             ValueError: If required tools are missing or specified files don't exist
@@ -288,7 +287,6 @@ class DockerSecurityScanner:
 
         self.RESULTS_DIR = results_dir
         self.scan_only = scan_only
-        self.skip_ai_scoring = skip_ai_scoring
         # Offline mode: pass Trivy --offline-scan --skip-db-update so no network
         # is used (uses the already-downloaded Trivy vuln DB). Threaded into the
         # image scan calls and SBOM generation below.

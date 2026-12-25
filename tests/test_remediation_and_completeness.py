@@ -234,6 +234,17 @@ class TestCompleteness(unittest.TestCase):
         )
         self.assertNotIn("AI analysis did not run", " ".join(notes))
 
+    def test_compose_coverage_note_matches_chain_detection(self):
+        notes = completeness_mod.coverage_notes(
+            {"scan_mode": "compose", "image_scan": {"skipped": False}}, ai_ran=True
+        )
+        note = next(n for n in notes if n.startswith("Compose scan:"))
+        self.assertNotIn("analyzed individually", note)
+        self.assertNotIn("not yet modeled", note)
+        self.assertIn("rule-based", note)
+        self.assertIn("Dockerfile", note)
+        self.assertIn("firewalls", note)
+
 
 if __name__ == "__main__":
     unittest.main()

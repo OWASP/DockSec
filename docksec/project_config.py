@@ -23,7 +23,7 @@ policy committed at the top level. ``--config`` names a file explicitly and
 
 File format::
 
-    # yaml-language-server: $schema=https://owasp.org/DockSec/docksec-config-schema.json
+    # yaml-language-server: $schema=https://raw.githubusercontent.com/OWASP/DockSec/main/docs/docksec-config-schema.json
     severity: CRITICAL,HIGH
     fail_on: HIGH
     formats: [json, html]
@@ -52,7 +52,7 @@ from docksec.enums import LLMProvider, Severity
 
 CONFIG_FILENAMES = (".docksec.yml", ".docksec.yaml")
 
-SCHEMA_URL = "https://owasp.org/DockSec/docksec-config-schema.json"
+SCHEMA_URL = "https://raw.githubusercontent.com/OWASP/DockSec/main/docs/docksec-config-schema.json"
 
 # Must stay in step with the --format choices in cli.py; a test asserts they
 # match. Omitting "markdown" here made a documented config value a hard error.
@@ -115,10 +115,6 @@ class DocksecFileConfig(BaseModel):
     offline: bool | None = Field(
         default=None,
         description="Run without network access; skips the AI pass and Docker Scout.",
-    )
-    skip_ai_scoring: bool | None = Field(
-        default=None,
-        description="Use local scoring only, without an LLM scoring call.",
     )
     no_redact: bool | None = Field(
         default=None,

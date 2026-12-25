@@ -1,0 +1,55 @@
+---
+title: Data flow and privacy
+sidebar_position: 4
+---
+
+# Data flow and privacy
+
+DockSec is designed so you always know what leaves your machine.
+
+- **Scanning is local.** Trivy, Hadolint, the exploit-chain rules and the
+  security score run on your machine. DockSec never uploads image contents.
+- **EPSS sends CVE IDs only.** The exploitation-likelihood lookup sends the CVE
+  identifiers found, and nothing else, to FIRST's EPSS API. `--no-epss` turns
+  it off; `--offline` implies it.
+- **The AI pass sends the scanned file and the findings.** When it runs, the
+  Dockerfile or compose file content and the scanner findings for it are sent to
+  the LLM provider you configured.
+- **Secrets are redacted before they leave.** Secret-looking values (passwords,
+  tokens, API keys, private key blocks) are masked before content is sent to
+  the AI provider. Key names stay visible, so exposed credentials are still
+  flagged. `--no-redact` opts out.
+- **Fully local AI is supported.** `--provider ollama` keeps the AI pass on
+  your own hardware. `--scan-only` or `--offline` skips it entirely.
+- **No telemetry.** DockSec collects no usage data.
+
+## Offline mode
+
+`--offline` runs a scan with no network access. It uses the Trivy vulnerability
+database already on disk (no DB update) and skips the AI pass, EPSS and the
+Docker Scout scan, all of which need the network:
+
+```bash
+docksec --image-only -i myapp:latest --offline
+```
+
+Download the Trivy DB at least once (any online scan does this) before relying
+on `--offline`. There is no bundled advisory database; see
+[what DockSec does not do](/docs/limitations).
+
+## Scan results cache
+
+Image scan results are cached for 24 hours (override with
+`DOCKSEC_CACHE_TTL_HOURS`), keyed by the image's content digest, so a rebuilt
+tag such as a reused `:latest` always gets a fresh scan. `--no-cache` (or
+`DOCKSEC_USE_CACHE=false`) bypasses the cache for a run.
+
+## Pulling images that are not local
+
+Scanning an image that is not present locally pulls it first. A compose stack
+routinely names images the machine has never pulled, and without this every one
+of those services would be reported as unscanned.
+
+Set `DOCKSEC_PULL_MISSING_IMAGES=false` to fail instead, which is worth doing
+on a metered connection or a shared runner. `--offline` never pulls, regardless
+of this setting.
