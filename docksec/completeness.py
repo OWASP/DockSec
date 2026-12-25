@@ -101,6 +101,27 @@ class ScanCompleteness:
         return [gap["message"] for gap in self.gaps]
 
 
+def has_os_package_inventory(trivy_report: Dict) -> bool:
+    """Whether Trivy could inventory the image's OS packages.
+
+    Minimal images (distroless, ``scratch``-based, static binaries) often
+    have no package database for a scanner to read, so a scan reports zero
+    OS-package vulnerabilities because nothing was found, not because
+    nothing is there. Trivy signals a readable inventory two ways: an
+    ``os-pkgs`` result, or a detected OS family in the report metadata
+    (the metadata matters because a clean image may produce no results
+    at all). Neither present means OS-level vulnerabilities could not
+    be assessed.
+    """
+    for result in trivy_report.get("Results") or []:
+        if isinstance(result, dict) and result.get("Class") == "os-pkgs":
+            return True
+    metadata = trivy_report.get("Metadata") or {}
+    os_info = metadata.get("OS") or {}
+    family = str(os_info.get("Family") or "").strip().lower()
+    return bool(family) and family != "none"
+
+
 def coverage_notes(results: Dict, ai_ran: bool = False) -> List[str]:
     """State what this scan did not examine.
 
@@ -192,6 +213,17 @@ def build(
             "IMAGE_SCAN_FAILED",
             "The image vulnerability scan failed; package vulnerabilities may "
             "be missing from these results.",
+        )
+
+    if (
+        not image_scan.get("skipped")
+        and image_scan.get("success")
+        and image_scan.get("os_package_inventory") is False
+    ):
+        completeness.detection_gap(
+            "NO_OS_PACKAGE_INVENTORY",
+            "No OS package inventory was found in this image (distroless or "
+            "scratch base?). OS-level vulnerabilities could not be assessed.",
         )
 
     # Remediation gaps: findings are known but acting on them is harder.

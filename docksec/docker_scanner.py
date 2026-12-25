@@ -7,6 +7,7 @@ from datetime import datetime
 import sys
 import re
 from pathlib import Path
+from docksec import completeness as completeness_mod
 from docksec import output as ui  # aliased; a local var named `output` is used below
 from docksec.config import RESULTS_DIR
 from docksec.enums import Severity
@@ -474,6 +475,9 @@ class DockerSecurityScanner:
         json_success, json_data = self.scan_image_json(severity)
         if json_success:
             results['json_data'] = json_data
+            results['image_scan']['os_package_inventory'] = getattr(
+                self, '_os_package_inventory', None
+            )
 
         # Cache results
         if self.use_cache:
@@ -726,6 +730,12 @@ class DockerSecurityScanner:
                 return True, []
 
             response = json.loads(result.stdout)
+            # Recorded for the completeness record: a distroless/scratch
+            # image can scan "clean" simply because Trivy found no OS
+            # package inventory to check.
+            self._os_package_inventory = completeness_mod.has_os_package_inventory(
+                response
+            )
             filtered_results = self._filter_scan_results(response)
             
             # Print compact summary
@@ -989,6 +999,9 @@ class DockerSecurityScanner:
             json_success, json_data = self.scan_image_json(severity)
             if json_success:
                 results['json_data'].extend(json_data)
+                results['image_scan']['os_package_inventory'] = getattr(
+                    self, '_os_package_inventory', None
+                )
 
             # Cache results
             if self.use_cache:
