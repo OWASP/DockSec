@@ -1,4 +1,5 @@
 import pytest
+from docksec.chains import SENSITIVE_SERVICE_PORTS
 from docksec.compose_scanner import ComposeScanner, ComposeOrchestrator
 
 @pytest.fixture
@@ -255,3 +256,37 @@ def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
     reasons = {entry['service']: entry['reason'] for entry in results['failed_services']}
     assert set(reasons) == {'web', 'db'}
     assert all('--offline forbids pulling' in r for r in reasons.values())
+
+
+AI_AND_NOTEBOOK_PORTS = [11434, 8888, 6006, 8265, 7860]
+
+
+def test_sensitive_service_ports_are_all_known_to_sensitive_ports():
+    # Every port named in chains.py must also be flagged by the compose port
+    # rule, so the two lists cannot drift apart.
+    missing = set(SENSITIVE_SERVICE_PORTS) - set(ComposeScanner.SENSITIVE_PORTS)
+    assert not missing, f"missing from SENSITIVE_PORTS: {missing}"
+
+
+@pytest.mark.parametrize("port", AI_AND_NOTEBOOK_PORTS)
+def test_ai_and_notebook_ports_bound_to_all_interfaces_are_flagged(tmp_path, port):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f'services:\n  ai:\n    image: ollama/ollama:0.5.0\n    ports:\n      - "{port}:{port}"\n'
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-port-bound-all-interfaces" in ids
+
+
+@pytest.mark.parametrize("port", AI_AND_NOTEBOOK_PORTS)
+def test_ai_and_notebook_ports_on_localhost_are_not_flagged(tmp_path, port):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f'services:\n  ai:\n    image: ollama/ollama:0.5.0\n    ports:\n      - "127.0.0.1:{port}:{port}"\n'
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-port-bound-all-interfaces" not in ids

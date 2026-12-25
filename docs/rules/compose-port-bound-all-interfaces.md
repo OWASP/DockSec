@@ -4,7 +4,13 @@
 
 ## What it catches
 
-A database, cache, broker, or admin port is published with no host IP, so it binds 0.0.0.0.
+A database, cache, broker, admin port - or an unauthenticated AI or notebook service - is
+published with no host IP, so it binds 0.0.0.0.
+
+Currently flagged ports: 22, 23, 111, 445, 1433, 1521, 2181, 2375, 2376, 2379, 3306,
+3389, 5432, 5900, 5984, 6006 (TensorBoard), 6379, 7860 (Gradio), 8086, 8265 (Ray
+dashboard), 8500, 8888 (Jupyter), 9092, 9200, 9300, 11211, 11434 (Ollama API), 15672,
+27017, 27018.
 
 ## Example
 
