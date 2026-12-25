@@ -4,9 +4,9 @@ After each push to main this rebuilds the release/next branch from main and
 keeps one pull request open from it. Each run:
 
 1. Files shipped work. If the latest release has no "## <version>" heading,
-   everything under "## Unreleased" moves under that heading, except entries
-   for pull requests merged after the release. The release workflow tags main
-   as it stands, so that is exactly what shipped.
+   every block under "## Unreleased" that was already there in the tagged
+   release's CHANGELOG.md moves under that heading. The release workflow tags
+   main as it stands, so those blocks are exactly what shipped.
 2. Adds entries for pull requests merged since the latest release that the
    changelog does not cover yet. Entries end in "(#N)", which is how a pull
    request counts as covered. A model writes the user-facing ones and names
@@ -137,11 +137,6 @@ def heading_name(heading: str) -> str:
     return heading.split("\n", 1)[0].strip()
 
 
-def block_pr(block: str) -> int | None:
-    match = re.search(r"\(#(\d+)\)\s*$", block.strip())
-    return int(match.group(1)) if match else None
-
-
 def covered(text: str) -> set[int]:
     return {int(n) for n in re.findall(r"\(#(\d+)\)", text)}
 
@@ -155,17 +150,26 @@ def replace_unreleased(text: str, body: str, filed: tuple[str, str] | None = Non
     return text[:start] + new + text[end:].lstrip("\n")
 
 
-def file_release(text: str, version: str, since: set[int]) -> str:
-    """Move shipped Unreleased content under '## version' if it has no heading."""
+def file_release(text: str, version: str, released: str) -> str:
+    """Move shipped Unreleased content under '## version' if it has no heading.
+
+    `released` is CHANGELOG.md as it was in the tagged release. A block counts
+    as shipped when it was already in that file's Unreleased section.
+    """
     if re.search(rf"^## \[?{re.escape(version)}\]?\b", text, re.M):
         return text
+    try:
+        rs, re_ = unreleased(released)
+    except SystemExit:
+        return text
+    shipped = {b.strip() for _, blocks in parse(released[rs:re_]) for b in blocks}
     start, end = unreleased(text)
     body = text[start:end]
     parts = parse(body)
-    if not any(block_pr(b) in since for _, blocks in parts for b in blocks):
+    if all(b.strip() in shipped for _, blocks in parts for b in blocks):
         return replace_unreleased(text, "", (version, body))  # all shipped: move verbatim
-    keep = [[h, [b for b in blocks if block_pr(b) in since]] for h, blocks in parts]
-    move = [[h, [b for b in blocks if block_pr(b) not in since]] for h, blocks in parts]
+    keep = [[h, [b for b in blocks if b.strip() not in shipped]] for h, blocks in parts]
+    move = [[h, [b for b in blocks if b.strip() in shipped]] for h, blocks in parts]
     keep[0][0] = ""
     return replace_unreleased(text, render(keep), (version, render(move)))
 
@@ -174,7 +178,8 @@ def format_entry(text: str, pr: int) -> str:
     text = re.sub(r"\s+", " ", text.strip())[:MAX_ENTRY_CHARS]
     text = re.sub(r"@(?=[A-Za-z0-9-])", "@\u200b", text)
     return textwrap.fill(f"{text} (#{pr})", width=80, initial_indent="- ",
-                         subsequent_indent="  ")
+                         subsequent_indent="  ", break_on_hyphens=False,
+                         break_long_words=False)
 
 
 def insert(text: str, entries: list[dict]) -> str:
@@ -238,7 +243,7 @@ def main() -> int:
     repo = os.environ["GITHUB_REPOSITORY"]
 
     release = json.loads(gh("release", "view", "-R", repo, "--json", "tagName,publishedAt"))
-    tags = set(json.loads(gh("api", f"repos/{repo}/tags", "--paginate", "--jq", "[.[].name]")))
+    tags = set(gh("api", f"repos/{repo}/tags", "--paginate", "--jq", ".[].name").split())
     merged = json.loads(gh(
         "pr", "list", "-R", repo, "--state", "merged", "-L", "200",
         "--search", f"merged:>{release['publishedAt']}",
@@ -254,7 +259,9 @@ def main() -> int:
             state = json.loads(base64.b64decode(match.group(1)))
 
     main_text = CHANGELOG.read_text()
-    text = file_release(main_text, release["tagName"].removeprefix("v"), since)
+    released = gh("api", f"repos/{repo}/contents/CHANGELOG.md?ref={release['tagName']}",
+                  "-H", "Accept: application/vnd.github.raw")
+    text = file_release(main_text, release["tagName"].removeprefix("v"), released)
     on_main = covered(text)
     entries = [e for e in state["entries"] if e["pr"] in since and e["pr"] not in on_main]
     skipped = {n for n in state["skipped"] if n in since}

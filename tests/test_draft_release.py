@@ -61,27 +61,38 @@ class InsertTests(unittest.TestCase):
         self.assertIn("### Added\n\n- **New.** (#5)", body)
 
     def test_entries_are_wrapped_and_mentions_broken(self):
-        line = draft_release.format_entry("**Fix.** Thanks @someone " + "word " * 30, 9)
+        line = draft_release.format_entry(
+            "**Fix.** Thanks @someone " + "word " * 30 + "`--fail-on`", 9)
         self.assertTrue(all(len(row) <= 80 for row in line.splitlines()))
         self.assertTrue(line.startswith("- **Fix.**"))
         self.assertTrue(line.endswith("(#9)"))
         self.assertNotIn("@someone", line)
+        self.assertIn("`--fail-on`", line.replace("\n  ", " "))
 
 
 class FileReleaseTests(unittest.TestCase):
-    def test_shipped_entries_move_under_the_release_heading(self):
-        text = BASE.replace("## Unreleased\n", "## Unreleased\n\n### Fixed\n\n- **A.** (#5)\n\n- **B.** (#8)\n")
-        filed = draft_release.file_release(text, "2026.12.28", since={8})
-        self.assertIn("(#8)", _section(filed, "Unreleased"))
-        self.assertNotIn("(#5)", _section(filed, "Unreleased"))
-        self.assertIn("### Fixed\n\n- **A.** (#5)", _section(filed, "2026.12.28"))
+    def test_only_blocks_present_at_the_tag_move_under_the_release(self):
+        released = BASE.replace("## Unreleased\n", "## Unreleased\n\n### Fixed\n\n- **A.**\n")
+        text = BASE.replace("## Unreleased\n",
+                            "## Unreleased\n\n### Fixed\n\n- **A.**\n\n- **Written later.**\n")
+        filed = draft_release.file_release(text, "2026.12.28", released)
+        self.assertIn("- **Written later.**", _section(filed, "Unreleased"))
+        self.assertNotIn("**A.**", _section(filed, "Unreleased"))
+        self.assertIn("### Fixed\n\n- **A.**", _section(filed, "2026.12.28"))
         self.assertLess(filed.index("## 2026.12.28"), filed.index("## 2026.9.21"))
 
+    def test_everything_shipped_moves_verbatim(self):
+        body = "### Fixed\n\n- **A.**\n- **B.**\n"
+        text = BASE.replace("## Unreleased\n", "## Unreleased\n\n" + body)
+        filed = draft_release.file_release(text, "2026.12.28", text)
+        self.assertEqual(_section(filed, "2026.12.28").strip("\n"), body.strip("\n"))
+        self.assertEqual(_section(filed, "Unreleased").strip(), "")
+
     def test_nothing_moves_when_the_release_already_has_a_heading(self):
-        self.assertEqual(draft_release.file_release(BASE, "2026.9.21", since=set()), BASE)
+        self.assertEqual(draft_release.file_release(BASE, "2026.9.21", BASE), BASE)
 
     def test_empty_unreleased_adds_no_empty_heading(self):
-        filed = draft_release.file_release(BASE, "2026.12.28", since=set())
+        filed = draft_release.file_release(BASE, "2026.12.28", BASE)
         self.assertNotIn("## 2026.12.28", filed)
 
     def test_real_changelog_section_survives_a_round_trip(self):

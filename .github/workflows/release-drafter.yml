@@ -57,8 +57,6 @@ jobs:
         with:
           python-version: '3.13'
 
-      # Before the checkout, so nothing pip installs runs while the App token
-      # is stored in .git/config.
       - name: Install the Anthropic SDK
         run: pip install anthropic==2.25.0
 
