@@ -48,6 +48,13 @@ updates:
     commit-message:
       prefix: "chore(ci)"
       include: "scope"
+    # One pull request a week for every action. Each one changes .github/,
+    # which needs the code owner's review, and steps of one action (such as
+    # github/codeql-action init, autobuild and analyze) must move together.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
 
   # Website (Docusaurus) npm dependencies: security updates only, grouped
   # into one PR. A limit of 0 turns off routine version-update PRs.
