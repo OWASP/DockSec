@@ -40,7 +40,7 @@ class DocksecConfig:
         timeout_docker_scout: Timeout for Docker Scout scans (seconds)
         timeout_llm: Timeout for LLM API calls (seconds)
         max_retries_llm: Maximum number of retry attempts for LLM calls
-        llm_model: Model name to use (e.g., gpt-4o, claude-3-5-sonnet-20241022, gemini-pro, llama3.1)
+        llm_model: Model name to use (e.g., gpt-4o, claude-3-5-sonnet-20241022, gemini-3.8-flash, llama3.1)
         llm_temperature: Temperature setting for LLM (0-1)
     """
     
@@ -103,7 +103,7 @@ class DocksecConfig:
             if self.llm_provider == LLMProvider.ANTHROPIC:
                 self.llm_model = "claude-haiku-4-5"
             elif self.llm_provider == LLMProvider.GOOGLE:
-                self.llm_model = "gemini-1.5-pro"
+                self.llm_model = "gemini-3.8-flash"
             elif self.llm_provider == LLMProvider.OLLAMA:
                 self.llm_model = "llama3.1"
         
