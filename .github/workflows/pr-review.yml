@@ -93,7 +93,9 @@ jobs:
 
       - name: Install the Anthropic SDK
         if: steps.pr.outputs.number != ''
-        run: pip install anthropic==2.25.0
+        # Hash-locked, so every package that runs next to the tokens is pinned.
+        # Regenerate with pip-compile from .github/requirements-agents.in.
+        run: pip install --require-hashes --no-deps -r .github/requirements-agents.txt
 
       - name: Mint a docksec-maintainer token
         if: steps.pr.outputs.number != ''

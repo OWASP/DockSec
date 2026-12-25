@@ -11,7 +11,8 @@ keeps one pull request open from it. Each run:
    changelog does not cover yet. Entries end in "(#N)", which is how a pull
    request counts as covered. A model writes the user-facing ones and names
    the internal ones; a pull request it does not answer for is retried on the
-   next run.
+   next run. Bot pull requests count as internal unless they change
+   requirements.txt, pyproject.toml or the Dockerfile.
 
 Drafted entries and the pull requests judged internal are kept in the release
 pull request's body, so a rebuild does not ask again. When main already says
@@ -44,6 +45,9 @@ STATE_MARKER = re.compile(r"<!-- drafter-state: ([A-Za-z0-9+/=]+) -->")
 CATEGORIES = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
 MAX_ENTRY_CHARS = 1200
 MAX_BODY_CHARS = 4000
+# A bot pull request (Dependabot) goes to the model only when it changes what
+# users install or run; every other bot pull request counts as internal.
+RUNTIME_FILES = {"requirements.txt", "pyproject.toml", "Dockerfile"}
 
 SCHEMA = {
     "type": "object",
@@ -203,6 +207,11 @@ def insert(text: str, entries: list[dict]) -> str:
     return replace_unreleased(text, render(parts))
 
 
+def bot_internal(pr: dict) -> bool:
+    return bool(pr["author"].get("is_bot")) and not any(
+        f["path"] in RUNTIME_FILES for f in pr["files"])
+
+
 def next_version(tags: set[str], today: datetime) -> str:
     base = f"{today.year}.{today.month}.{today.day}"
     if f"v{base}" not in tags:
@@ -265,7 +274,7 @@ def main() -> int:
     on_main = covered(text)
     entries = [e for e in state["entries"] if e["pr"] in since and e["pr"] not in on_main]
     skipped = {n for n in state["skipped"] if n in since}
-    skipped |= {p["number"] for p in merged if p["author"].get("is_bot")}
+    skipped |= {p["number"] for p in merged if bot_internal(p)}
     done = on_main | skipped | {e["pr"] for e in entries}
     pending = [p for p in merged if p["number"] not in done]
 

@@ -52,19 +52,21 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
+      - name: Checkout main
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          token: ${{ steps.app-token.outputs.token }}
+
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.13'
 
       - name: Install the Anthropic SDK
-        run: pip install anthropic==2.25.0
-
-      - name: Checkout main
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          token: ${{ steps.app-token.outputs.token }}
+        # Hash-locked, so every package that runs next to the tokens is pinned.
+        # Regenerate with pip-compile from .github/requirements-agents.in.
+        run: pip install --require-hashes --no-deps -r .github/requirements-agents.txt
 
       - name: Draft
         env:

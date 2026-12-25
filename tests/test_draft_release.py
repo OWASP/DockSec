@@ -101,6 +101,17 @@ class FileReleaseTests(unittest.TestCase):
         self.assertEqual(draft_release.render(draft_release.parse(body)), body)
 
 
+class BotPullRequestTests(unittest.TestCase):
+    def test_bot_pull_requests_are_internal_unless_they_touch_runtime_files(self):
+        bot = {"is_bot": True}
+        website = {"author": bot, "files": [{"path": "website/package-lock.json"}]}
+        runtime = {"author": bot, "files": [{"path": "requirements.txt"}]}
+        person = {"author": {"is_bot": False}, "files": [{"path": "website/x"}]}
+        self.assertTrue(draft_release.bot_internal(website))
+        self.assertFalse(draft_release.bot_internal(runtime))
+        self.assertFalse(draft_release.bot_internal(person))
+
+
 class VersionTests(unittest.TestCase):
     def test_calendar_version_with_suffix_when_taken(self):
         day = datetime(2026, 12, 25)
