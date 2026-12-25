@@ -65,7 +65,8 @@ Decide:
 - areas: the parts of the code it touches, only when clear. cli = command line \
 entry point; core = scanning logic; reports = report formats and templates; \
 config = configuration handling; docker = the project's own Dockerfile and image; \
-ci = GitHub workflows and the GitHub Action; tests = the test suite. Empty if unsure.
+ci = GitHub workflows, the GitHub Action and the website deployment; tests = only \
+when the issue is about the test suite itself. Empty if unsure.
 - good_first_issue: true only for a small, well-specified change a newcomer could \
 finish without deep knowledge of the codebase.
 - needs_info: true when a bug report lacks what is needed to reproduce it \
@@ -76,9 +77,11 @@ problem, or null. Only when you are confident; a related issue is not a duplicat
 (not a finding DockSec reported about someone's image).
 - comment: a reply to post on the issue, or an empty string when no reply is \
 needed. Reply only to ask for missing information, to point at a duplicate, to point \
+at an open pull request in <open_pull_requests> that already addresses it, to point \
 at a matching roadmap item, or for a security report. For a security report, do not \
-discuss the details: thank the reporter and ask them to use private vulnerability \
-reporting as described in SECURITY.md.
+discuss the details: thank the reporter, mention a pull request that addresses it if \
+there is one, and ask that future reports of this kind go through private \
+vulnerability reporting as described in SECURITY.md.
 
 Comment style: plain, friendly, short (under 120 words), written as a project \
 maintainer. No emojis. No headings. Do not mention any username. Do not describe \
@@ -106,6 +109,13 @@ def open_issues(repo: str, exclude: int) -> list[dict]:
     return [r for r in rows if r["number"] != exclude]
 
 
+def open_pulls(repo: str) -> list[dict]:
+    return json.loads(
+        gh("pr", "list", "-R", repo, "--state", "open", "-L",
+           str(MAX_OPEN_ISSUES), "--json", "number,title")
+    )
+
+
 def already_triaged(repo: str, number: int) -> bool:
     comments = json.loads(
         gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate",
@@ -114,12 +124,16 @@ def already_triaged(repo: str, number: int) -> bool:
     return any(MARKER in c for c in comments)
 
 
-def build_prompt(issue: dict, others: list[dict], roadmap: str) -> str:
-    listing = "\n".join(f"#{r['number']}: {r['title']}" for r in others) or "(none)"
+def _listing(rows: list[dict]) -> str:
+    return "\n".join(f"#{r['number']}: {r['title']}" for r in rows) or "(none)"
+
+
+def build_prompt(issue: dict, others: list[dict], pulls: list[dict], roadmap: str) -> str:
     body = (issue.get("body") or "")[:MAX_BODY_CHARS]
     return (
         f"<roadmap>\n{roadmap}\n</roadmap>\n\n"
-        f"<open_issues>\n{listing}\n</open_issues>\n\n"
+        f"<open_issues>\n{_listing(others)}\n</open_issues>\n\n"
+        f"<open_pull_requests>\n{_listing(pulls)}\n</open_pull_requests>\n\n"
         f"<issue>\nTitle: {issue['title']}\n\n{body}\n</issue>"
     )
 
@@ -183,7 +197,8 @@ def main() -> int:
     others = open_issues(repo, args.issue)
     roadmap_path = Path("ROADMAP.md")
     roadmap = roadmap_path.read_text() if roadmap_path.exists() else ""
-    decision = ask_model(build_prompt(issue, others, roadmap))
+    pulls = [p for p in open_pulls(repo) if not p["title"].startswith("chore(deps)")]
+    decision = ask_model(build_prompt(issue, others, pulls, roadmap))
     labels, comment = plan_actions(decision, issue, {r["number"] for r in others})
 
     print(json.dumps({"issue": args.issue, "decision": decision,
