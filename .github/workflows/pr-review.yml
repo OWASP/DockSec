@@ -1,0 +1,89 @@
+# Review pull requests and post the result as a GitHub review.
+#
+# THREAT MODEL. This runs on pull_request_target, so it has secrets even for
+# pull requests from forks. It is written so that does not matter:
+#
+#   - It checks out the BASE branch only. The script that runs is the one
+#     already on main, never the pull request's version of it.
+#   - It runs no code from the pull request. The diff and file contents are
+#     fetched through the API as text.
+#   - That text is untrusted. The model call has no tools and no token and
+#     returns schema-constrained JSON; review_pr.py, not the model, decides
+#     whether to approve.
+#   - The token is the docksec-maintainer App's, scoped to pull-requests:
+#     write and contents: read, and never reaches the model.
+#
+# If you change this workflow, keep those properties. Checking out the head
+# ref here would hand a fork the repository's secrets.
+#
+# Off unless the repository variable AGENTS_ENABLED is 'true'. A manual run
+# defaults to a dry run, which prints the review and posts nothing, and is
+# allowed while the switch is off.
+
+name: PR review
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to review
+        required: true
+        type: number
+      dry_run:
+        description: Print the review without posting it
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: pr-review-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && (inputs.dry_run || vars.AGENTS_ENABLED == 'true')) ||
+      (github.event_name == 'pull_request_target' && vars.AGENTS_ENABLED == 'true' &&
+       !github.event.pull_request.draft && github.event.pull_request.user.type != 'Bot')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the base branch
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13'
+
+      - name: Install the Anthropic SDK
+        run: pip install anthropic==2.25.0
+
+      - name: Mint a docksec-maintainer token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DOCKSEC_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DOCKSEC_BOT_PRIVATE_KEY }}
+          permission-pull-requests: write
+          permission-contents: read
+
+      - name: Review
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          args=(--pr "$PR")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python .github/scripts/review_pr.py "${args[@]}"
