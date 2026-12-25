@@ -120,7 +120,7 @@ class TestJsonPayloadGolden(unittest.TestCase):
                 "image": _Scanner.image_name,
                 "dockerfile": "Dockerfile",
                 # Fixed, not the clock: the golden must not change per run.
-                "scan_time": "2026-01-01T00:00:00",
+                "scan_time": "2026-01-01 00:00:00",
                 "analysis_score": _Scanner.analysis_score,
                 "score_version": SCORE_VERSION,
                 "scan_mode": "compose",

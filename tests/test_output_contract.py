@@ -256,6 +256,10 @@ class TestOutputSchema(unittest.TestCase):
                 ],
                 capture_output=True, text=True, timeout=300, cwd=tmp,
             )
+            if proc.returncode == 3:
+                # A scanner is installed but could not run, for example
+                # because Trivy cannot download its data.
+                self.skipTest(f"scan could not complete: {proc.stderr[-500:]}")
             self.assertEqual(proc.returncode, 0, proc.stderr)
             stdout = json.loads(proc.stdout)
             report = json.loads(Path(stdout["report_files"]["json"]).read_text())

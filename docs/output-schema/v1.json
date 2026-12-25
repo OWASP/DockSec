@@ -134,7 +134,7 @@
         },
         "scan_time": {
           "type": "string",
-          "description": "Local time the scan started, as 'YYYY-MM-DD HH:MM:SS'. Empty when the scan could not start."
+          "description": "Local time of the scan, as 'YYYY-MM-DD HH:MM:SS'. Empty when the scan could not start."
         },
         "analysis_score": {
           "type": [
