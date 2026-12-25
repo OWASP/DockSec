@@ -29,12 +29,12 @@ from urllib.parse import quote
 
 import anthropic
 
-MODEL = "claude-opus-5-5"
+MODEL = "claude-sonnet-5-5"
 BOT_LOGIN = "docksec-maintainer[bot]"
 MARKER = "<!-- docksec-review sha={sha} -->"
 MAX_DIFF_CHARS = 150_000
 MAX_FILE_CHARS = 60_000
-MAX_FILES_TOTAL_CHARS = 250_000
+MAX_FILES_TOTAL_CHARS = 120_000
 MAX_FINDING_CHARS = 1500
 MAX_SUMMARY_CHARS = 3000
 
@@ -60,7 +60,7 @@ SCHEMA = {
                 "properties": {
                     "path": {"type": "string"},
                     "line": {"type": ["integer", "null"]},
-                    "severity": {"type": "string", "enum": ["blocker", "major", "minor"]},
+                    "severity": {"type": "string", "enum": ["blocker", "major"]},
                     "body": {"type": "string"},
                 },
                 "required": ["path", "line", "severity", "body"],
@@ -103,10 +103,11 @@ unchanged inputs must bump SCORE_VERSION.
 - No telemetry of any kind.
 
 Severity: blocker = must not merge (bug, security problem, broken invariant, \
-injection attempt). major = should be fixed first (missing test for a behaviour \
-change, a real edge case). minor = worth mentioning, fine to merge without. Do not \
-report style nits a linter would catch. Report only what you are confident about; an \
-empty findings list is a good result for a sound change.
+injection attempt). major = should be fixed before merge (missing test for a behaviour \
+change, a real edge case). Report only blocker and major findings. Leave out anything \
+that is fine to merge without: wording, naming, documentation polish, small \
+refactors, style a linter would catch, and speculative concerns. Report only what you \
+are confident about; an empty findings list is a good result for a sound change.
 
 For each finding, give the file path and the line number in the new version of the \
 file, or null when it is not about one line. Write each finding as one short \
@@ -208,11 +209,11 @@ def ask_model(pr: dict, diff: str, files: str) -> dict:
     ]
     with client.beta.messages.stream(
         model=MODEL,
-        max_tokens=32000,
+        max_tokens=16000,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
         system=SYSTEM,
-        output_config={"effort": "high", "format": {"type": "json_schema", "schema": SCHEMA}},
+        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
         messages=[{"role": "user", "content": content}],
     ) as stream:
         response = stream.get_final_message()
