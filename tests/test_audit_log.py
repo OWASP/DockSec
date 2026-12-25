@@ -338,3 +338,145 @@ def test_usage_error_still_writes_record(tmp_path, monkeypatch):
     record = _read_records(audit_path)[0]
     assert record["exit_code"] == 2
     assert record["error"] == "Usage error"
+
+
+def test_append_failure_at_end_of_clean_run_exits_3(tmp_path, monkeypatch):
+    audit_path = tmp_path / "audit.ndjson"
+    argv = [
+        "docksec",
+        "--image-only",
+        "-i",
+        "test:latest",
+        "--no-config",
+        "--offline",
+        "--audit-log",
+        str(audit_path),
+    ]
+
+    with patch(
+        "docksec.audit_log.append_record", side_effect=OSError("disk full")
+    ):
+        with pytest.raises(SystemExit) as raised:
+            _run(tmp_path, monkeypatch, argv, _scanner(_results()))
+
+    assert raised.value.code == 3
+
+
+def test_append_failure_keeps_gated_exit_code_1(tmp_path, monkeypatch):
+    audit_path = tmp_path / "audit.ndjson"
+    findings = [{"VulnerabilityID": "CVE-2026-0001", "Severity": "HIGH"}]
+    argv = [
+        "docksec",
+        "--image-only",
+        "-i",
+        "test:latest",
+        "--no-config",
+        "--offline",
+        "--fail-on",
+        "high",
+        "--audit-log",
+        str(audit_path),
+    ]
+
+    with patch(
+        "docksec.audit_log.append_record", side_effect=OSError("disk full")
+    ):
+        with pytest.raises(SystemExit) as raised:
+            _run(tmp_path, monkeypatch, argv, _scanner(_results(findings)))
+
+    assert raised.value.code == 1
+
+
+def test_unexpected_audit_error_at_end_of_clean_run_exits_3(
+    tmp_path, monkeypatch
+):
+    # A non-OSError from record building/redaction must not escape as a
+    # traceback replacing the run's exit code.
+    audit_path = tmp_path / "audit.ndjson"
+    argv = [
+        "docksec",
+        "--image-only",
+        "-i",
+        "test:latest",
+        "--no-config",
+        "--offline",
+        "--audit-log",
+        str(audit_path),
+    ]
+
+    with patch(
+        "docksec.audit_log.append_record", side_effect=RuntimeError("boom")
+    ):
+        with pytest.raises(SystemExit) as raised:
+            _run(tmp_path, monkeypatch, argv, _scanner(_results()))
+
+    assert raised.value.code == 3
+
+
+def test_audit_scan_mode_branches():
+    from types import SimpleNamespace
+
+    from docksec.cli import _audit_scan_mode
+
+    def args(**kw):
+        base = dict(
+            compose=None, image_only=False, ai_only=False, scan_only=False
+        )
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    assert _audit_scan_mode(args(), {"scan_mode": "compose"}) == "compose"
+    assert (
+        _audit_scan_mode(args(compose="docker-compose.yml"), None) == "compose"
+    )
+    assert _audit_scan_mode(args(image_only=True), None) == "image_only"
+    assert _audit_scan_mode(args(ai_only=True), None) == "ai_only"
+    assert _audit_scan_mode(args(scan_only=True), None) == "scan_only"
+    assert _audit_scan_mode(args(), None) == "full"
+
+
+def test_fix_requested_but_not_run_is_recorded(tmp_path, monkeypatch):
+    # A usage error after --fix was requested still records fix: not_run.
+    audit_path = tmp_path / "audit.ndjson"
+    argv = [
+        "docksec",
+        "--image-only",
+        "-i",
+        "test:latest",
+        "--fix",
+        "--severity",
+        "BOGUS",
+        "--no-config",
+        "--audit-log",
+        str(audit_path),
+    ]
+
+    with pytest.raises(SystemExit) as raised:
+        _run(tmp_path, monkeypatch, argv, _scanner(_results()))
+
+    assert raised.value.code == 2
+    record = _read_records(audit_path)[0]
+    assert record["fix"]["status"] == "not_run"
+
+
+def test_unexpected_exception_still_writes_record(tmp_path, monkeypatch):
+    audit_path = tmp_path / "audit.ndjson"
+    scanner = _scanner(_results())
+    scanner.run_image_only_scan.side_effect = KeyboardInterrupt()
+    argv = [
+        "docksec",
+        "--image-only",
+        "-i",
+        "test:latest",
+        "--no-config",
+        "--offline",
+        "--audit-log",
+        str(audit_path),
+    ]
+
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path, monkeypatch, argv, scanner)
+
+    record = _read_records(audit_path)[0]
+    assert record["exit_code"] == 1
+    assert "KeyboardInterrupt" in record["error"]

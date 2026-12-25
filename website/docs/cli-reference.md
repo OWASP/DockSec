@@ -142,3 +142,38 @@ options:
 | `DOCKSEC_DEFAULT_SEVERITY` | Default severity filter |
 | `LLM_PROVIDER` / `LLM_MODEL` | AI provider selection |
 | `NO_COLOR` | Disables colour, same as `--no-color` |
+
+## Reports
+
+Every scan writes four report files by default; `--format` picks a subset:
+
+- **html**: an interactive report with severity cards, the score, the full
+  finding table with fixed versions, and the AI findings.
+- **pdf**: a portable, presentation-ready document.
+- **json**: full machine-readable scan data, the same shape as `--json`.
+- **csv**: one row per finding. With zero findings DockSec still writes a
+  header-only file, so automation never breaks on a missing file.
+- **markdown**: opt-in. A severity summary and finding table that renders in
+  pull request comments and CI job summaries.
+
+Two more are independent of `--format`, because they target tooling:
+
+- `--sarif` writes SARIF 2.1.0 for GitHub Code Scanning; see
+  [CI integration](/docs/ci).
+- `--sbom` writes a CycloneDX SBOM (`<image>.cdx.json`) of the scanned image,
+  produced by Trivy's exporter. It needs a single image (`-i`), so compose runs
+  skip it. Feed it to Dependency-Track or any SBOM consumer.
+
+## AI-assistant skills
+
+`docksec install-skill` writes DockSec usage instructions into the context
+files of common AI coding assistants, so an assistant working in your repo
+knows how to run DockSec:
+
+- `.claude/commands/docksec.md` (Claude Code `/docksec`)
+- `.cursor/rules/docksec.mdc` (Cursor)
+- `AGENTS.md` (Codex CLI), `GEMINI.md` (Gemini CLI)
+- `.github/copilot-instructions.md` (GitHub Copilot)
+
+The files are plain text you can review and commit; nothing is executed.
+Re-running the command updates the DockSec section in place.

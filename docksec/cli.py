@@ -257,7 +257,7 @@ def _write_audit_record(exit_code) -> bool:
             error=_AUDIT_STATE.get("error"),
         )
         audit_log.append_record(path, record)
-    except (OSError, TypeError, ValueError) as exc:
+    except Exception as exc:  # noqa: BLE001 - audit failure must not mask exit code
         from docksec import output
 
         output.error(f"Cannot write to --audit-log '{path}': {exc}")
@@ -271,9 +271,10 @@ def main() -> None:
 
     The record is written here rather than inside the scan body so every
     exit path - clean, gated, usage error, failed scan - appends exactly
-    one record with the exit code the run actually finished with. A run
-    that cannot write its audit record fails with exit 3 instead of
-    reporting success without evidence.
+    one record with the exit code the run actually finished with. An
+    audit path that is unusable up front is a usage error (exit 2); a
+    clean run whose final append fails exits 3 instead of reporting
+    success without evidence.
     """
     _reset_audit_state()
     try:
@@ -747,14 +748,14 @@ def _main_impl() -> None:
                     output.warn(warning)
                 kept_findings, suppressed_count = apply_ignores(
                     results.get("json_data", []), ignore_entries)
-                # Which waivers actually applied, for the audit log: the
-                # count alone cannot prove what was suppressed.
-                ignored_ids = {entry['id'].upper() for entry in ignore_entries}
+                # Which waivers actually applied, for the audit log: derive
+                # the IDs from what apply_ignores removed, so ids and count
+                # always come from the same operation.
+                kept_object_ids = {id(finding) for finding in kept_findings}
                 waived_ids = sorted({
                     str(finding.get("VulnerabilityID", ""))
                     for finding in results.get("json_data", [])
-                    if str(finding.get("VulnerabilityID", "")).upper()
-                    in ignored_ids
+                    if id(finding) not in kept_object_ids
                 })
                 results["waived_ids"] = waived_ids
                 _AUDIT_STATE["waivers"] = {

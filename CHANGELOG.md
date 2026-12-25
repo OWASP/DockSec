@@ -11,7 +11,9 @@ All notable changes to DockSec are documented in this file.
   counts, score and `score_version`, waivers and disabled rules applied,
   completeness status, `--fix` changes, and the exit code - including for
   failed scans. Records are append-only, and secret values are masked with
-  the same redaction used before AI analysis. (#255)
+  the same redaction used before AI analysis. An audit path that is
+  unusable up front exits 2; a clean run whose final append fails exits 3.
+  (#255)
 
 ### Removed
 
