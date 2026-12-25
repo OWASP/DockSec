@@ -1,0 +1,77 @@
+# Triage new issues: type and area labels, duplicate and missing-info checks,
+# and a short reply when one is needed.
+#
+# THREAT MODEL. Issue text is written by anyone. The model call in
+# triage_issue.py has no tools and no token; it returns schema-constrained
+# JSON, and the script applies only allowlisted labels and one mention-free
+# comment. The GitHub token is the docksec-maintainer App's, scoped to
+# issues: write for this repository, and never reaches the model.
+#
+# Off unless the repository variable AGENTS_ENABLED is 'true'. A manual run
+# defaults to a dry run, which prints the decision and changes nothing, and
+# is allowed while the switch is off.
+
+name: Issue triage
+
+on:
+  issues:
+    types: [opened, reopened]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number to triage
+        required: true
+        type: number
+      dry_run:
+        description: Print the decision without labelling or commenting
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number || inputs.issue }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && (inputs.dry_run || vars.AGENTS_ENABLED == 'true')) ||
+      (github.event_name == 'issues' && vars.AGENTS_ENABLED == 'true' && github.event.issue.user.type != 'Bot')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13'
+
+      - name: Install the Anthropic SDK
+        run: pip install anthropic==2.25.0
+
+      - name: Mint a docksec-maintainer token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DOCKSEC_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DOCKSEC_BOT_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: Triage
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          args=(--issue "$ISSUE")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python .github/scripts/triage_issue.py "${args[@]}"
