@@ -10,7 +10,9 @@ Two modes:
                              REMIND_DAYS), assigns unassigned issues to the
                              author of a pull request that closes them, and
                              flags pull requests for issues assigned to
-                             someone else.
+                             someone else. It also re-handles recent comments
+                             that never got a reply, because GitHub drops a
+                             queued run when a newer one joins the queue.
 
 Rules for a claim:
   - only issues labelled good first issue or help wanted are assigned;
@@ -26,8 +28,7 @@ so a hostile comment can at most get itself assigned or not.
 Reads use GH_TOKEN; writes use BOT_TOKEN.
 
 Usage: assign_issue.py (--issue N --comment-id C | --sweep) [--dry-run]
-Needs GH_TOKEN, BOT_TOKEN, MAINTAINER and GITHUB_REPOSITORY, plus
-ANTHROPIC_API_KEY for comment mode.
+Needs GH_TOKEN, BOT_TOKEN, MAINTAINER, GITHUB_REPOSITORY and ANTHROPIC_API_KEY.
 """
 
 import argparse
@@ -36,7 +37,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from shepherd_prs import BOT_LOGIN, gh
 
@@ -47,6 +48,11 @@ NEW_LIMIT = 1
 RETURNING_LIMIT = 3
 REMIND_DAYS = 10
 RELEASE_DAYS = 14
+# The sweep re-handles comments younger than RECHECK (a little over the 3-hour
+# schedule, so each comment is seen once or twice) and older than GRACE (so a
+# comment whose own run is still queued is left to that run).
+RECHECK = timedelta(hours=4)
+GRACE = timedelta(minutes=15)
 MAX_COMMENT_CHARS = 4000
 MARKER = "<!-- docksec-assign {key} -->"
 CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b", re.I)
@@ -283,6 +289,23 @@ def handle_comment(repo: str, number: int, comment_id: int, maintainer: str, dry
         post(repo, number, text, f"comment-{comment_id}", dry)
 
 
+def missed_comments(rows: list[dict], numbers: set[int], at: datetime,
+                    maintainer: str) -> list[tuple[int, int]]:
+    """(issue, comment) pairs the sweep should hand to handle_comment.
+
+    rows are repository issue comments, newest window only. handle_comment
+    skips any comment that already has a reply, so this only narrows the set.
+    """
+    picked = []
+    for c in rows:
+        number = int(c["issue_url"].rsplit("/", 1)[1])
+        age = at - ts(c["created_at"])
+        if (number in numbers and GRACE <= age <= RECHECK
+                and c["type"] != "Bot" and c["login"] not in (maintainer, BOT_LOGIN)):
+            picked.append((number, c["id"]))
+    return picked
+
+
 def assigned_at(repo: str, number: int, login: str) -> datetime | None:
     events = json.loads(gh("api", f"repos/{repo}/issues/{number}/events", "--paginate",
                            "--jq", "[.[] | select(.event == \"assigned\") | "
@@ -349,6 +372,16 @@ def sweep(repo: str, maintainer: str, dry: bool) -> None:
                     idle = (at - max(when, last)).days
                     post(repo, number, message("remind", days=idle, issue=number,
                                                left=RELEASE_DAYS - idle), key, dry)
+
+    # Comments whose own run never happened. Only issues open for claims count.
+    open_numbers = {i["number"] for i in issues
+                    if {lbl["name"] for lbl in i["labels"]} & OPEN_LABELS}
+    since = (at - RECHECK).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent = json.loads(gh("api", f"repos/{repo}/issues/comments?since={since}&per_page=100",
+                           "--paginate", "--jq", "[.[] | {id, issue_url, created_at, "
+                           "login: .user.login, type: .user.type}]"))
+    for number, comment_id in missed_comments(recent, open_numbers, at, maintainer):
+        handle_comment(repo, number, comment_id, maintainer, dry)
 
 
 def main() -> int:

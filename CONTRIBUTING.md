@@ -332,12 +332,10 @@ test(scanner): add unit tests for Trivy integration
 
 Maintainers follow this process for releases:
 
-1. Update version in `setup.py`
-2. Update `CHANGELOG.md` with release notes
-3. Create a git tag: `git tag v0.0.X`
-4. Push tag: `git push origin v0.0.X`
-5. Build and publish to PyPI: `python -m build && twine upload dist/*`
-6. Create GitHub release with changelog
+1. Merge the release-drafter pull request, which updates `CHANGELOG.md`.
+2. Run the "Release DockSec" workflow with the new calendar version (for example `2026.12.25`).
+   It sets the version in `pyproject.toml` and `CITATION.cff`, tags the release, and publishes
+   the package and the container images. Do not edit the version by hand.
 
 ## Community
 

@@ -108,6 +108,31 @@ class PullRequestLinkTests(unittest.TestCase):
         self.assertIsNone(assign.pr_link_action("alice", self.issue(labels=["bug"]), "maint"))
 
 
+class MissedCommentTests(unittest.TestCase):
+    AT = T0 + timedelta(days=1)
+
+    def row(self, number, minutes_ago, login="alice", type_="User", cid=1):
+        return {"id": cid, "issue_url": f"https://api.github.com/repos/o/r/issues/{number}",
+                "created_at": (self.AT - timedelta(minutes=minutes_ago)).isoformat(),
+                "login": login, "type": type_}
+
+    def test_recent_human_comment_on_an_open_issue_is_rehandled(self):
+        rows = [self.row(7, 60, cid=99)]
+        self.assertEqual(assign.missed_comments(rows, {7}, self.AT, "maint"), [(7, 99)])
+
+    def test_comment_still_inside_its_own_run_window_is_left_alone(self):
+        self.assertEqual(assign.missed_comments([self.row(7, 5)], {7}, self.AT, "maint"), [])
+
+    def test_old_comments_are_not_reclassified_every_sweep(self):
+        self.assertEqual(assign.missed_comments([self.row(7, 300)], {7}, self.AT, "maint"), [])
+
+    def test_bots_maintainer_and_closed_or_unlabelled_issues_are_skipped(self):
+        rows = [self.row(7, 60, login="dependabot[bot]", type_="Bot"),
+                self.row(7, 60, login="maint"),
+                self.row(8, 60)]
+        self.assertEqual(assign.missed_comments(rows, {7}, self.AT, "maint"), [])
+
+
 class MessageTests(unittest.TestCase):
     def test_every_message_formats_and_never_pings(self):
         fields = {"issue": 7, "who": assign.who("bob"), "count": 1, "issues": "#3",
