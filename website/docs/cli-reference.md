@@ -15,9 +15,19 @@ is right - please [open an issue](https://github.com/OWASP/DockSec/issues).
 | `0` | Clean - no findings at or above `--fail-on` |
 | `1` | Findings at or above `--fail-on` |
 | `2` | Usage error - bad flags, missing or invalid input |
-| `3` | Incomplete scan - a scanner could not run, or an image was missing |
+| `3` | Tool/runtime error - incomplete scan, missing image, or audit-log write failure |
 
 Exit `3` is distinct on purpose: "could not look" is not "nothing found".
+
+With `--audit-log`, an unusable audit path (unwritable, a FIFO,
+`/dev/null`) is a usage error (`2`) before scanning. If the final
+append writes nothing, a clean run exits `3` and attempts one
+follow-up record documenting the failure; a run that already failed
+keeps its code. A partial fragment is left as-is with a non-zero
+exit, and a record written in full whose sync/close fails makes a
+clean run exit `3` with a follow-up record documenting the
+durability failure. Audit-log sanitization is best-effort, not a
+guarantee - treat audit logs as sensitive evidence.
 
 ## Common invocations
 
@@ -121,14 +131,30 @@ options:
   --log-file FILE       Also append log lines to FILE, creating missing parent
                         directories; combine with --verbose to capture INFO-
                         level logs
-  --audit-log FILE      Append one NDJSON audit record per run to FILE
+  --audit-log FILE      Append one NDJSON audit record per scan run to FILE
                         (targets, severity counts, score, waivers,
                         completeness, --fix changes, exit code), creating
                         missing parent directories; records are appended,
-                        never rewritten, and secret values are masked
+                        never rewritten, and free-text fields are sanitized
   --no-color            Disable colored output (also honors the NO_COLOR env
                         var)
   --version             show program's version number and exit
+
+Other commands: 'docksec doctor' checks the local setup; 'docksec install-skill'
+writes AI-assistant skill files.
+```
+
+## `docksec doctor`
+
+Checks the local setup and prints a fix for anything that is not OK. It covers
+Trivy (version, known-compromised releases, vulnerability DB age), Hadolint,
+Docker daemon access, the AI provider (whether its API key variable is set, or
+whether Ollama is reachable), the results directory, `.docksec.yml` and
+`.docksec-ignore.yml`. API keys are never printed. It exits `1` if any check
+fails; warnings alone exit `0`.
+
+```text
+usage: docksec doctor [-h] [--json] [--no-color] [--output-dir DIR]
 ```
 
 ## Environment variables

@@ -6,15 +6,27 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
-- **`--audit-log FILE` appends one NDJSON audit record per run.** Each record
+- **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
+  Trivy, Hadolint, Docker, the AI provider, the results directory and the
+  repository config files, with a fix for anything not OK. `--json` is available
+  for CI. (#289)
+- **`--audit-log FILE` appends one NDJSON audit record per scan run.**
+  Utility exits before audit setup (`--help`, `--version`, argument-parse
+  errors, `doctor`, `install-skill`) write no record. Each record
   carries the timestamp, DockSec version, scan mode, targets, severity
   counts, score and `score_version`, waivers and disabled rules applied,
   completeness status, `--fix` changes, and the exit code - including for
-  failed scans. Records are append-only, and secret values are masked with
-  the same redaction used before AI analysis. An audit path that is
-  unusable up front exits 2; a clean run whose final append fails exits 3
-  and attempts one follow-up record documenting the failure.
-  (#255)
+  failed scans. Records are append-only; free-text fields are sanitized
+  (userinfo stripped, paths reduced to base names, identifiers
+  allowlisted, errors reduced to a fixed category) with secret redaction
+  on top (best-effort, not a guarantee - treat audit logs as sensitive).
+  An audit path that is unusable up front (unwritable, a FIFO,
+  `/dev/null`) exits 2. If the final append writes nothing, a clean run
+  exits 3 and attempts one follow-up record documenting the failure,
+  while a run that already failed keeps its code; a partial fragment
+  is left as-is with a non-zero exit, and a record written in full
+  whose sync/close fails makes a clean run exit 3 with a follow-up
+  record documenting the durability failure. (#255)
 
 ### Removed
 
@@ -24,6 +36,85 @@ All notable changes to DockSec are documented in this file.
   exits 2 like any other unknown flag, and a `.docksec.yml` that still sets
   `skip_ai_scoring` fails validation with `skip_ai_scoring: unknown setting`.
   Remove both from CI configs and committed config files. (#250)
+
+### Added
+
+- **MENTORS.md lists the Google Summer of Code 2027 mentor.** It adds a 2027
+  section that links the project ideas issue, and keeps the 2026 section. (#264)
+
+- **A new `chain-exposed-host-mount` exploit chain flags internet-facing Compose
+  services that bind-mount a sensitive host path.** It covers `/`, `/etc`,
+  `/root`, `/var/run`, `/proc` and `/sys` in both short and long volume syntax,
+  and reports `CRITICAL` when a mount is writable and the service runs as root,
+  or `HIGH` when the mounts are read-only or the service sets a non-root
+  `user:`. Docker socket mounts and services already reported by
+  `chain-exposed-escape-path` are skipped to avoid duplicate chains. The rule is
+  documented in `docs/exploit-chains.md`. (#307)
+
+### Changed
+
+- **`setuptools` is no longer a runtime dependency, and `requirements.txt` is
+  removed.** `pyproject.toml` is now the only dependency list. When installing
+  from a source checkout, use `pip install .[ai]` instead of `pip install -r
+  requirements.txt`. The CI guides now live on the documentation site, which
+  also gains a GitHub Actions page with an example workflow. (#318)
+
+### Fixed
+
+- **`docksec --compose` now honours `--offline` for every service.** Per-service
+  scans ignored `--offline`, so Trivy updated its database and images missing
+  locally were pulled. Services whose image is not available locally are now
+  recorded as failed instead of being pulled. (#263)
+
+- **The default Google Gemini model is now `gemini-3.8-flash`, replacing the
+  retired `gemini-1.5-pro`.** Scans with `--provider google` and no `--model`
+  used a model Google no longer serves. DockSec also stops sending `temperature`
+  to Gemini 3 and later models, where it is deprecated, and still sends it to
+  `gemini-1.5`, `gemini-2.0` and `gemini-2.5` models. (#269)
+
+- **Compose findings now link to their rule documentation pages.** Each Compose
+  finding carries a `PrimaryURL` pointing to its page under `docs/rules/`, SARIF
+  output reports that page as the rule's `helpUri`, and the HTML report links
+  each vulnerability ID to it. Previously Compose findings had no link to an
+  explanation of the rule. (#302)
+
+- **The documentation site was unreachable and is now served at
+  `https://owasp.github.io/DockSec/`.** The site redirected to
+  `docksec.owasp.org`, which has no DNS record. Update any bookmarks or links
+  that point to `docksec.owasp.org`. (#308)
+
+- **The compose coverage note no longer claims cross-service exposure is
+  unmodeled.** The note said "Cross-service exposure is not yet modeled",
+  contradicting the cross-service exploit chains the same scan can report. It
+  now describes the actual limits: chains are rule-based and cover compose
+  topology only, do not span a Dockerfile and a compose file, and do not account
+  for firewalls or service-mesh policy. (#298)
+
+- **DockSec pointed at a dead project URL, `https://owasp.org/DockSec/`, which
+  returns 404.** The config schema URL (`--print-config-schema`, the schema
+  `$id` and `examples/.docksec.yml`) now points at its raw GitHub URL, so editor
+  autocomplete for `.docksec.yml` loads. The SARIF `informationUri`, the HTML
+  report footer, the `install-skill` output and the EPSS User-Agent now use
+  `https://owasp.github.io/DockSec/`. The README is shorter; its detailed
+  sections moved to new *Configuration and waivers* and *Data flow and privacy*
+  pages on the documentation site. The privacy text now says that the AI pass
+  receives the scanner findings and that EPSS lookups send CVE IDs. (#315)
+
+- **The CI guides and website examples now pin DockSec `2026.12.25`.** The
+  GitLab, Azure Pipelines, Jenkins and pre-commit guides, the getting-started
+  page and the website integration snippets pinned older releases, so copying
+  them installed an outdated version. Case-study snapshots deliberately stay at
+  the release they were written against. (#299)
+
+- **The secure compose example reported a finding despite being documented as
+  clean.** `examples/compose/docker-compose-secure.yml` did not set
+  `no-new-privileges` on the `db` service, so DockSec flagged
+  `compose-no-new-privileges` (LOW). The `db` service now sets `security_opt:
+  [no-new-privileges:true]`, and the example reports 0 config findings. (#317)
+
+- **Links and the demo GIF in the README were broken on the PyPI project page.**
+  Relative links resolved against pypi.org, so all 9 now point at GitHub. The
+  PyPI page shows the fix starting with the next release. (#326)
 
 ## 2026.12.25
 

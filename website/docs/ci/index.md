@@ -87,36 +87,52 @@ in Jenkins, `when: always` in GitLab, `condition: always()` in Azure,
 ## Audit log
 
 Regulated teams need evidence of what a scan found and what it changed.
-`--audit-log FILE` appends one NDJSON record per run to `FILE`. Records are
-appended, never rewritten, so two runs produce two lines:
+`--audit-log FILE` appends one NDJSON record per scan run to `FILE`.
+Records are appended, never rewritten, so two scan runs produce two lines.
+Utility exits before audit setup (`--help`, `--version`, argument-parse
+errors, and the `doctor`/`install-skill` subcommands - `install-skill`
+rejects extra arguments rather than ignoring them) write no record:
 
 ```bash
-docksec Dockerfile --scan-only --fail-on high --audit-log audit.ndjson
+docksec Dockerfile -i myapp:latest --fail-on high --audit-log audit.ndjson
 ```
 
 Each record contains the UTC timestamp, DockSec version, scan mode, targets
-(Dockerfile path, image name or digest, compose file), severity counts, the
+(Dockerfile and compose file base names, image name or digest with any
+userinfo stripped), severity counts, the
 score and its `score_version`, waivers and disabled rules that were applied
 (IDs and counts), the completeness status, and the exit code. With `--fix`
 it also records the files edited and the findings count before and after.
-Failed scans and `--fail-on` gate failures still append a record.
+Failed scans and `--fail-on` gate failures still append a record, as
+does `--print-config-schema` when combined with `--audit-log`; that
+record is marked `"scan_mode": "utility"` with a complete completeness
+status, since no scan ran. Each record also carries `findings_total`
+and an `error` category (`null` on success), and with `--fix` the
+`fix` object records its status, `dry_run`, files edited, findings
+before/after, `edits_applied` and the rules applied.
 
-The log never contains secret values: records hold counts and identifiers
-rather than finding titles or file content, and every string is masked with
-the same redaction used before AI analysis.
+Records hold counts and identifiers rather than finding titles or file
+content, and free-text fields are sanitized before writing: userinfo is
+stripped from image references, paths are reduced to base names,
+identifiers must match a strict allowlist, and the error field carries a
+fixed category rather than raw exception or scanner text, with the usual
+secret redaction applied on top. That is best-effort protection, not a
+guarantee - a credential that happens to look like a rule ID cannot be
+told apart from one - so treat audit logs as sensitive evidence.
 
-Example record (formatted for readability; on disk it is one line):
+Example record for the command above, gated by `--fail-on high`
+(formatted for readability; on disk it is one line):
 
 ```json
 {
   "audit_log_version": 1,
   "timestamp": "2026-12-26T00:00:00Z",
-  "docksec_version": "2026.12.25",
+  "docksec_version": "2026.12.26",
   "scan_mode": "full",
   "targets": {"dockerfile": "Dockerfile", "image": "myapp:latest", "compose_file": null},
   "severity_counts": {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 1, "LOW": 0, "UNKNOWN": 0},
   "findings_total": 3,
-  "score": 87.5,
+  "score": 62.5,
   "score_version": 2,
   "waivers": {"count": 1, "ids": ["CVE-2026-0001"], "configured_ids": ["CVE-2026-0001"], "ignore_file": ".docksec-ignore.yml"},
   "disabled_rules": {"count": 0, "ids": [], "configured": []},
@@ -127,11 +143,37 @@ Example record (formatted for readability; on disk it is one line):
 }
 ```
 
-If the audit path is unusable up front, the run is a usage error and exits
-`2` before scanning. If a clean run cannot append its record at the end, it
-exits `3` instead of reporting success without evidence, and one follow-up
-append is attempted recording that failure with `exit_code: 3`, so the log
-never claims exit `0` for a run CI saw fail. If that follow-up append also
-fails, no record is written and the failure is reported on stderr; the run
-still exits `3`. A run that already failed keeps its non-zero exit code,
-with the same single follow-up attempt.
+If the audit path is unusable up front - unwritable, a FIFO, `/dev/null`
+or another non-regular file - the run is a usage error and exits `2`
+before scanning. At the end of the run, what happens depends on how the
+append fails:
+
+- **Nothing was written:** a clean run exits `3` instead of reporting
+  success without evidence, and one follow-up append is attempted
+  recording that failure with `exit_code: 3`, so the log never claims
+  exit `0` for a run CI saw fail. If the follow-up also fails, no
+  record is written and the failure is reported; the run still exits
+  `3`. A run that already failed (gate `1`, usage `2`, scan failure
+  `3`) keeps its exit code, with the same single follow-up attempt
+  carrying that code.
+- **A partial fragment was written:** it is left as-is - no second
+  record after corrupt bytes - and the run exits non-zero (`3` for a
+  clean run, otherwise its own code).
+- **The record was written in full but syncing/closing it failed:**
+  durability is unconfirmed, so a clean run exits `3` (a run that
+  already failed keeps its code) and one follow-up record documenting
+  the durability failure is attempted. The original record is not
+  rewritten; the follow-up is the evidence that its durability could
+  not be confirmed.
+
+Interrupting the run (Ctrl-C) during the append itself attempts one
+record carrying exit code `130` when nothing had landed yet.
+
+The audit file's identity is pinned when the run starts and verified
+again at append time, so a record can never be diverted into a
+different file by a symlink or rename swap mid-scan. That means
+rotating the log by renaming it and creating a new file *during* a
+scan fails the append (non-zero exit, no record in either file)
+rather than following the new file. Rotate between runs, or use
+`copytruncate`-style rotation, which keeps the same file and so
+does not disturb a scan in progress.

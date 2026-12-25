@@ -200,8 +200,10 @@ class _AuditState:
     waivers: Optional[Dict[str, Any]] = None
     fix: Optional[Dict[str, Any]] = None
     fix_requested: bool = False
+    fix_dry_run: bool = False
     error: Optional[str] = None
     written: bool = False
+    identity: Any = None
 
     @property
     def enabled(self) -> bool:
@@ -259,10 +261,14 @@ def _build_audit_record(state: _AuditState, exit_code: int, error=None):
     if fix is None and state.fix_requested:
         fix = {
             "status": "not_run",
-            "dry_run": False,
+            # The real --dry-run value, not a hardcoded False: the
+            # evidence must say what the user actually asked for.
+            "dry_run": state.fix_dry_run,
             "files_edited": [],
             "findings_before": None,
             "findings_after": None,
+            "edits_applied": 0,
+            "rules": [],
         }
     return audit_log.build_record(
         version=get_version(),
@@ -288,6 +294,92 @@ def _build_audit_record(state: _AuditState, exit_code: int, error=None):
     )
 
 
+def _normalize_exit_code(code) -> int:
+    """The exit code both the process and the record will carry.
+
+    Normalized once, here, so the two can never disagree: None and
+    False mean success, True means 1, and out-of-range integers wrap
+    modulo 256 exactly as a POSIX shell reports them (300 -> 44,
+    256 -> 0, -1 -> 255). Anything non-integer is a defect and
+    becomes 3, never success.
+    """
+    if code is None:
+        return 0
+    if isinstance(code, bool):
+        return int(code)
+    if isinstance(code, int):
+        return code % 256
+    return 3
+
+
+def _report_audit_error(output, message: str) -> None:
+    """Report an audit failure; reporting must never change the outcome.
+
+    Catches BaseException, not just Exception: an output layer
+    raising SystemExit(0) (or a second Ctrl-C landing here) must not
+    turn a failed append into a false success with no record. The
+    caller already holds the final exit code; reporting is
+    best-effort only.
+    """
+    try:
+        output.error(message)
+    except BaseException:  # noqa: BLE001 - reporting must not change the code
+        pass
+
+
+def _append_audit(state: _AuditState, exit_code: int, error=None) -> None:
+    from docksec import audit_log
+
+    audit_log.append_record(
+        state.path,
+        _build_audit_record(state, exit_code, error=error),
+        expected_identity=state.identity,
+    )
+
+
+def _followup_code(exc: BaseException, fallback: int) -> int:
+    """Exit code after an interrupt during a follow-up append.
+
+    Never 0: the follow-up only runs because the first append
+    failed, so an interrupt must not resurrect success.
+    """
+    if isinstance(exc, KeyboardInterrupt):
+        return 130
+    if isinstance(exc, SystemExit):
+        code = (
+            _normalize_exit_code(exc.code)
+            if exc.code is None or isinstance(exc.code, (bool, int))
+            else 1
+        )
+        return code if code != 0 else fallback
+    return fallback
+
+
+def _attempt_followup(state: _AuditState, final_code: int, error: str) -> int:
+    """One follow-up append; return the final exit code either way.
+
+    BaseException from the follow-up (double Ctrl-C, SystemExit
+    raised by a mocked/failing append) is converted to a non-zero
+    code instead of propagating as a false 0 with no record.
+    """
+    from docksec import output
+
+    try:
+        _append_audit(state, final_code, error=error)
+    except BaseException as retry_exc:  # noqa: BLE001 - code set below
+        if getattr(retry_exc, "complete", False) or getattr(
+            retry_exc, "audit_complete", False
+        ):
+            state.written = True
+        _report_audit_error(
+            output,
+            f"Cannot write to --audit-log '{state.path}': {retry_exc}",
+        )
+        return _followup_code(retry_exc, final_code)
+    state.written = True
+    return final_code
+
+
 def _write_audit_record(state: _AuditState, exit_code: int) -> int:
     """Append the audit record; return the run's final exit code.
 
@@ -297,89 +389,208 @@ def _write_audit_record(state: _AuditState, exit_code: int) -> int:
     and that change of code is itself recorded: one follow-up append
     is attempted with exit_code 3 and an error naming the failed
     write. If the follow-up also fails, no record is left claiming
-    exit 0; the failure is reported on stderr and the run still
-    exits 3. A run that already failed keeps its non-zero code; the
-    same single follow-up attempt is made so a transient write
-    failure does not silently drop its record either.
+    exit 0; the failure is reported and the run still exits 3. A
+    run that already failed keeps its non-zero code; the same single
+    follow-up attempt is made so a transient write failure does not
+    silently drop its record either. The follow-up is attempted
+    only when nothing was written: a partial fragment is left as-is
+    (no second record after corrupt bytes). A complete record whose
+    fsync/close failed is not duplicated as-is; instead a follow-up
+    record carrying the durability failure and the final (non-zero
+    for a clean run) code is attempted, so durability failure never
+    exits 0 on the strength of a record that may not survive.
+
+    A KeyboardInterrupt or SystemExit raised *during* the append is
+    handled the same way: when nothing landed, one record carrying
+    the code the process is about to finish with (130 for Ctrl-C)
+    is attempted before the exception propagates. Interrupts during
+    that follow-up, or during error reporting, cannot resurrect
+    exit 0.
     """
+    exit_code = _normalize_exit_code(exit_code)
     if not state.enabled or state.written:
         return exit_code
 
-    from docksec import audit_log, output
+    from docksec import output
 
     try:
-        audit_log.append_record(
-            state.path, _build_audit_record(state, exit_code)
+        _append_audit(state, exit_code)
+    except (KeyboardInterrupt, SystemExit) as exc:
+        if getattr(exc, "audit_complete", False) or getattr(
+            exc, "audit_bytes_written", 0
+        ):
+            # A record (or fragment) already landed; a second one
+            # would duplicate or follow corrupt bytes.
+            state.written = True
+            raise
+        final_code = (
+            130
+            if isinstance(exc, KeyboardInterrupt)
+            else _normalize_exit_code(exc.code)
         )
-    except Exception as exc:  # noqa: BLE001 - audit failure sets the code
+        state.set_error(
+            f"{type(exc).__name__}: run failed", only_if_empty=True
+        )
+        try:
+            _append_audit(state, final_code)
+            state.written = True
+        except BaseException:  # noqa: BLE001 - original exception wins
+            pass
+        raise
+    except BaseException as exc:  # noqa: BLE001 - audit failure sets the code
         final_code = 3 if exit_code == 0 else exit_code
-        output.error(f"Cannot write to --audit-log '{state.path}': {exc}")
+        _report_audit_error(
+            output, f"Cannot write to --audit-log '{state.path}': {exc}"
+        )
+        bytes_written = getattr(exc, "bytes_written", 0)
+        if getattr(exc, "complete", False):
+            # The record landed but durability (fsync/close) is
+            # unconfirmed. Exiting with the recorded code would
+            # claim success on evidence that may not survive, so a
+            # clean run exits 3 and a follow-up record says why.
+            state.written = True
+            failure = (
+                f"Audit log write failed ({type(exc).__name__}); "
+                f"run finished with exit code {final_code}"
+            )
+            error = f"{state.error}; {failure}" if state.error else failure
+            return _attempt_followup(state, final_code, error)
+        if bytes_written:
+            # A partial fragment may be in the file. Retrying would
+            # append a second record after corrupt bytes; leave the
+            # fragment as the evidence of failure and exit non-zero.
+            _report_audit_error(
+                output,
+                "Partial audit record may remain in "
+                f"'{state.path}'; not retrying",
+            )
+            return final_code
         failure = (
-            f"Audit log write failed ({type(exc).__name__}: {exc}); "
+            f"Audit log write failed ({type(exc).__name__}); "
             f"run finished with exit code {final_code}"
         )
         error = f"{state.error}; {failure}" if state.error else failure
-        try:
-            audit_log.append_record(
-                state.path,
-                _build_audit_record(state, final_code, error=error),
-            )
-        except Exception as retry_exc:  # noqa: BLE001 - reported below
-            output.error(
-                f"Cannot write to --audit-log '{state.path}': {retry_exc}"
-            )
-            return final_code
-        state.written = True
-        return final_code
+        return _attempt_followup(state, final_code, error)
     state.written = True
     return exit_code
+
+
+def _flush_streams() -> bool:
+    """Flush stdout/stderr; False when output was lost (broken pipe).
+
+    Without this, buffered output (schema, --json, summary) can be
+    lost at interpreter shutdown, which exits 120 and overrides
+    both the recorded code and a gate failure. On failure the
+    stream is redirected to /dev/null so shutdown cannot re-raise.
+    """
+    ok = True
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except BaseException:  # noqa: BLE001 - lost output is the signal
+            ok = False
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                try:
+                    os.dup2(devnull, stream.fileno())
+                finally:
+                    os.close(devnull)
+            except BaseException:  # noqa: BLE001 - best effort
+                pass
+    return ok
 
 
 def main() -> None:
     """Main entry point: run the CLI and write the audit record, if asked.
 
     The record is written here rather than inside the scan body so every
-    exit path - clean, gated, usage error, failed scan - appends a
-    record with the exit code the run actually finished with. An
+    scan exit path that reaches audit setup - clean, gated, usage
+    error, failed scan - appends a record with the exit code the run
+    actually finished with. Utility exits before audit setup
+    (--help, --version, argument-parse errors, doctor, install-skill)
+    write no record. An
     audit path that is unusable up front is a usage error (exit 2); a
     clean run whose final append fails exits 3 instead of reporting
-    success without evidence (see _write_audit_record).
+    success without evidence (see _write_audit_record). Stdout/stderr
+    are flushed before the record is written: lost output (broken
+    pipe, /dev/full) is a runtime failure (exit 3), never a shutdown
+    flush overriding the recorded code with 120.
     """
     audit_state = _AuditState()
     try:
-        _main_impl(audit_state)
+        code = _main_impl(audit_state)
+        if code is not None and not isinstance(code, (bool, int)):
+            # A non-int return is a defect and must not be recorded
+            # or exited as success.
+            audit_state.set_error("Scan failed", only_if_empty=True)
+        # Normalize once: record and process carry the same code
+        # (False -> 0, 300 -> 44, -1 -> 255, non-int -> 3).
+        code = _normalize_exit_code(code)
+        if not _flush_streams():
+            # Output the user/CI was meant to see is lost: runtime
+            # failure, overriding even a gate code (3 > 1).
+            audit_state.set_error("Scan failed", only_if_empty=True)
+            code = 3
     except SystemExit as exc:
-        if isinstance(exc.code, int):
-            code = exc.code
-        else:
-            code = 0 if exc.code is None else 1
+        code = (
+            _normalize_exit_code(exc.code)
+            if exc.code is None or isinstance(exc.code, (bool, int))
+            else 1
+        )
+        if not _flush_streams():
+            audit_state.set_error("Scan failed", only_if_empty=True)
+            code = 3
         if code in (2, 3):
             audit_state.set_error(
                 "Usage error" if code == 2 else "Scan failed",
                 only_if_empty=True,
             )
         final_code = _write_audit_record(audit_state, code)
-        if final_code != code:
+        # Type-aware: SystemExit(False) must exit 0, not re-raise a
+        # bool that merely compares equal to 0.
+        if type(final_code) is not type(exc.code) or final_code != exc.code:
             sys.exit(final_code)
         raise
-    except BaseException as exc:
+    except KeyboardInterrupt as exc:
+        # Type only: exception text can embed scanner output or secrets,
+        # and the audit record must not carry either. A shell reports
+        # an uncaught Ctrl-C as 130; the evidence trail must agree
+        # with what CI observed.
+        _flush_streams()
         audit_state.set_error(
-            f"{type(exc).__name__}: {exc}", only_if_empty=True
+            f"{type(exc).__name__}: run failed", only_if_empty=True
         )
-        # A shell reports an uncaught Ctrl-C as 130, not 1; the evidence
-        # trail must agree with what CI observed.
-        _write_audit_record(
-            audit_state, 130 if isinstance(exc, KeyboardInterrupt) else 1
-        )
+        _write_audit_record(audit_state, 130)
         raise
-    final_code = _write_audit_record(audit_state, 0)
+    except BaseException as exc:
+        # An uncaught failure is a tool/runtime error: exit 3 per the
+        # documented contract, and record exactly that code instead
+        # of letting a traceback exit 1 contradict the record.
+        _flush_streams()
+        audit_state.set_error(
+            f"{type(exc).__name__}: run failed", only_if_empty=True
+        )
+        final_code = _write_audit_record(audit_state, 3)
+        sys.exit(final_code if final_code != 0 else 3)
+    if code in (2, 3):
+        audit_state.set_error(
+            "Usage error" if code == 2 else "Scan failed",
+            only_if_empty=True,
+        )
+    final_code = _write_audit_record(audit_state, code)
     if final_code != 0:
         sys.exit(final_code)
 
 
-def _main_impl(audit_state: _AuditState) -> None:
-    """
-    Parse arguments and coordinate AI analysis and security scanning.
+def _main_impl(audit_state: _AuditState) -> int:
+    """Parse arguments and coordinate AI analysis and security scanning.
+
+    Returns the run's exit code on every path - clean, gated, usage
+    error, or failed scan - instead of calling sys.exit() deep in the
+    body. main() records exactly this value in the audit log and then
+    exits with it, so the record can never claim exit 0 for a run the
+    process finished non-zero. (argparse still raises SystemExit for
+    --help/--version and argument errors; main() handles those.)
     """
     # Set CLI mode to suppress INFO logs for user-facing output
     os.environ["DOCKSEC_CLI_MODE"] = "true"
@@ -391,12 +602,27 @@ def _main_impl(audit_state: _AuditState) -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "install-skill":
         from docksec import output
         output.configure()
+        if len(sys.argv) > 2:
+            # Reject extra arguments instead of silently ignoring
+            # them (including --audit-log/--help) and writing files.
+            output.error(
+                "docksec install-skill takes no arguments; "
+                f"got: {' '.join(sys.argv[2:])}"
+            )
+            return 2
         from docksec.install_skill import install_skill
         install_skill()
-        return
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] == "doctor":
+        from docksec.doctor import doctor
+        return doctor(sys.argv[2:])
 
     from docksec.enums import LLMProvider
-    parser = argparse.ArgumentParser(description='Docker Security Analysis Tool')
+    parser = argparse.ArgumentParser(
+        description='Docker Security Analysis Tool',
+        epilog="Other commands: 'docksec doctor' checks the local setup; "
+               "'docksec install-skill' writes AI-assistant skill files.",
+    )
     parser.add_argument('dockerfile', nargs='?', help='Path to the Dockerfile to analyze (optional when using --image-only or --compose)')
     parser.add_argument('-i', '--image', help='Docker image name to scan')
     parser.add_argument('-c', '--compose', nargs='?', const='auto', help='Path to docker-compose file to scan. If no path is provided, auto-detects in current directory.')
@@ -433,10 +659,10 @@ def _main_impl(audit_state: _AuditState) -> None:
     parser.add_argument('--log-file', dest='log_file', metavar='FILE', help='Also append log lines to FILE, creating missing parent directories; combine with --verbose to capture INFO-level logs')
     parser.add_argument(
         '--audit-log', dest='audit_log', metavar='FILE',
-        help='Append one NDJSON audit record per run to FILE (targets, '
+        help='Append one NDJSON audit record per scan run to FILE (targets, '
              'severity counts, score, waivers, completeness, --fix changes, '
              'exit code), creating missing parent directories; records are '
-             'appended, never rewritten, and secret values are masked')
+             'appended, never rewritten, and free-text fields are sanitized')
     parser.add_argument('--no-color', action='store_true', help='Disable colored output (also honors the NO_COLOR env var)')
     parser.add_argument('--version', action='version', version=f'DockSec {get_version()}')
 
@@ -451,42 +677,70 @@ def _main_impl(audit_state: _AuditState) -> None:
         os.environ["NO_COLOR"] = "1"
     output.configure(quiet=args.quiet, no_color=no_color, json_mode=args.json_stdout)
 
-    # --print-config-schema is a utility action: emit the schema and exit before
-    # any input validation, so it works from any directory with no arguments.
-    if args.print_config_schema:
-        import json as _json
-        from docksec.project_config import config_json_schema
-        print(_json.dumps(config_json_schema(), indent=2))
-        return
-
     # --audit-log: record the run from here on, so usage errors and failed
     # scans below still append a record with their exit code. Opening the
     # path now surfaces an unwritable destination as a clean CLI error
     # before the scan starts, matching --log-file.
+    if args.audit_log is not None and (
+        not args.audit_log.strip() or "\x00" in args.audit_log
+    ):
+        output.error("--audit-log requires a non-empty file path")
+        return 2
     if args.audit_log:
         audit_state.path = args.audit_log
         audit_state.update(
             targets=_audit_targets(args),
             scan_mode=_audit_scan_mode(args, None),
             fix_requested=bool(args.fix),
+            fix_dry_run=bool(args.dry_run),
         )
         try:
-            parent = os.path.dirname(os.path.abspath(args.audit_log))
-            os.makedirs(parent, exist_ok=True)
-            with open(args.audit_log, 'a', encoding='utf-8'):
-                pass
-        except OSError as exc:
+            # Rejects non-regular files (FIFO, /dev/null) up front:
+            # evidence must not hang the run or silently vanish.
+            from docksec import audit_log
+
+            audit_state.identity = audit_log.ensure_audit_file(
+                args.audit_log
+            )
+        except (OSError, ValueError) as exc:
             audit_state.path = None
             output.error(
                 f"Cannot write to --audit-log '{args.audit_log}': {exc}"
             )
-            sys.exit(2)
+            return 2
+
+    # --print-config-schema is a utility action: emit the schema and exit
+    # before any input validation, so it works from any directory with no
+    # arguments. Audit setup above runs first, so combining it with
+    # --audit-log still appends a record for the run.
+    if args.print_config_schema:
+        import json as _json
+        from docksec.project_config import config_json_schema
+        # Recorded as what it is: a utility run that completed, not
+        # a scan with a detection gap.
+        audit_state.update(
+            scan_mode="utility",
+            results={
+                "json_data": [],
+                "completeness": {
+                    "complete": True,
+                    "has_detection_gap": False,
+                    "has_remediation_gap": False,
+                    "gaps": [],
+                },
+            },
+        )
+        print(_json.dumps(config_json_schema(), indent=2))
+        return 0
 
     # Repo-level config file (.docksec.yml). Values here sit below CLI flags and
     # environment variables: a flag always wins, an env var wins over the file,
     # and the file wins over the built-in default. Applied before anything reads
     # the resolved settings below.
-    file_config, config_path = _load_project_config(args, output)
+    try:
+        file_config, config_path = _load_project_config(args, output)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 2
     disabled_rules = [rule.strip() for rule in file_config.rules.disabled if rule.strip()]
     audit_state.update(disabled_rules=disabled_rules)
 
@@ -519,7 +773,7 @@ def _main_impl(audit_state: _AuditState) -> None:
                 pass
         except OSError as exc:
             output.error(f"Cannot write to --log-file '{args.log_file}': {exc}")
-            sys.exit(2)
+            return 2
         os.environ["DOCKSEC_LOG_FILE"] = args.log_file
 
     # Resolve the severity filter: CLI flag > DOCKSEC_DEFAULT_SEVERITY env > default.
@@ -533,7 +787,7 @@ def _main_impl(audit_state: _AuditState) -> None:
             f"Invalid --severity value '{severity}'. "
             f"Valid levels: {', '.join(Severity.values())}"
         )
-        sys.exit(2)
+        return 2
     severity = ','.join(severity_list)
 
     # Validate --fail-on and widen the scan severity so the gate can see the
@@ -547,7 +801,7 @@ def _main_impl(audit_state: _AuditState) -> None:
                 f"Invalid --fail-on value '{args.fail_on}'. "
                 f"Choose one of: {', '.join(Severity.gate_levels())}"
             )
-            sys.exit(2)
+            return 2
         needed = {lvl for lvl in Severity.gate_levels()
                   if Severity.rank(lvl) >= Severity.rank(args.fail_on)}
         widened = set(severity_list) | needed
@@ -568,7 +822,7 @@ def _main_impl(audit_state: _AuditState) -> None:
                 f"Invalid --format value '{args.format}'. "
                 f"Valid formats: {', '.join(valid_formats)}"
             )
-            sys.exit(2)
+            return 2
         # Preserve a stable order and drop duplicates.
         report_formats = [f for f in valid_formats if f in requested]
     elif args.json_stdout:
@@ -581,7 +835,7 @@ def _main_impl(audit_state: _AuditState) -> None:
     # Validate argument combinations
     if args.update_baseline and not args.baseline:
         output.error("--update-baseline requires --baseline FILE")
-        sys.exit(2)
+        return 2
 
     # --fix edits a Dockerfile in place, so it needs one. Compose changes alter
     # runtime topology and are deliberately never applied automatically.
@@ -591,21 +845,21 @@ def _main_impl(audit_state: _AuditState) -> None:
                 "--fix applies Dockerfile changes; compose changes alter runtime "
                 "topology and are reported for you to apply yourself."
             )
-            sys.exit(2)
+            return 2
         if not args.dockerfile:
             output.error("--fix requires a Dockerfile path")
-            sys.exit(2)
+            return 2
     elif args.dry_run:
         output.error("--dry-run applies to --fix; it has no effect on its own")
-        sys.exit(2)
+        return 2
 
     if args.image_only and args.ai_only:
         output.error("--image-only and --ai-only cannot be used together (AI analysis requires a Dockerfile)")
-        sys.exit(2)
+        return 2
     
     if args.image_only and args.scan_only:
         output.error("--image-only and --scan-only cannot be used together (use --image-only for image-only scanning)")
-        sys.exit(2)
+        return 2
     
     # Validate Dockerfile requirement
     if not args.image_only and not args.compose and not args.dockerfile:
@@ -615,19 +869,20 @@ def _main_impl(audit_state: _AuditState) -> None:
         print("  docksec --image-only -i myapp:latest        # Scan only the image")
         print("  docksec --compose docker-compose.yml        # Scan compose file and its services")
         print("  docksec --ai-only Dockerfile                # AI analysis only")
+        print("  docksec doctor                              # Check the local setup")
         print("  docksec install-skill                       # Install AI-assistant skill files")
-        sys.exit(2)
+        return 2
     
     # Validate that the Dockerfile exists (if provided)
     if args.dockerfile and not os.path.isfile(args.dockerfile):
         output.error(f"Dockerfile not found at {args.dockerfile}")
-        sys.exit(2)
+        return 2
     
     # Validate image requirement for image-based operations
     if args.image_only and not args.image:
         output.error("Image name is required for image-only scanning. Use -i/--image to specify the Docker image.")
         print("Example: docksec --image-only -i myapp:latest")
-        sys.exit(2)
+        return 2
     
     # In scan-only mode, if no image is provided, we'll only run Dockerfile analysis
     if args.scan_only and not args.image and not args.compose:
@@ -649,11 +904,11 @@ def _main_impl(audit_state: _AuditState) -> None:
                     break
             if compose_path == 'auto':
                 output.error("Could not auto-detect a docker-compose file in the current directory.")
-                sys.exit(2)
+                return 2
         
         if not os.path.isfile(compose_path):
             output.error(f"Compose file not found at {compose_path}")
-            sys.exit(2)
+            return 2
             
         args.compose = compose_path
     elif args.image_only:
@@ -740,9 +995,9 @@ def _main_impl(audit_state: _AuditState) -> None:
             ai_file_content = load_docker_file(docker_file_path=Path(args.dockerfile))
 
         if not ai_file_content:
-            audit_state.set_error(f"No {ai_file_type} content found.")
+            audit_state.set_error("No input content found")
             output.error(f"No {ai_file_type} content found.")
-            sys.exit(2)
+            return 2
 
         # Redact secret-looking values before the content leaves the machine.
         # Keys stay visible so the model can still flag exposed credentials;
@@ -975,7 +1230,9 @@ def _main_impl(audit_state: _AuditState) -> None:
             # --fix runs last, after the user has seen what was found: the
             # changes only make sense in the context of the findings above.
             if args.fix:
-                fix_applied, fix_info = _apply_autofix(output, args, results)
+                fix_applied, fix_info = _apply_autofix(
+                    output, args, results, audit_state
+                )
                 audit_state.update(fix=fix_info)
                 if fix_applied is False:
                     scan_ok = False
@@ -990,8 +1247,7 @@ def _main_impl(audit_state: _AuditState) -> None:
                          if isinstance(total, int) and total > 0
                          else f"{len(failed_services)}")
                 audit_state.set_error(
-                    f"{scope} service(s) could not be scanned: "
-                    f"{', '.join(failed_services)}"
+                    "One or more services could not be scanned"
                 )
                 output.error(
                     f"{scope} service(s) could not be scanned: "
@@ -1025,15 +1281,15 @@ def _main_impl(audit_state: _AuditState) -> None:
 
         except ValueError as e:
             # Expected, actionable failures (missing image, missing tools, bad input).
-            audit_state.set_error(str(e))
+            audit_state.set_error(f"Scanner input error ({type(e).__name__})")
             output.error(str(e))
             scan_ok = False
         except ImportError as e:
-            audit_state.set_error(f"Scanner modules not found - {e}")
+            audit_state.set_error("Scanner modules not found")
             output.error(f"Scanner modules not found - {e}")
-            sys.exit(3)
+            return 3
         except Exception as e:
-            audit_state.set_error(f"Scanner failed: {e}")
+            audit_state.set_error(f"Scanner failed ({type(e).__name__})")
             output.error(f"Scanner failed: {e}")
             scan_ok = False
 
@@ -1046,16 +1302,18 @@ def _main_impl(audit_state: _AuditState) -> None:
     # 2 usage error, 3 tool/runtime error.
     if not run_ai and not run_scan:
         output.warn("No analysis performed. Use --help for usage information.")
-        sys.exit(2)
+        return 2
 
     if scan_ok is False or ai_ok is False:
-        sys.exit(3)
+        return 3
 
     if gate_triggered:
-        sys.exit(1)
+        return 1
+
+    return 0
 
 
-def _apply_autofix(output, args, results):
+def _apply_autofix(output, args, results, audit_state=None):
     """Apply the safe subset of the fix plan to the Dockerfile.
 
     Returns ``(status, info)``: status is True on success, False when the run
@@ -1064,6 +1322,11 @@ def _apply_autofix(output, args, results):
     count before and after). Refuses to edit a file with uncommitted
     changes unless --force: git is the real undo, so the tool makes sure git is
     in a position to help.
+
+    ``info`` is published into ``audit_state`` before anything is
+    applied and mutated in place from then on, so a failure after
+    the file was edited (apply, rescan or diff rendering raising)
+    still records the edit instead of claiming nothing changed.
     """
     from docksec import autofix, remediation
 
@@ -1081,6 +1344,9 @@ def _apply_autofix(output, args, results):
         "edits_applied": 0,
         "rules": [],
     }
+
+    if audit_state is not None:
+        audit_state.update(fix=info)
 
     applicable, needs_review = autofix.plan_edits(plan)
     if not applicable:
@@ -1104,6 +1370,25 @@ def _apply_autofix(output, args, results):
 
     output.section("Automatic fixes")
 
+    # Publish the planned edit before applying it: if apply, rescan
+    # or diff rendering raises after the file changed, the audit
+    # record already carries the edit. The outcome below corrects
+    # this tentative record when apply returns normally.
+    try:
+        with open(dockerfile, "rb") as handle:
+            original_content = handle.read()
+    except OSError:
+        original_content = None
+    info["edits_applied"] = len(applicable)
+    info["rules"] = sorted(
+        {edit.get("rule") for edit in applicable if edit.get("rule")}
+    )
+    if args.dry_run:
+        info["status"] = "dry_run"
+    else:
+        info["status"] = "applied"
+        info["files_edited"] = [dockerfile]
+
     try:
         result = autofix.apply_to_dockerfile(
             dockerfile, plan, dry_run=args.dry_run, backup=True
@@ -1111,10 +1396,25 @@ def _apply_autofix(output, args, results):
     except OSError as exc:
         output.error(f"Could not apply fixes to {dockerfile}: {exc}")
         info["status"] = "failed"
+        # Apply may have edited the file before failing; only claim
+        # the edit when the content actually changed.
+        try:
+            with open(dockerfile, "rb") as handle:
+                changed = handle.read() != original_content
+        except OSError:
+            changed = original_content is not None
+        if not changed or args.dry_run:
+            info["files_edited"] = []
+            info["edits_applied"] = 0
+            info["rules"] = []
         return False, info
 
     if not result.applied:
         output.info("Nothing to change: the applicable fixes are already in place.")
+        info["status"] = "no_changes"
+        info["files_edited"] = []
+        info["edits_applied"] = 0
+        info["rules"] = []
         return None, info
 
     info["edits_applied"] = len(result.applied)
@@ -1124,19 +1424,28 @@ def _apply_autofix(output, args, results):
 
     if args.dry_run:
         info["status"] = "dry_run"
+        info["files_edited"] = []
         output.fix_diff(result.diff(os.path.basename(dockerfile)), result.applied,
                         result.skipped, dry_run=True)
         return True, info
 
+    info["status"] = "applied"
+    info["files_edited"] = [dockerfile]
     result.findings_before = before
-    result.findings_after = autofix.rescan(dockerfile, offline=bool(args.offline))
+    try:
+        result.findings_after = autofix.rescan(
+            dockerfile, offline=bool(args.offline)
+        )
+    except Exception as exc:  # noqa: BLE001 - edits stand, rescan failed
+        output.error(f"Fixes applied but re-scan failed: {exc}")
+        info["status"] = "failed"
+        info["findings_after"] = None
+        return False, info
+    info["findings_after"] = result.findings_after
     output.fix_diff(result.diff(os.path.basename(dockerfile)), result.applied,
                     result.skipped, dry_run=False,
                     backup_path=result.backup_path,
                     before=result.findings_before, after=result.findings_after)
-    info["status"] = "applied"
-    info["files_edited"] = [dockerfile]
-    info["findings_after"] = result.findings_after
     return True, info
 
 

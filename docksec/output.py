@@ -17,6 +17,7 @@ Design notes:
   box-drawing table borders only.
 """
 
+import os
 import sys
 from typing import Dict, Iterable, List, Optional
 
@@ -25,9 +26,49 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+
+class DockSecConsole(Console):
+    """Rich console whose broken pipe is a runtime failure (exit 3).
+
+    Rich's default ``on_broken_pipe`` dup2s /dev/null over stdout and
+    raises ``SystemExit(1)`` - DockSec's ``--fail-on`` gate code - so
+    ``docksec ... | head`` on a clean scan exited 1 mid-render, before
+    the CLI's flush-failure override could fire, and the audit record
+    corroborated a false gate failure. Lost output is a runtime
+    failure: exit 3, the same code the CLI assigns when flushing
+    stdout/stderr fails at the end of a run.
+
+    ``SystemExit``, not ``BrokenPipeError``, so the ``except
+    Exception`` handlers around scan/AI rendering cannot swallow it
+    and go on to report success or a gate result for output nobody
+    received. The CLI records exit code 3 for it like any other
+    ``SystemExit`` reaching ``main()``.
+    """
+
+    def on_broken_pipe(self) -> None:
+        self.quiet = True
+        # Redirect the broken stream (and stdout, as Rich's default
+        # does) to /dev/null so the interpreter-shutdown flush cannot
+        # override exit 3 with 120.
+        for stream in (self.file, sys.stdout):
+            try:
+                fd = stream.fileno()
+            except Exception:  # noqa: BLE001 - no fd, nothing to redirect
+                continue
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                try:
+                    os.dup2(devnull, fd)
+                finally:
+                    os.close(devnull)
+            except Exception:  # noqa: BLE001 - best effort; exit 3 stands
+                pass
+        raise SystemExit(3)
+
+
 # Module-level state configured once by the CLI.
 _state = {"quiet": False, "no_color": False, "json_mode": False}
-_console: Optional[Console] = None
+_console: Optional[DockSecConsole] = None
 
 # Severity display order and colors used across the summary.
 _SEVERITY_STYLES = [
@@ -51,15 +92,17 @@ def configure(quiet: bool = False, no_color: bool = False, json_mode: bool = Fal
     _state["json_mode"] = json_mode
     global _console
     stream = sys.stderr if json_mode else sys.stdout
-    _console = Console(file=stream, no_color=no_color, highlight=False)
+    _console = DockSecConsole(file=stream, no_color=no_color, highlight=False)
 
 
-def get_console() -> Console:
+def get_console() -> DockSecConsole:
     """Return the shared console, creating a default one if needed."""
     global _console
     if _console is None:
         stream = sys.stderr if _state["json_mode"] else sys.stdout
-        _console = Console(file=stream, no_color=_state["no_color"], highlight=False)
+        _console = DockSecConsole(
+            file=stream, no_color=_state["no_color"], highlight=False
+        )
     return _console
 
 
