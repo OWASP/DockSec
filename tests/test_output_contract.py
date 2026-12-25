@@ -27,7 +27,8 @@ from jsonschema import Draft7Validator
 from docksec.report_generator import SCHEMA_VERSION, ReportGenerator
 
 ROOT = Path(__file__).parent.parent
-OUTPUT_SCHEMA = json.loads((ROOT / "docs" / "docksec-output-schema.json").read_text())
+SCHEMA_FILE = f"docs/output-schema/v{SCHEMA_VERSION}.json"
+OUTPUT_SCHEMA = json.loads((ROOT / SCHEMA_FILE).read_text())
 
 # Keys every finding carries, whatever produced it. Report writers, the score
 # calculator, waivers, baseline fingerprinting, and the SARIF mapper all read
@@ -136,7 +137,7 @@ class TestOutputSchema(unittest.TestCase):
             f"{'/'.join(map(str, error.absolute_path)) or '(top level)'}: {error.message}"
             for error in Draft7Validator(_strict(OUTPUT_SCHEMA)).iter_errors(payload)
         ]
-        self.assertEqual(errors, [], "output does not match docs/docksec-output-schema.json")
+        self.assertEqual(errors, [], f"output does not match {SCHEMA_FILE}")
 
     def _json_stdout(self, results, report_paths=None):
         from docksec.cli import _print_json_results
@@ -158,6 +159,7 @@ class TestOutputSchema(unittest.TestCase):
         self.assertEqual(
             OUTPUT_SCHEMA["properties"]["schema_version"]["const"], SCHEMA_VERSION
         )
+        self.assertTrue(OUTPUT_SCHEMA["$id"].endswith(f"/{SCHEMA_FILE}"))
 
     def test_both_outputs_carry_the_version_and_validate(self):
         for payload in (self._json_stdout(_results()), self._json_report(_results())):

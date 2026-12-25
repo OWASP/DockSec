@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/OWASP/DockSec/main/docs/docksec-output-schema.json",
+  "$id": "https://raw.githubusercontent.com/OWASP/DockSec/main/docs/output-schema/v1.json",
   "title": "DockSec scan results",
   "description": "Output of `docksec --json` and of the JSON report file. Unlisted keys are allowed, because new optional keys can appear without a schema_version bump.",
   "type": "object",

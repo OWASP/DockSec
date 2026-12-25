@@ -40,7 +40,8 @@ logger = get_custom_logger(__name__)
 # Bumped only for a breaking change: a key removed or renamed, a type or meaning
 # changed, or a documented value set changed. A new optional key is not
 # breaking. Independent of SCORE_VERSION, which tracks how scores are computed.
-# Update docs/docksec-output-schema.json together with this.
+# Each version has its own file in docs/output-schema/. For a breaking change,
+# add the next one and leave the old one, so its URL keeps describing old output.
 #
 #   1: first versioned shape
 SCHEMA_VERSION = 1

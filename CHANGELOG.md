@@ -8,7 +8,7 @@ All notable changes to DockSec are documented in this file.
 
 - **The JSON output is now versioned.** `--json` and the JSON report carry a
   top-level `schema_version`, and the shape is published as a JSON Schema in
-  [`docs/docksec-output-schema.json`](docs/docksec-output-schema.json). The
+  [`docs/output-schema/v1.json`](docs/output-schema/v1.json). The
   version only changes when the output changes in a breaking way. (#253)
 
 ### Removed
