@@ -4,6 +4,8 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+## 2026.9.21
+
 ### Added (adoption)
 
 - **Golden-file tests for the three output surfaces.** The terminal summary,

@@ -1,0 +1,79 @@
+# Keep a release pull request with changelog entries for merged work.
+#
+# After each push to main, draft_release.py finds pull requests merged since
+# the latest release that CHANGELOG.md does not cover, has a model write
+# entries for the user-facing ones, and rebuilds the release/next branch and
+# its pull request. That branch belongs to this workflow and is force-pushed
+# on every run; edit entries on main instead.
+#
+# Pull request text is untrusted. The model has no tools and no token and
+# returns schema-constrained JSON; the script validates each entry and only
+# ever edits the Unreleased section of CHANGELOG.md. Publishing stays a manual
+# run of the Release DockSec workflow.
+#
+# Off unless the repository variable AGENTS_ENABLED is 'true'; a manual run
+# defaults to a dry run and is allowed while the switch is off.
+
+name: Release drafter
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the drafted entries without pushing anything
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: release-drafter
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: >-
+      vars.AGENTS_ENABLED == 'true' ||
+      (github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Mint a docksec-maintainer token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DOCKSEC_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DOCKSEC_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout main
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.13'
+
+      - name: Install the Anthropic SDK
+        run: pip install anthropic==2.25.0
+
+      - name: Draft
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          git config user.name "docksec-maintainer[bot]"
+          git config user.email "373389390+docksec-maintainer[bot]@users.noreply.github.com"
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python .github/scripts/draft_release.py "${args[@]}"
