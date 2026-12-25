@@ -6,6 +6,10 @@
 # this workflow's read-only token; label writes and review requests use the
 # docksec-maintainer App token.
 #
+# A second step, nudge.py, comments when a pull request or issue is waiting
+# on its author: conflicts, failed checks, CI that never ran, requested
+# changes or missing information left unanswered.
+#
 # Runs after each bot review and each CI run, and on a schedule to catch
 # anything else (a human review, a new commit on main). Off unless the
 # repository variable AGENTS_ENABLED is 'true'; a manual run defaults to a dry
@@ -45,6 +49,8 @@ jobs:
       pull-requests: read
       checks: read
       statuses: read
+      issues: read
+      actions: read
     steps:
       - name: Checkout the base branch
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -73,3 +79,15 @@ jobs:
           args=()
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
           python3 .github/scripts/shepherd_prs.py "${args[@]}"
+
+      - name: Nudge contributors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_TOKEN: ${{ steps.app-token.outputs.token }}
+          # Keep in step with the required checks in main's branch protection.
+          REQUIRED_CHECKS: build-and-test (3.12),build-and-test (3.13)
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python3 .github/scripts/nudge.py "${args[@]}"
