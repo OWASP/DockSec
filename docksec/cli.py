@@ -105,7 +105,6 @@ def _load_project_config(args, output):
         ("ignore_file", file_config.ignore_file),
         ("baseline", file_config.baseline),
         ("offline", file_config.offline),
-        ("skip_ai_scoring", file_config.skip_ai_scoring),
         ("no_redact", file_config.no_redact),
         ("no_cache", file_config.no_cache),
     ):
@@ -187,7 +186,6 @@ def main() -> None:
                        help='LLM provider to use (default: openai, can also set LLM_PROVIDER env var)')
     parser.add_argument('--model', help='Model name to use (e.g., gpt-4o, claude-haiku-4-5, gemini-1.5-pro, llama3.1)')
     parser.add_argument('--compact-output', action='store_true', help='Use compact output format (less verbose)')
-    parser.add_argument('--skip-ai-scoring', action='store_true', default=None, help='Deprecated and ignored: scoring is always deterministic. Removed in a future release.')
     parser.add_argument('--severity', help='Comma-separated severity levels to scan for (default: CRITICAL,HIGH; or set DOCKSEC_DEFAULT_SEVERITY)')
     parser.add_argument('--fail-on', dest='fail_on', metavar='SEVERITY', help='Exit with code 1 if any finding is at or above this severity (CRITICAL, HIGH, MEDIUM, or LOW)')
     parser.add_argument('--format', dest='format', help='Comma-separated report formats to write: json, csv, pdf, html, markdown (default: all)')
@@ -250,15 +248,6 @@ def main() -> None:
     # Set compact output mode if requested
     if args.compact_output:
         os.environ["DOCKSEC_COMPACT_OUTPUT"] = "true"
-
-    # Deprecated flag. Scoring is deterministic now, so this is a no-op, but
-    # silently ignoring a flag someone has in a CI config is worse than either
-    # honouring it or erroring: warn for one release, then remove.
-    if args.skip_ai_scoring:
-        output.warn(
-            "--skip-ai-scoring is deprecated and has no effect: scoring is "
-            "always deterministic. The flag will be removed in a future release."
-        )
 
     # --no-cache: the scanner (and every per-service scanner in compose runs)
     # reads DOCKSEC_USE_CACHE at construction time.
@@ -536,14 +525,13 @@ def main() -> None:
                 orchestrator = ComposeOrchestrator(
                     args.compose,
                     scan_only=not run_ai,
-                    skip_ai_scoring=args.skip_ai_scoring,
                     offline=args.offline
                 )
                 output.info(f"Scanning Compose file: {args.compose}")
                 results = orchestrator.run_full_scan(severity)
 
                 # We need a scanner instance just for scoring and reporting
-                scanner = DockerSecurityScanner(None, None, results_dir=output_dir, scan_only=not run_ai, skip_ai_scoring=args.skip_ai_scoring, offline=args.offline)
+                scanner = DockerSecurityScanner(None, None, results_dir=output_dir, scan_only=not run_ai, offline=args.offline)
                 scanner.image_name = "Multiple Services"
                 scanner.dockerfile_path = args.compose
             else:
@@ -554,7 +542,6 @@ def main() -> None:
                     args.image,
                     results_dir=output_dir,
                     scan_only=not run_ai,
-                    skip_ai_scoring=args.skip_ai_scoring,
                     offline=args.offline
                 )
 

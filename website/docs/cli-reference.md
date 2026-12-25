@@ -35,7 +35,7 @@ docksec Dockerfile --scan-only --fail-on high     # gate a build
 ```text
 usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--image-only] [--provider {openai,anthropic,google,ollama}]
-               [--model MODEL] [--compact-output] [--skip-ai-scoring]
+               [--model MODEL] [--compact-output]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
                [--output-dir DIR] [--json] [--sarif] [--sbom] [--offline]
                [--fix] [--dry-run] [--force] [--no-epss]
@@ -67,8 +67,6 @@ options:
   --model MODEL         Model name to use (e.g., gpt-4o, claude-haiku-4-5,
                         gemini-1.5-pro, llama3.1)
   --compact-output      Use compact output format (less verbose)
-  --skip-ai-scoring     Deprecated and ignored: scoring is always
-                        deterministic. Removed in a future release.
   --severity SEVERITY   Comma-separated severity levels to scan for (default:
                         CRITICAL,HIGH; or set DOCKSEC_DEFAULT_SEVERITY)
   --fail-on SEVERITY    Exit with code 1 if any finding is at or above this

@@ -70,7 +70,7 @@ class TestComposeScanFailuresAreFatal(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"DOCKSEC_PULL_MISSING_IMAGES": "false"}):
                 orchestrator = ComposeOrchestrator(
-                    path, scan_only=True, skip_ai_scoring=True,
+                    path, scan_only=True,
                 )
                 results = orchestrator.run_full_scan("CRITICAL,HIGH")
 
