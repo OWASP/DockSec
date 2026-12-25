@@ -1,0 +1,79 @@
+# Keep one issue open per workflow that is failing on main.
+#
+# No model and no pull request code are involved: ci_failure.py reads the
+# finished run through the API, then opens an issue, comments on the open one,
+# or closes it when the workflow passes again. Only runs on the default branch
+# of this repository count; pull request runs are ignored.
+#
+# workflow_run cannot chain more than three levels, so a failure of a workflow
+# that was itself started by a chain of workflow_run events may not be seen.
+#
+# Off unless the repository variable AGENTS_ENABLED is 'true'.
+
+name: CI failure issue
+
+on:
+  workflow_run:
+    workflows:
+      - Python Application CI
+      - Lint
+      - Code Coverage
+      - CodeQL Security Scanning
+      - Container Image Smoke Test
+      - Self Scan
+      - Website
+      - Release drafter
+      - Issue triage
+      - Issue assignment
+      - PR review
+      - PR shepherd
+      - Label Pull Requests
+      - Welcome First-Time Contributors
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: ci-failure-${{ github.event.workflow_run.name }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: >-
+      vars.AGENTS_ENABLED == 'true' &&
+      github.event.workflow_run.event != 'pull_request' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      contains(fromJSON('["failure","timed_out","startup_failure","success"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+    steps:
+      - name: Checkout the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Mint a docksec-maintainer token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DOCKSEC_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DOCKSEC_BOT_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_TOKEN: ${{ steps.app-token.outputs.token }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: python3 .github/scripts/ci_failure.py
