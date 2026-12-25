@@ -173,11 +173,11 @@ class HandledCommentTests(unittest.TestCase):
 
 
 class PaginationTests(unittest.TestCase):
-    def test_rows_reads_every_page(self):
+    def test_api_rows_reads_every_page(self):
         from unittest import mock
         two_pages = '{"id": 1}\n{"id": 2}\n{"id": 3}\n'
         with mock.patch.object(assign, "gh", return_value=two_pages) as gh:
-            self.assertEqual([r["id"] for r in assign.rows("repos/o/r/x", "{id}")], [1, 2, 3])
+            self.assertEqual([r["id"] for r in assign.api_rows("repos/o/r/x", "{id}")], [1, 2, 3])
         self.assertEqual(gh.call_args.args[-1], ".[] | {id}")
 
 
@@ -219,3 +219,16 @@ class CiFailurePlanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SweepSmokeTests(unittest.TestCase):
+    """sweep() once crashed because a local variable shadowed a helper."""
+
+    def test_sweep_runs_end_to_end_with_no_work(self):
+        from unittest import mock
+
+        def fake_gh(*args, **kwargs):
+            return "" if "--jq" in args else "[]"
+
+        with mock.patch.object(assign, "gh", side_effect=fake_gh):
+            assign.sweep("o/r", "maint", dry=True)
