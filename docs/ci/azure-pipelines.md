@@ -44,7 +44,7 @@ extra wiring.
       displayName: Scan Dockerfile
 ```
 
-Pin the tag in a pipeline you depend on: `ghcr.io/owasp/docksec:2026.8`.
+Pin the tag in a pipeline you depend on: `ghcr.io/owasp/docksec:2026.12.25`.
 
 ## Publishing the report
 
@@ -129,7 +129,7 @@ stages:
         pool:
           vmImage: ubuntu-latest
         container:
-          image: ghcr.io/owasp/docksec:2026.8
+          image: ghcr.io/owasp/docksec:2026.12.25
           options: --entrypoint=""
         steps:
           - script: |

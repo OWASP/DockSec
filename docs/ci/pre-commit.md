@@ -11,7 +11,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/OWASP/DockSec
-    rev: v2026.8.19       # pin a tag
+    rev: v2026.12.25       # pin a tag
     hooks:
       - id: docksec
 ```
@@ -45,7 +45,7 @@ noisy gets bypassed with `--no-verify`, and a bypassed hook protects nothing.
 ```yaml
 repos:
   - repo: https://github.com/OWASP/DockSec
-    rev: v2026.8.19
+    rev: v2026.12.25
     hooks:
       - id: docksec-strict
         args: ['--scan-only', '--quiet', '--fail-on', 'high', '--no-epss']
