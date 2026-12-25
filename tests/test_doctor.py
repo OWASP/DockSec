@@ -176,6 +176,27 @@ def test_results_dir_writable(monkeypatch, tmp_path):
     assert doctor.check_results_dir(DocksecFileConfig()).status == doctor.OK
 
 
+def test_results_dir_precedence(monkeypatch, tmp_path):
+    """Flag, then config file, then env var: the same order a scan uses."""
+    monkeypatch.setenv("DOCKSEC_RESULTS_DIR", str(tmp_path / "env"))
+    config = DocksecFileConfig(output_dir=str(tmp_path / "file"))
+
+    flag = doctor.check_results_dir(config, str(tmp_path / "flag"))
+    assert str(tmp_path / "flag") in flag.message
+    assert str(tmp_path / "file") in doctor.check_results_dir(config).message
+    env = doctor.check_results_dir(DocksecFileConfig())
+    assert str(tmp_path / "env") in env.message
+
+
+def test_output_dir_flag_reaches_the_check(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(
+        doctor, "run_checks", lambda output_dir=None: seen.append(output_dir) or []
+    )
+    doctor.doctor(["--output-dir", str(tmp_path), "--json"])
+    assert seen == [str(tmp_path)]
+
+
 def test_results_dir_missing_warns_without_creating_it(tmp_path):
     target = tmp_path / "reports"
     result = doctor.check_results_dir(DocksecFileConfig(output_dir=str(target)))
@@ -230,7 +251,7 @@ def stub_checks(monkeypatch, *statuses):
         doctor.CheckResult(f"c{i}", s, "message", None if s == doctor.OK else "fix")
         for i, s in enumerate(statuses)
     ]
-    monkeypatch.setattr(doctor, "run_checks", lambda: results)
+    monkeypatch.setattr(doctor, "run_checks", lambda output_dir=None: results)
 
 
 @pytest.mark.parametrize(

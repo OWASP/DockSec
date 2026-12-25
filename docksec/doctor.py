@@ -249,11 +249,16 @@ def check_ai_provider(file_config: DocksecFileConfig) -> CheckResult:
     )
 
 
-def check_results_dir(file_config: DocksecFileConfig) -> CheckResult:
+def check_results_dir(
+    file_config: DocksecFileConfig, output_dir: Optional[str] = None
+) -> CheckResult:
     """Reports can be written where a scan would put them."""
     name = "Results directory"
+    # Same order as a scan in cli.py: there the config file's output_dir fills
+    # in --output-dir, so it beats DOCKSEC_RESULTS_DIR.
     path = os.path.abspath(
-        file_config.output_dir
+        output_dir
+        or file_config.output_dir
         or os.getenv("DOCKSEC_RESULTS_DIR")
         or os.path.join(os.path.expanduser("~"), ".docksec", "results")
     )
@@ -325,7 +330,7 @@ def check_ignore_file(file_config: DocksecFileConfig) -> CheckResult:
     return CheckResult(name, OK, summary)
 
 
-def run_checks() -> List[CheckResult]:
+def run_checks(output_dir: Optional[str] = None) -> List[CheckResult]:
     """Run every check. The config file is loaded first as others depend on it."""
     from dotenv import load_dotenv
 
@@ -346,7 +351,7 @@ def run_checks() -> List[CheckResult]:
         check_hadolint(),
         check_docker(),
         check_ai_provider(file_config),
-        check_results_dir(file_config),
+        check_results_dir(file_config, output_dir),
         check_config_file(path, error),
         check_ignore_file(file_config),
     ]
@@ -372,12 +377,17 @@ def doctor(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--no-color", action="store_true", help="disable colored output"
     )
+    parser.add_argument(
+        "--output-dir",
+        metavar="DIR",
+        help="check this reports directory, as passed to a scan",
+    )
     args = parser.parse_args(argv)
 
     output.configure(
         no_color=args.no_color or bool(os.getenv("NO_COLOR")), json_mode=args.json
     )
-    results = run_checks()
+    results = run_checks(args.output_dir)
 
     if args.json:
         counts = {

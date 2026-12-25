@@ -138,7 +138,7 @@ whether Ollama is reachable), the results directory, `.docksec.yml` and
 fails; warnings alone exit `0`.
 
 ```text
-usage: docksec doctor [-h] [--json] [--no-color]
+usage: docksec doctor [-h] [--json] [--no-color] [--output-dir DIR]
 ```
 
 ## Environment variables
