@@ -1,19 +1,47 @@
 name: Label Pull Requests
 
+# Runs after CI finishes on a pull request, in the base repository, and labels
+# it by changed paths. It used pull_request_target until GitHub began blocking
+# that event by default in public repositories (December 2026). It runs no
+# pull request code and reads no artifact; the labeler reads the changed file
+# list through the API.
+
 on:
-  - pull_request_target
+  workflow_run:
+    workflows: [Python Application CI]
+    types: [completed]
 
 permissions: {}
 
 jobs:
   labeler:
+    if: github.event.workflow_run.event == 'pull_request'
     permissions:
       contents: read
       pull-requests: write
     runs-on: ubuntu-latest
     steps:
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          number=$(gh pr list -R "$REPO" --state open -L 200 --json number,headRefOid \
+            --jq ".[] | select(.headRefOid == \"$HEAD_SHA\") | .number" | head -n 1)
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the base branch
+        if: steps.pr.outputs.number != ''
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
       - uses: actions/labeler@f27b608878404679385c85cfa523b85ccb86e213 # v6.1.0
+        if: steps.pr.outputs.number != ''
         with:
           configuration-path: .github/pr-labeler.yml
+          pr-number: ${{ steps.pr.outputs.number }}
           sync-labels: true
     timeout-minutes: 5

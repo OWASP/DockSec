@@ -264,8 +264,8 @@ def main() -> int:
 
     pr = load_pr(repo, args.pr)
     sha = pr["headRefOid"]
-    if pr["state"] != "OPEN" or pr["isDraft"]:
-        print(f"#{args.pr} is closed or a draft; nothing to do")
+    if pr["state"] != "OPEN" or pr["isDraft"] or pr["author"].get("is_bot"):
+        print(f"#{args.pr} is closed, a draft or opened by a bot; nothing to do")
         return 0
     previous = bot_reviews(repo, args.pr)
     if any(MARKER.format(sha=sha) in (r["body"] or "") for r in previous):
