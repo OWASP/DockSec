@@ -24,6 +24,7 @@ and happens to match the allowlist shape cannot be distinguished from a
 rule ID, so audit logs should still be handled as sensitive evidence.
 """
 
+import contextlib
 import errno
 import json
 import math
@@ -48,9 +49,9 @@ _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
 # Anything outside it - embedded credentials, paths, KEY=value text, long
 # token-like strings - is replaced rather than recorded verbatim.
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-# Long unbroken alphanumeric runs look like tokens, not rule IDs. CVE and
-# rule IDs break their runs up with '-' or are short (DS031, CVE-2026-0001).
-_TOKEN_LIKE = re.compile(r"[A-Za-z0-9]{24,}")
+# Long alphanumeric runs (24+ once separators are stripped) look like
+# tokens, not rule IDs; see _is_token_like. CVE and rule IDs break
+# their runs up with '-' or are short (DS031, CVE-2026-0001).
 _MAX_FIELD_CHARS = 512
 _MAX_LIST_ITEMS = 1000
 _MAX_COUNT = 1_000_000_000
@@ -708,17 +709,15 @@ def _open_audit_file(path: str) -> int:
     """
     flags = os.O_APPEND | os.O_CREAT | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, os.O_RDWR | flags, 0o666)
+        fd = os.open(path, os.O_RDWR | flags, 0o600)
     except PermissionError:
-        fd = os.open(path, os.O_WRONLY | flags, 0o666)
+        fd = os.open(path, os.O_WRONLY | flags, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise AuditAppendError(f"audit log path is not a regular file: {path}")
-    except BaseException:
-        try:
+    except (Exception, KeyboardInterrupt, SystemExit):
+        with contextlib.suppress(OSError):
             os.close(fd)
-        except OSError:
-            pass
         raise
     return fd
 
@@ -793,10 +792,8 @@ def _fsync_parent(path: str) -> None:
         if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
             raise
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.close(dir_fd)
-        except OSError:
-            pass
 
 
 def ensure_audit_file(path: str):
@@ -811,17 +808,15 @@ def ensure_audit_file(path: str):
     swapped in during the scan.
     """
     parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, exist_ok=True)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
     fd = _open_audit_file(path)
     try:
         _acquire_lock(fd)
         identity = _identity(fd)
         _fsync_parent(path)
-    except BaseException:
-        try:
+    except (Exception, KeyboardInterrupt, SystemExit):
+        with contextlib.suppress(OSError):
             os.close(fd)
-        except OSError:
-            pass
         raise
     try:
         os.close(fd)
@@ -869,7 +864,7 @@ def append_record(
     duplicate record is worse than a missing one.
     """
     parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, exist_ok=True)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
     line = json.dumps(record, sort_keys=False, allow_nan=False) + "\n"
 
     fd = None
@@ -915,7 +910,7 @@ def append_record(
                 count = os.write(fd, data[written:])
             except OSError as exc:
                 raise AuditAppendError(str(exc), bytes_written=written) from exc
-            except BaseException as exc:
+            except (KeyboardInterrupt, SystemExit) as exc:
                 # The syscall may have landed before the interrupt
                 # was delivered; claim it did so no duplicate follows.
                 exc.audit_bytes_written = len(data)  # type: ignore[attr-defined]
@@ -941,7 +936,7 @@ def append_record(
         primary = exc
     except OSError as exc:
         primary = AuditAppendError(str(exc), bytes_written=written, complete=complete)
-    except BaseException as exc:
+    except (KeyboardInterrupt, SystemExit) as exc:
         # KeyboardInterrupt/SystemExit mid-append: tell the caller how
         # much landed so it can attempt an accurate record only when
         # nothing did, instead of guessing.
@@ -965,7 +960,7 @@ def append_record(
                     # Preserve the primary error (partial vs complete
                     # decides retry); just note the close also failed.
                     primary.close_failed = True
-            except BaseException as exc:
+            except (KeyboardInterrupt, SystemExit) as exc:
                 # Interrupt during close: the record/fragment state
                 # is whatever the write phase reached (or the primary
                 # error's), never "nothing landed" by default.

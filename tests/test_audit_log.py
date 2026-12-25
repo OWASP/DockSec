@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+import docksec.cli as cli
 from docksec import audit_log
 from docksec.cli import main
 from docksec.redact import REDACTED
@@ -576,10 +577,11 @@ def test_unexpected_exception_still_writes_record(tmp_path, monkeypatch):
 def test_uncaught_exception_records_exit_code_3(tmp_path, monkeypatch):
     audit_path = tmp_path / "audit.ndjson"
     scanner = _scanner(_results())
-    # A non-KeyboardInterrupt BaseException: not caught by the scan
-    # body, so main() converts it to the documented runtime-error
-    # exit code 3 and records exactly that.
-    scanner.run_image_only_scan.side_effect = GeneratorExit()
+    # An uncaught exception becomes the documented runtime-error
+    # exit code 3 and is recorded as exactly that. (GeneratorExit
+    # and friends are deliberately not caught: they are interpreter
+    # control flow, not scan failures.)
+    scanner.run_image_only_scan.side_effect = RuntimeError("boom")
     argv = [
         "docksec",
         "--image-only",
@@ -597,7 +599,7 @@ def test_uncaught_exception_records_exit_code_3(tmp_path, monkeypatch):
     assert raised.value.code == 3
     record = _read_records(audit_path)[0]
     assert record["exit_code"] == 3
-    assert "GeneratorExit" in record["error"]
+    assert record["error"]
 
 
 def test_unrecognised_severities_fold_into_unknown():
@@ -982,8 +984,6 @@ def test_windows_paths_reduce_to_basename():
 
 
 def test_main_impl_return_value_is_validated(monkeypatch):
-    import docksec.cli as cli
-
     monkeypatch.setattr(cli, "_main_impl", lambda state: None)
     main()  # None means success; must not raise
 
@@ -1424,8 +1424,6 @@ def test_fix_failure_after_edit_records_files_edited(tmp_path):
 def test_exit_code_normalization_matches_process(tmp_path, monkeypatch):
     # Major 6: bool/out-of-range codes normalize once, identically
     # for the record and the process exit.
-    import docksec.cli as cli
-
     audit_path = tmp_path / "audit.ndjson"
 
     def impl_returning(value):
@@ -1868,3 +1866,23 @@ def test_scheme_token_userinfo_single_label_host_dropped():
             exit_code=0,
         )
         assert record["targets"]["image"] == expected, image
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_new_audit_file_and_dirs_are_owner_only(tmp_path):
+    # Audit evidence is sensitive: a newly created log is 0o600 and
+    # directories created for it are 0o700 (umask can only narrow).
+    audit_path = tmp_path / "evidence" / "audit.ndjson"
+    audit_log.append_record(str(audit_path), {"exit_code": 0})
+    assert audit_path.stat().st_mode & 0o777 == 0o600
+    assert audit_path.parent.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_existing_audit_file_mode_is_respected(tmp_path):
+    # Appending never chmods an existing log the user set up.
+    audit_path = tmp_path / "audit.ndjson"
+    audit_path.write_text("{}\n", encoding="utf-8")
+    audit_path.chmod(0o640)
+    audit_log.append_record(str(audit_path), {"exit_code": 0})
+    assert audit_path.stat().st_mode & 0o777 == 0o640

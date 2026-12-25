@@ -315,7 +315,7 @@ def _normalize_exit_code(code) -> int:
 def _report_audit_error(output, message: str) -> None:
     """Report an audit failure; reporting must never change the outcome.
 
-    Catches BaseException, not just Exception: an output layer
+    Catches interrupts too, not just Exception: an output layer
     raising SystemExit(0) (or a second Ctrl-C landing here) must not
     turn a failed append into a false success with no record. The
     caller already holds the final exit code; reporting is
@@ -323,8 +323,8 @@ def _report_audit_error(output, message: str) -> None:
     """
     try:
         output.error(message)
-    except BaseException:  # noqa: BLE001 - reporting must not change the code
-        pass
+    except (Exception, KeyboardInterrupt, SystemExit):
+        pass  # reporting must not change the outcome
 
 
 def _append_audit(state: _AuditState, exit_code: int, error=None) -> None:
@@ -358,7 +358,7 @@ def _followup_code(exc: BaseException, fallback: int) -> int:
 def _attempt_followup(state: _AuditState, final_code: int, error: str) -> int:
     """One follow-up append; return the final exit code either way.
 
-    BaseException from the follow-up (double Ctrl-C, SystemExit
+    An interrupt from the follow-up (double Ctrl-C, SystemExit
     raised by a mocked/failing append) is converted to a non-zero
     code instead of propagating as a false 0 with no record.
     """
@@ -366,7 +366,7 @@ def _attempt_followup(state: _AuditState, final_code: int, error: str) -> int:
 
     try:
         _append_audit(state, final_code, error=error)
-    except BaseException as retry_exc:  # noqa: BLE001 - code set below
+    except (Exception, KeyboardInterrupt, SystemExit) as retry_exc:
         if getattr(retry_exc, "complete", False) or getattr(
             retry_exc, "audit_complete", False
         ):
@@ -434,10 +434,10 @@ def _write_audit_record(state: _AuditState, exit_code: int) -> int:
         try:
             _append_audit(state, final_code)
             state.written = True
-        except BaseException:  # noqa: BLE001 - original exception wins
-            pass
+        except (Exception, KeyboardInterrupt, SystemExit):
+            pass  # the original interrupt wins
         raise
-    except BaseException as exc:  # noqa: BLE001 - audit failure sets the code
+    except Exception as exc:  # audit failure sets the code
         final_code = 3 if exit_code == 0 else exit_code
         _report_audit_error(
             output, f"Cannot write to --audit-log '{state.path}': {exc}"
@@ -487,7 +487,7 @@ def _flush_streams() -> bool:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
-        except BaseException:  # noqa: BLE001 - lost output is the signal
+        except (Exception, KeyboardInterrupt, SystemExit):  # lost output
             ok = False
             try:
                 devnull = os.open(os.devnull, os.O_WRONLY)
@@ -495,8 +495,8 @@ def _flush_streams() -> bool:
                     os.dup2(devnull, stream.fileno())
                 finally:
                     os.close(devnull)
-            except BaseException:  # noqa: BLE001 - best effort
-                pass
+            except (Exception, KeyboardInterrupt, SystemExit):
+                pass  # best effort; the lost-output signal stands
     return ok
 
 
@@ -562,7 +562,7 @@ def main() -> None:
         )
         _write_audit_record(audit_state, 130)
         raise
-    except BaseException as exc:
+    except Exception as exc:
         # An uncaught failure is a tool/runtime error: exit 3 per the
         # documented contract, and record exactly that code instead
         # of letting a traceback exit 1 contradict the record.
