@@ -111,14 +111,16 @@ class TestJsonPayloadGolden(unittest.TestCase):
 
     def test_json_payload(self):
         from docksec import epss as epss_mod
+        from docksec.report_generator import SCHEMA_VERSION
         from docksec.score_calculator import SCORE_VERSION
 
         payload = {
+            "schema_version": SCHEMA_VERSION,
             "scan_info": {
                 "image": _Scanner.image_name,
                 "dockerfile": "Dockerfile",
                 # Fixed, not the clock: the golden must not change per run.
-                "scan_time": "2026-01-01T00:00:00",
+                "scan_time": "2026-01-01 00:00:00",
                 "analysis_score": _Scanner.analysis_score,
                 "score_version": SCORE_VERSION,
                 "scan_mode": "compose",

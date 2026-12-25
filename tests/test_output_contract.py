@@ -9,11 +9,26 @@ When a change here is intentional, update the expected keys in the same commit
 as the code - that edit is the record that the contract changed on purpose.
 """
 
+import contextlib
+import copy
+import io
 import json
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from docksec.report_generator import ReportGenerator
+from jsonschema import Draft7Validator
+
+from docksec.report_generator import SCHEMA_VERSION, ReportGenerator
+
+ROOT = Path(__file__).parent.parent
+SCHEMA_FILE = f"docs/output-schema/v{SCHEMA_VERSION}.json"
+OUTPUT_SCHEMA = json.loads((ROOT / SCHEMA_FILE).read_text())
 
 # Keys every finding carries, whatever produced it. Report writers, the score
 # calculator, waivers, baseline fingerprinting, and the SARIF mapper all read
@@ -73,7 +88,7 @@ class TestJsonReportContract(unittest.TestCase):
 
     def test_top_level_keys(self):
         payload = self._report()
-        for key in ("scan_info", "vulnerabilities", "severity_counts"):
+        for key in ("schema_version", "scan_info", "vulnerabilities", "severity_counts"):
             self.assertIn(key, payload)
 
     def test_scan_info_keys(self):
@@ -96,6 +111,163 @@ class TestJsonReportContract(unittest.TestCase):
         counts = self._report()["severity_counts"]
         for level in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
             self.assertIn(level, counts)
+
+
+def _strict(node):
+    """Copy a schema with unlisted keys rejected wherever keys are listed.
+
+    The published schema lets consumers receive keys they do not know. Here a
+    key missing from it means the docs were not updated, so it must fail.
+    """
+    if isinstance(node, list):
+        return [_strict(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    strict = {key: _strict(value) for key, value in node.items()}
+    if node.get("type") == "object" and "properties" in node:
+        strict["additionalProperties"] = False
+    return strict
+
+
+class TestOutputSchema(unittest.TestCase):
+    """The published JSON Schema must describe what is really emitted."""
+
+    def _assert_valid(self, payload):
+        errors = [
+            f"{'/'.join(map(str, error.absolute_path)) or '(top level)'}: {error.message}"
+            for error in Draft7Validator(_strict(OUTPUT_SCHEMA)).iter_errors(payload)
+        ]
+        self.assertEqual(errors, [], f"output does not match {SCHEMA_FILE}")
+
+    def _json_stdout(self, results, report_paths=None):
+        from docksec.cli import _print_json_results
+
+        scanner = SimpleNamespace(image_name="test:latest", analysis_score=42.0)
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            _print_json_results(results, scanner, report_paths or {})
+        return json.loads(stdout.getvalue())
+
+    def _json_report(self, results):
+        with tempfile.TemporaryDirectory() as tmp:
+            generator = ReportGenerator("test:latest", tmp)
+            generator.set_analysis_score(42.0)
+            return json.loads(Path(generator.generate_json_report(results)).read_text())
+
+    def test_schema_is_valid_and_matches_the_code_version(self):
+        Draft7Validator.check_schema(OUTPUT_SCHEMA)
+        self.assertEqual(
+            OUTPUT_SCHEMA["properties"]["schema_version"]["const"], SCHEMA_VERSION
+        )
+        self.assertTrue(OUTPUT_SCHEMA["$id"].endswith(f"/{SCHEMA_FILE}"))
+
+    def test_both_outputs_carry_the_version_and_validate(self):
+        for payload in (self._json_stdout(_results()), self._json_report(_results())):
+            self.assertEqual(payload["schema_version"], SCHEMA_VERSION)
+            self._assert_valid(payload)
+
+    def test_golden_payload_validates(self):
+        golden = ROOT / "tests" / "golden" / "scan.json"
+        self._assert_valid(json.loads(golden.read_text()))
+
+    def test_every_optional_block_validates(self):
+        """The compose scan, its failures, chains and coverage gaps come from
+        the real code; only the per-service scanner, which needs a binary, is
+        replaced."""
+        from docksec import chains, completeness
+        from docksec.ai_analysis import to_legacy_shape
+        from docksec.compose_scanner import ComposeOrchestrator
+
+        orchestrator = ComposeOrchestrator(
+            str(ROOT / "examples" / "compose" / "docker-compose-insecure.yml")
+        )
+        # web reports a failed image scan and db raises: the two ways the
+        # orchestrator records a failed service.
+        with patch("docksec.compose_scanner.DockerSecurityScanner") as scanner:
+            scanner.return_value.run_image_only_scan.side_effect = [
+                {"image_scan": {"success": False, "output": None}, "json_data": []},
+                RuntimeError("Docker is not running"),
+            ]
+            compose_results = orchestrator.run_full_scan()
+        self.assertEqual(
+            [entry["service"] for entry in compose_results["failed_services"]],
+            ["web", "db"],
+        )
+
+        results = _results()
+        results.update(
+            json_data=results["json_data"] + compose_results["json_data"],
+            scan_mode=compose_results["scan_mode"],
+            failed_services=compose_results["failed_services"],
+            total_services=compose_results["total_services"],
+            suppressed_count=1,
+            ignore_file=".docksec-ignore.yml",
+            ai_findings=to_legacy_shape({"summary": "s"}),
+        )
+        results["completeness"] = completeness.build(results).to_dict()
+        results["exploit_chains"] = chains.to_ai_shape(
+            chains.detect(orchestrator.scanner.data, results["json_data"])
+        )
+        payload = self._json_stdout(results, {"json": "out.json"})
+
+        described = OUTPUT_SCHEMA["properties"]
+        self.assertEqual(set(payload), set(described), "a block was not exercised")
+        self.assertTrue(payload["exploit_chains"])
+        self.assertTrue(payload["scan_info"]["completeness"]["gaps"])
+        self._assert_valid(payload)
+        self._assert_valid(self._json_report(results))
+
+    def test_breaking_changes_are_rejected(self):
+        """Guards the guard: a schema that accepted anything would also pass."""
+        payload = self._json_stdout(_results())
+
+        renamed = copy.deepcopy(payload)
+        renamed["vulnerabilities"][0]["Package"] = renamed["vulnerabilities"][0].pop("PkgName")
+        retyped = copy.deepcopy(payload)
+        retyped["severity_counts"]["HIGH"] = "1"
+        unversioned = copy.deepcopy(payload)
+        del unversioned["schema_version"]
+
+        published = Draft7Validator(OUTPUT_SCHEMA)
+        for name, broken in (
+            ("renamed key", renamed), ("changed type", retyped), ("no version", unversioned),
+        ):
+            with self.subTest(name):
+                self.assertFalse(published.is_valid(broken))
+
+    def test_new_keys_do_not_break_consumers(self):
+        payload = self._json_stdout(_results())
+        payload["added_later"] = payload["scan_info"]["added_later"] = True
+        self.assertTrue(Draft7Validator(OUTPUT_SCHEMA).is_valid(payload))
+
+    @unittest.skipUnless(
+        shutil.which("trivy") and shutil.which("hadolint"),
+        "requires trivy and hadolint on PATH",
+    )
+    def test_real_scan_validates(self):
+        """The installed CLI over a real Dockerfile, stdout and file alike."""
+        dockerfile = ROOT / "examples" / "dockerfile" / "Dockerfile.python-insecure"
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [
+                    sys.executable, "-m", "docksec.cli", str(dockerfile),
+                    "--scan-only", "--no-config", "--json",
+                    "--format", "json", "--output-dir", tmp,
+                ],
+                capture_output=True, text=True, timeout=300, cwd=tmp,
+            )
+            if proc.returncode == 3:
+                # A scanner is installed but could not run, for example
+                # because Trivy cannot download its data.
+                self.skipTest(f"scan could not complete: {proc.stderr[-500:]}")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            stdout = json.loads(proc.stdout)
+            report = json.loads(Path(stdout["report_files"]["json"]).read_text())
+
+        self.assertTrue(stdout["vulnerabilities"])
+        self.assertEqual(stdout["vulnerabilities"], report["vulnerabilities"])
+        self._assert_valid(stdout)
+        self._assert_valid(report)
 
 
 class TestSarifContract(unittest.TestCase):

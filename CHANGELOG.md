@@ -6,6 +6,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
+- **The JSON output is now versioned.** `--json` and the JSON report carry a
+  top-level `schema_version`, and the shape is published as a JSON Schema in
+  [`docs/output-schema/v1.json`](docs/output-schema/v1.json). The
+  version only changes when the output changes in a breaking way. (#253)
 - **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
   Trivy, Hadolint, Docker, the AI provider, the results directory and the
   repository config files, with a fix for anything not OK. `--json` is available

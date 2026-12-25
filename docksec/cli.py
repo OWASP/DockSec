@@ -936,10 +936,12 @@ def _print_json_results(results, scanner, report_paths):
     import json as json_module
 
     from docksec import output
+    from docksec.report_generator import SCHEMA_VERSION
     from docksec.score_calculator import SCORE_VERSION
 
     vulnerabilities = results.get("json_data", [])
     payload = {
+        "schema_version": SCHEMA_VERSION,
         "scan_info": {
             "image": scanner.image_name,
             "dockerfile": results.get("dockerfile_path", "N/A"),

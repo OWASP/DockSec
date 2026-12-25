@@ -1,0 +1,449 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/OWASP/DockSec/main/docs/output-schema/v1.json",
+  "title": "DockSec scan results",
+  "description": "Output of `docksec --json` and of the JSON report file. Unlisted keys are allowed, because new optional keys can appear without a schema_version bump.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "scan_info",
+    "vulnerabilities",
+    "severity_counts"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Version of this output shape. Bumped only for a breaking change."
+    },
+    "scan_info": {
+      "$ref": "#/definitions/scan_info"
+    },
+    "vulnerabilities": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/finding"
+      },
+      "description": "Every finding, after waivers and disabled rules."
+    },
+    "severity_counts": {
+      "type": "object",
+      "description": "Findings per severity.",
+      "required": [
+        "CRITICAL",
+        "HIGH",
+        "MEDIUM",
+        "LOW",
+        "UNKNOWN"
+      ],
+      "properties": {
+        "CRITICAL": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "HIGH": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "MEDIUM": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "LOW": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "UNKNOWN": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "priority_counts": {
+      "type": "object",
+      "description": "Findings per priority tier. --json only.",
+      "required": [
+        "fix_now",
+        "fix_soon",
+        "monitor",
+        "low_priority"
+      ],
+      "properties": {
+        "fix_now": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fix_soon": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "monitor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "low_priority": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "exploit_chains": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/exploit_chain"
+      },
+      "description": "Rule-detected chains in a compose stack. --json only, and only when a chain was found."
+    },
+    "ai_analysis": {
+      "type": "object",
+      "description": "AI findings, present only when the AI pass ran. Model output, so its contents are not covered by schema_version."
+    },
+    "report_files": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Path of each report file written, keyed by format. --json only, and only when a file was written."
+    }
+  },
+  "definitions": {
+    "scan_info": {
+      "type": "object",
+      "description": "What was scanned, how, and with which scoring model.",
+      "required": [
+        "image",
+        "dockerfile",
+        "scan_time",
+        "analysis_score",
+        "score_version",
+        "scan_mode"
+      ],
+      "properties": {
+        "image": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Scanned image, or null when no image was given."
+        },
+        "dockerfile": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Path of the scanned Dockerfile or compose file, or an 'N/A' note."
+        },
+        "scan_time": {
+          "type": "string",
+          "description": "Local time of the scan, as 'YYYY-MM-DD HH:MM:SS'. Empty when the scan could not start."
+        },
+        "analysis_score": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Security score, 0 to 100. Null when no score was calculated."
+        },
+        "score_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Version of the scoring model. Independent of schema_version."
+        },
+        "scan_mode": {
+          "type": "string",
+          "enum": [
+            "full",
+            "image_only",
+            "compose"
+          ],
+          "description": "Kind of scan that ran."
+        },
+        "completeness": {
+          "$ref": "#/definitions/completeness"
+        },
+        "suppressed_count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Findings waived by the ignore file. --json only, and only when something was waived."
+        },
+        "ignore_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Ignore file that waived them. Present with suppressed_count."
+        },
+        "failed_services": {
+          "type": "array",
+          "description": "Compose services that could not be scanned. --json only, and only when a service failed.",
+          "items": {
+            "type": "object",
+            "description": "One failed scan of a service.",
+            "required": [
+              "service",
+              "reason"
+            ],
+            "properties": {
+              "service": {
+                "type": "string",
+                "description": "Service name."
+              },
+              "reason": {
+                "type": "string",
+                "description": "Why the scan failed."
+              }
+            }
+          }
+        },
+        "total_services": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Services in the compose file. Present with failed_services."
+        }
+      }
+    },
+    "completeness": {
+      "type": "object",
+      "description": "What the scan could not determine. --json only.",
+      "required": [
+        "complete",
+        "has_detection_gap",
+        "has_remediation_gap",
+        "gaps"
+      ],
+      "properties": {
+        "complete": {
+          "type": "boolean",
+          "description": "True when there are no gaps."
+        },
+        "has_detection_gap": {
+          "type": "boolean",
+          "description": "True when findings may be missing."
+        },
+        "has_remediation_gap": {
+          "type": "boolean",
+          "description": "True when fix or priority data is missing."
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "One gap.",
+            "required": [
+              "impact",
+              "code",
+              "message"
+            ],
+            "properties": {
+              "impact": {
+                "type": "string",
+                "enum": [
+                  "detection",
+                  "remediation"
+                ]
+              },
+              "code": {
+                "type": "string",
+                "description": "Stable identifier for the kind of gap."
+              },
+              "message": {
+                "type": "string",
+                "description": "Human-readable explanation."
+              }
+            }
+          }
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "description": "One finding. Image vulnerabilities, Dockerfile misconfigurations and compose misconfigurations share this shape.",
+      "required": [
+        "VulnerabilityID",
+        "Target",
+        "PkgName",
+        "InstalledVersion",
+        "FixedVersion",
+        "Severity",
+        "Title",
+        "Description",
+        "Status",
+        "CVSS",
+        "PrimaryURL"
+      ],
+      "properties": {
+        "VulnerabilityID": {
+          "type": "string",
+          "description": "CVE ID or scanner rule ID."
+        },
+        "Target": {
+          "type": "string",
+          "description": "Where it was found: image layer or package file, Dockerfile, or 'file:service:line' for compose."
+        },
+        "PkgName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Affected package, or 'dockerfile' / 'docker-compose' for a misconfiguration."
+        },
+        "InstalledVersion": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Installed package version."
+        },
+        "FixedVersion": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Version that fixes it, or null when there is none."
+        },
+        "Severity": {
+          "type": "string",
+          "enum": [
+            "CRITICAL",
+            "HIGH",
+            "MEDIUM",
+            "LOW",
+            "UNKNOWN"
+          ],
+          "description": "Finding severity."
+        },
+        "Title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Short title."
+        },
+        "Description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Longer description. May be truncated."
+        },
+        "Status": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Fix status, such as 'fixed' or 'affected'."
+        },
+        "CVSS": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ],
+          "description": "CVSS v3 base score. A misconfiguration has null or 'N/A'."
+        },
+        "PrimaryURL": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Advisory or rule documentation link. May be empty."
+        },
+        "Remediation": {
+          "type": "string",
+          "description": "How to fix a misconfiguration."
+        },
+        "Line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Line number in the Dockerfile, when known."
+        },
+        "Source": {
+          "type": "string",
+          "description": "Scanner that reported a Dockerfile finding."
+        },
+        "EPSS": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Exploitation probability. Present only for a CVE with EPSS data."
+        },
+        "EPSSPercentile": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "EPSS percentile. Present with EPSS."
+        },
+        "Priority": {
+          "type": "string",
+          "enum": [
+            "fix_now",
+            "fix_soon",
+            "monitor",
+            "low_priority"
+          ],
+          "description": "Priority tier from severity and EPSS. Absent when there is no EPSS data."
+        }
+      }
+    },
+    "exploit_chain": {
+      "type": "object",
+      "description": "Findings that combine into one attack path.",
+      "required": [
+        "title",
+        "severity",
+        "finding_ids",
+        "services",
+        "narrative",
+        "fix",
+        "source"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Short name."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "CRITICAL",
+            "HIGH",
+            "MEDIUM",
+            "LOW",
+            "UNKNOWN"
+          ],
+          "description": "Severity of the chain as a whole."
+        },
+        "finding_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "IDs of the findings that combine."
+        },
+        "services": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Compose services involved."
+        },
+        "narrative": {
+          "type": "string",
+          "description": "The attack path in order."
+        },
+        "fix": {
+          "type": "string",
+          "description": "The change that breaks the chain most effectively."
+        },
+        "source": {
+          "type": "string",
+          "description": "How the chain was detected, such as 'rules'."
+        }
+      }
+    }
+  }
+}

@@ -23,9 +23,6 @@ the [CHANGELOG](CHANGELOG.md).
   and [comment](.github/workflows/pr-comment.yml) workflows to post priority tiers
   and exploit chains while treating fork results as untrusted data.
 - **Faster compose scans.** Scan services in parallel instead of serially.
-- **Versioned JSON output contract.** A `schema_version` field and a published JSON
-  Schema so automation built on `--json` cannot break silently. (`score_version` is
-  already emitted for the scoring model specifically.)
 
 ## Later
 

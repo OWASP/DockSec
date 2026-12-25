@@ -93,3 +93,29 @@ to make CI treat any gap as fatal.
 | `--json` | Full payload on stdout; human output goes to stderr |
 | `--sarif` | SARIF 2.1.0, including EPSS and priority per result |
 | `--sbom` | CycloneDX SBOM of the scanned image |
+
+### Output schema and versioning
+
+The `--json` payload and the JSON report file both carry a top-level
+`schema_version`, and are described by one published
+[JSON Schema](https://github.com/OWASP/DockSec/blob/main/docs/output-schema/v1.json).
+The report file leaves out some blocks that `--json` has, such as
+`priority_counts` and `scan_info.completeness`; the schema marks those as
+optional.
+
+`schema_version` is an integer that is bumped only for a breaking change:
+
+| Change | Breaking? |
+| --- | --- |
+| Removing or renaming a key, or no longer always emitting a required one | Yes |
+| Changing the type or meaning of a value | Yes |
+| Adding a value to, or removing one from, a fixed set such as `Severity` or `scan_mode` | Yes |
+| Adding a new key | No |
+| New rule IDs, different findings, or changed wording | No |
+
+Each version has its own schema file, so a published URL keeps describing the
+same version. Check `schema_version` in your automation and ignore keys you do
+not recognise.
+The contents of `ai_analysis` are model output and are not covered. A scoring
+change bumps `scan_info.score_version` instead, and every bump is recorded in
+the [changelog](https://github.com/OWASP/DockSec/blob/main/CHANGELOG.md).
