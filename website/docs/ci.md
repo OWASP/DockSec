@@ -87,7 +87,7 @@ in Jenkins, `when: always` in GitLab, `condition: always()` in Azure,
 ## Audit log
 
 Regulated teams need evidence of what a scan found and what it changed.
-`--audit-log FILE` appends one NDJSON record per run to `FILE` — records are
+`--audit-log FILE` appends one NDJSON record per run to `FILE`. Records are
 appended, never rewritten, so two runs produce two lines:
 
 ```bash
@@ -118,7 +118,7 @@ Example record (formatted for readability; on disk it is one line):
   "findings_total": 3,
   "score": 87.5,
   "score_version": 2,
-  "waivers": {"count": 1, "ids": ["CVE-2026-0001"]},
+  "waivers": {"count": 1, "ids": ["CVE-2026-0001"], "configured_ids": ["CVE-2026-0001"], "ignore_file": ".docksec-ignore.yml"},
   "disabled_rules": {"count": 0, "ids": [], "configured": []},
   "completeness": {"complete": true, "has_detection_gap": false, "has_remediation_gap": false, "gaps": []},
   "fix": null,

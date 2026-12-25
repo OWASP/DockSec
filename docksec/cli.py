@@ -134,7 +134,7 @@ def _apply_disabled_rules(results, disabled_rules, output):
     Matching is case-insensitive on VulnerabilityID, consistent with waivers.
     """
     if not disabled_rules or not results.get("json_data"):
-        results.setdefault("disabled_rule_ids", [])
+        _AUDIT_STATE["disabled_rule_ids"] = []
         return 0
 
     disabled = {rule.lower() for rule in disabled_rules}
@@ -151,7 +151,9 @@ def _apply_disabled_rules(results, disabled_rules, output):
 
     # Recorded for the audit log even when nothing matched, so a run can
     # prove which rules were switched off and what they suppressed.
-    results["disabled_rule_ids"] = sorted(removed_ids)
+    # Audit-only detail: keep it out of the shared results dict so report
+    # and --json output cannot gain new keys.
+    _AUDIT_STATE["disabled_rule_ids"] = sorted(removed_ids)
     if removed:
         results["json_data"] = kept
         results["disabled_rule_count"] = removed
@@ -178,6 +180,7 @@ def _reset_audit_state() -> None:
         results=None,
         score=None,
         disabled_rules=[],
+        disabled_rule_ids=[],
         waivers=None,
         fix=None,
         fix_requested=False,
@@ -245,11 +248,11 @@ def _write_audit_record(exit_code) -> bool:
             waivers=_AUDIT_STATE.get("waivers")
             or {
                 "count": results.get("suppressed_count", 0),
-                "ids": results.get("waived_ids", []),
+                "ids": [],
             },
             disabled_rules={
                 "count": results.get("disabled_rule_count", 0),
-                "ids": results.get("disabled_rule_ids", []),
+                "ids": _AUDIT_STATE.get("disabled_rule_ids") or [],
                 "configured": _AUDIT_STATE.get("disabled_rules") or [],
             },
             completeness=results.get("completeness"),
@@ -294,7 +297,9 @@ def main() -> None:
     except BaseException as exc:
         if not _AUDIT_STATE.get("error"):
             _AUDIT_STATE["error"] = f"{type(exc).__name__}: {exc}"
-        _write_audit_record(1)
+        # A shell reports an uncaught Ctrl-C as 130, not 1; the evidence
+        # trail must agree with what CI observed.
+        _write_audit_record(130 if isinstance(exc, KeyboardInterrupt) else 1)
         raise
     if not _write_audit_record(0):
         sys.exit(3)
@@ -746,18 +751,17 @@ def _main_impl() -> None:
                 ignore_entries, ignore_warnings = load_ignore_file(ignore_path)
                 for warning in ignore_warnings:
                     output.warn(warning)
-                kept_findings, suppressed_count = apply_ignores(
-                    results.get("json_data", []), ignore_entries)
-                # Which waivers actually applied, for the audit log: derive
-                # the IDs from what apply_ignores removed, so ids and count
-                # always come from the same operation.
-                kept_object_ids = {id(finding) for finding in kept_findings}
+                kept_findings, suppressed_count, removed_findings = (
+                    apply_ignores(results.get("json_data", []), ignore_entries)
+                )
+                # Which waivers actually applied, for the audit log: IDs
+                # come from the findings apply_ignores removed, so ids and
+                # count always come from the same operation. Kept in
+                # _AUDIT_STATE, not results, so output cannot drift.
                 waived_ids = sorted({
                     str(finding.get("VulnerabilityID", ""))
-                    for finding in results.get("json_data", [])
-                    if id(finding) not in kept_object_ids
+                    for finding in removed_findings
                 })
-                results["waived_ids"] = waived_ids
                 _AUDIT_STATE["waivers"] = {
                     "count": suppressed_count,
                     "ids": waived_ids,

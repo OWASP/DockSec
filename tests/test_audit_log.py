@@ -242,8 +242,13 @@ def test_waivers_and_disabled_rules_are_recorded(tmp_path, monkeypatch):
         str(audit_path),
     ]
 
-    _run(tmp_path, monkeypatch, argv, _scanner(_results(findings)))
+    results = _results(findings)
+    _run(tmp_path, monkeypatch, argv, _scanner(results))
 
+    # Audit-only IDs must not leak into the shared results dict, where
+    # report/--json writers could pick them up.
+    assert "waived_ids" not in results
+    assert "disabled_rule_ids" not in results
     record = _read_records(audit_path)[0]
     assert record["waivers"]["count"] == 1
     assert record["waivers"]["ids"] == ["CVE-2026-0001"]
@@ -478,5 +483,31 @@ def test_unexpected_exception_still_writes_record(tmp_path, monkeypatch):
         _run(tmp_path, monkeypatch, argv, scanner)
 
     record = _read_records(audit_path)[0]
-    assert record["exit_code"] == 1
+    # A shell reports an uncaught Ctrl-C as 130; the record must match.
+    assert record["exit_code"] == 130
     assert "KeyboardInterrupt" in record["error"]
+
+
+def test_uncaught_exception_records_exit_code_1(tmp_path, monkeypatch):
+    audit_path = tmp_path / "audit.ndjson"
+    scanner = _scanner(_results())
+    # A non-KeyboardInterrupt BaseException: not caught by the scan
+    # body, so main() records it with exit code 1.
+    scanner.run_image_only_scan.side_effect = GeneratorExit()
+    argv = [
+        "docksec",
+        "--image-only",
+        "-i",
+        "test:latest",
+        "--no-config",
+        "--offline",
+        "--audit-log",
+        str(audit_path),
+    ]
+
+    with pytest.raises(GeneratorExit):
+        _run(tmp_path, monkeypatch, argv, scanner)
+
+    record = _read_records(audit_path)[0]
+    assert record["exit_code"] == 1
+    assert "GeneratorExit" in record["error"]
