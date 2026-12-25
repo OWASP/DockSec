@@ -13,6 +13,9 @@ from docksec.docker_scanner import DockerSecurityScanner
 
 logger = get_custom_logger(__name__)
 
+RULE_DOC_BASE_URL = "https://github.com/OWASP/DockSec/blob/main/docs/rules"
+
+
 class ComposeScanner:
     def __init__(self, compose_path: str):
         self.compose_path = Path(compose_path).resolve()
@@ -51,7 +54,7 @@ class ComposeScanner:
             "FixedVersion": None,
             "Status": "affected",
             "CVSS": "N/A",
-            "PrimaryURL": ""
+            "PrimaryURL": f"{RULE_DOC_BASE_URL}/{rule_id}.md",
         })
 
     def _get_line(self, node: Any, default: int = 0) -> int:

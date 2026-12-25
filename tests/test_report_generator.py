@@ -256,6 +256,29 @@ def test_html_special_characters_are_escaped(tmp_path):
     assert "&lt;script&gt;" in content
 
 
+def test_html_links_vulnerability_id_to_primary_url(tmp_path):
+    vuln = {
+        "VulnerabilityID": "compose-privileged",
+        "Severity": "CRITICAL",
+        "PkgName": "docker-compose",
+        "InstalledVersion": "N/A",
+        "Title": "Privileged Container",
+        "CVSS": "N/A",
+        "Status": "affected",
+        "Target": "compose.yml:web:5",
+        "PrimaryURL": "https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-privileged.md",
+    }
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    output_path = rg.generate_html_report(make_results([vuln]))
+    with open(output_path, encoding="utf-8") as f:
+        content = f.read()
+    assert (
+        '<a href="https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-privileged.md"'
+        in content
+    )
+    assert ">compose-privileged</a>" in content
+
+
 def test_html_renders_full_ai_findings(tmp_path):
     # AI-only runs have no Trivy vulnerabilities; the AI findings must still
     # appear in full in the HTML (the terminal shows only a truncated preview).
