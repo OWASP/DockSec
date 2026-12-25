@@ -96,3 +96,21 @@ def test_no_secrets_no_change():
     redacted, count = redact_content(content)
     assert count == 0
     assert redacted == content
+
+
+def test_redacts_literal_hidden_in_interpolation_default():
+    for content in (
+        "ENV DB_PASSWORD=${DB_PASSWORD:-hunter2}\n",
+        "ENV DB_PASSWORD=${USER}:hunter2\n",
+        "ENV DB_PASSWORD=$(hunter2)\n",
+    ):
+        redacted, count = redact_content(content)
+        assert count == 1, content
+        assert "hunter2" not in redacted, content
+
+
+def test_leaves_quoted_pure_reference_alone():
+    content = 'ENV DB_PASSWORD="${DB_PASSWORD}"\n'
+    redacted, count = redact_content(content)
+    assert count == 0
+    assert redacted == content
