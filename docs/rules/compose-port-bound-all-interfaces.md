@@ -23,8 +23,9 @@ public address, the database is now exposed to the internet - a fact that is eas
 the compose file looks the same as a local-only one.
 
 Only ports that indicate a directly attackable service are flagged: databases, caches, brokers,
-admin interfaces, and the Docker API. Ordinary web ports are not, because publishing those is
-usually the point.
+admin interfaces, the Docker API, and unauthenticated AI or notebook tools - Ollama (11434),
+Jupyter (8888), TensorBoard (6006), the Ray dashboard (8265) and Gradio (7860). Ordinary web
+ports are not, because publishing those is usually the point.
 
 ## How to fix it
 

@@ -28,7 +28,9 @@ SENSITIVE_SERVICE_PORTS = {
     2376: "Docker API (TLS)", 2379: "etcd", 3306: "MySQL", 3389: "RDP",
     5432: "PostgreSQL", 5984: "CouchDB", 6379: "Redis", 8086: "InfluxDB",
     8500: "Consul", 9092: "Kafka", 9200: "Elasticsearch", 11211: "memcached",
-    15672: "RabbitMQ admin", 27017: "MongoDB",
+    15672: "RabbitMQ admin", 27017: "MongoDB", 6006: "TensorBoard",
+    7860: "Gradio", 8265: "Ray dashboard", 8888: "Jupyter",
+    11434: "Ollama API",
 }
 
 # Environment keys that name a credential rather than a path to one.

@@ -7,6 +7,7 @@ survives --scan-only, works offline, and returns the same answer twice.
 import unittest
 
 from docksec import chains
+from docksec.compose_scanner import ComposeScanner
 
 
 def _stack(services):
@@ -239,6 +240,33 @@ class TestBundledExamples(unittest.TestCase):
     def test_secure_example_has_none(self):
         """A hardened stack must produce no chains, or the signal is noise."""
         self.assertEqual(chains.detect(self._load("docker-compose-secure.yml")), [])
+
+
+class TestSensitivePortLists(unittest.TestCase):
+    """The compose scanner and chain detector must agree on sensitive ports."""
+
+    def test_every_chain_port_is_flagged_by_scanner(self):
+        missing = set(chains.SENSITIVE_SERVICE_PORTS) - set(ComposeScanner.SENSITIVE_PORTS)
+        self.assertFalse(missing, f"ports missing from SENSITIVE_PORTS: {sorted(missing)}")
+
+    def test_ai_and_notebook_ports_named_in_chain(self):
+        expected = {
+            11434: "Ollama",
+            8888: "Jupyter",
+            6006: "TensorBoard",
+            8265: "Ray",
+            7860: "Gradio",
+        }
+        for port, name in expected.items():
+            found = chains.detect(_stack({
+                "tool": {
+                    "image": "example/tool:1.0",
+                    "ports": [f"{port}:{port}"],
+                    "environment": {"API_TOKEN": "secret"},
+                }
+            }))
+            self.assertTrue(found)
+            self.assertIn(name, found[0]["title"])
 
 
 if __name__ == "__main__":

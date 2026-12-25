@@ -143,6 +143,32 @@ services:
     assert len(port_findings) == 1
     assert "6379" in port_findings[0]['Description']
 
+
+@pytest.mark.parametrize("port", [6006, 7860, 8265, 8888, 11434])
+def test_ai_and_notebook_ports_flagged_when_public(tmp_path, port):
+    p = tmp_path / "docker-compose.yml"
+    p.write_text(f"""
+services:
+  exposed:
+    image: example/tool:1.0
+    ports:
+      - "{port}:{port}"
+  local:
+    image: example/tool:1.0
+    ports:
+      - "127.0.0.1:{port}:{port}"
+""")
+    scanner = ComposeScanner(str(p))
+    assert scanner.parse() is True
+    findings = scanner.scan()
+    port_findings = [
+        f for f in findings
+        if f['VulnerabilityID'] == 'compose-port-bound-all-interfaces'
+    ]
+    assert len(port_findings) == 1
+    assert str(port) in port_findings[0]['Description']
+
+
 def test_line_numbers(vulnerable_compose_file):
     scanner = ComposeScanner(vulnerable_compose_file)
     scanner.parse()
