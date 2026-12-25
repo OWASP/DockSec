@@ -1,0 +1,75 @@
+# Label open pull requests that are ready for the maintainer to merge.
+#
+# No model and no pull request code are involved: shepherd_prs.py reads
+# reviews, checks and mergeability through the API and sets the
+# ready-to-merge, needs-maintainer-review or overlapping-pr label. Reads use
+# this workflow's read-only token; label writes and review requests use the
+# docksec-maintainer App token.
+#
+# Runs after each bot review and each CI run, and on a schedule to catch
+# anything else (a human review, a new commit on main). Off unless the
+# repository variable AGENTS_ENABLED is 'true'; a manual run defaults to a dry
+# run and is allowed while the switch is off.
+
+name: PR shepherd
+
+on:
+  workflow_run:
+    workflows: [PR review, Python Application CI]
+    types: [completed]
+  schedule:
+    - cron: '23 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the label plan without changing anything
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: pr-shepherd
+  cancel-in-progress: false
+
+jobs:
+  shepherd:
+    if: >-
+      vars.AGENTS_ENABLED == 'true' ||
+      (github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    steps:
+      - name: Checkout the base branch
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Mint a docksec-maintainer token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DOCKSEC_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DOCKSEC_BOT_PRIVATE_KEY }}
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Label pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_TOKEN: ${{ steps.app-token.outputs.token }}
+          MAINTAINER: advaitpatel
+          # Keep in step with the required checks in main's branch protection.
+          REQUIRED_CHECKS: build-and-test (3.12),build-and-test (3.13)
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python3 .github/scripts/shepherd_prs.py "${args[@]}"
