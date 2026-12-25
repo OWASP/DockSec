@@ -614,8 +614,9 @@
                         {% set title = vuln.get('Title') or 'N/A' %}
                         {% set cvss_val = vuln.get('CVSS') %}
                         {% set fixed_version = vuln.get('FixedVersion') %}
+                        {% set primary_url = vuln.get('PrimaryURL') %}
                         <tr>
-                            <td><strong>{{ vuln.get('VulnerabilityID') or 'N/A' }}</strong></td>
+                            <td><strong>{% if primary_url %}<a href="{{ primary_url }}" target="_blank" rel="noopener noreferrer">{{ vuln.get('VulnerabilityID') or 'N/A' }}</a>{% else %}{{ vuln.get('VulnerabilityID') or 'N/A' }}{% endif %}</strong></td>
                             <td><span class="severity-badge {{ severity_class }}">{{ vuln.get('Severity') or 'N/A' }}</span></td>
                             <td>{{ vuln.get('PkgName') or 'N/A' }}</td>
                             <td>{{ vuln.get('InstalledVersion') or 'N/A' }}</td>

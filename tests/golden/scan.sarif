@@ -161,6 +161,7 @@
               "fullDescription": {
                 "text": "POSTGRES_PASSWORD is set in the compose file."
               },
+              "helpUri": "https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-plaintext-secret-env.md",
               "id": "compose-plaintext-secret-env",
               "name": "compose-plaintext-secret-env",
               "properties": {

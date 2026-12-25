@@ -72,7 +72,7 @@
       "FixedVersion": null,
       "InstalledVersion": null,
       "PkgName": "compose",
-      "PrimaryURL": null,
+      "PrimaryURL": "https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-plaintext-secret-env.md",
       "Remediation": "Move the value to a Docker secret",
       "Severity": "HIGH",
       "Status": "affected",
