@@ -1,190 +1,236 @@
 #!/usr/bin/env python3
-import subprocess
+"""Install the external scanners DockSec runs: Trivy and Hadolint.
+
+Both are pinned to the versions in the Dockerfile and every download is checked
+against the sha256 published with the release, so a moved or tampered asset is
+refused instead of installed and executed.
+"""
+
+import hashlib
+import io
 import os
 import platform
 import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
 import zipfile
 from pathlib import Path
-import urllib.request
-import stat
-import json
+
+# Pinned to the Dockerfile's versions. An unpinned "latest" lets an upstream
+# release change scan results, or ship code nobody reviewed, without a DockSec
+# change.
+TRIVY_VERSION = "0.74.0"
+HADOLINT_VERSION = "2.15.1"
+
+_RELEASE = "https://github.com/{repo}/releases/download/{tag}/{asset}"
+
+# Release asset names, keyed by (os type, architecture alias).
+_HADOLINT_ASSET = {
+    ("linux", "x86_64"): "hadolint-linux-x86_64",
+    ("linux", "arm64"): "hadolint-linux-arm64",
+    ("mac", "x86_64"): "hadolint-macos-x86_64",
+    ("mac", "arm64"): "hadolint-macos-arm64",
+    ("windows", "x86_64"): "hadolint-windows-x86_64.exe",
+}
+_TRIVY_ASSET = {
+    ("linux", "x86_64"): "Linux-64bit.tar.gz",
+    ("linux", "arm64"): "Linux-ARM64.tar.gz",
+    ("mac", "x86_64"): "macOS-64bit.tar.gz",
+    ("mac", "arm64"): "macOS-ARM64.tar.gz",
+    ("windows", "x86_64"): "windows-64bit.zip",
+}
+_ARCH_ALIAS = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+}
+
 
 def get_os_type():
-    """Determine the operating system type."""
+    """Return "linux", "mac" or "windows" for the current platform."""
     system = platform.system().lower()
-    if system == "darwin":
-        return "mac"
-    return system
+    return "mac" if system == "darwin" else system
+
 
 def check_command_exists(command):
     """Check if a command exists in the system PATH."""
     return shutil.which(command) is not None
 
+
 def run_command(command, shell=False):
-    """Run a command and return its output."""
+    """Run a command with its output going straight to the terminal.
+
+    Streaming is the point: a command captured into a pipe printed nothing for
+    minutes and looked like a hang. Returns True when the command exits zero.
+    """
+    print("  $ " + (command if shell else " ".join(command)), flush=True)
     try:
-        result = subprocess.run(
-            command,
-            shell=shell,
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True
+        return subprocess.run(command, shell=shell).returncode == 0
+    except OSError as error:
+        print(f"  error: {error}", file=sys.stderr, flush=True)
+        return False
+
+
+def tool_version(command):
+    """Return the version line of a tool, or "" if it will not run."""
+    result = subprocess.run(
+        [command, "--version"], capture_output=True, text=True, check=False
+    )
+    return result.stdout.strip()
+
+
+def install_dir():
+    """Return a directory this user can write the binaries to.
+
+    /usr/local/bin needs root on most systems; writing there unconditionally
+    failed with a bare permission error and no hint of what to do instead.
+    """
+    system_bin = Path("/usr/local/bin")
+    if os.access(system_bin, os.W_OK):
+        return system_bin
+    user_bin = Path.home() / ".local" / "bin"
+    user_bin.mkdir(parents=True, exist_ok=True)
+    return user_bin
+
+
+def _fetch(url):
+    """Download a URL and return its bytes."""
+    print(f"  downloading {url}", flush=True)
+    with urllib.request.urlopen(url) as response:
+        return response.read()
+
+
+def _published_hashes(checksums_url):
+    """Return {asset name: sha256} from a release's checksums file."""
+    hashes = {}
+    for line in _fetch(checksums_url).decode().splitlines():
+        parts = line.split()
+        # "<sha256> *<name>" (hadolint) or "<sha256>  <name>" (trivy).
+        if len(parts) == 2 and len(parts[0]) == 64:
+            hashes[parts[1].lstrip("*")] = parts[0]
+    return hashes
+
+
+def download_verified(url, checksums_url, asset):
+    """Return the asset's bytes, or None when it does not match its sha256."""
+    expected = _published_hashes(checksums_url).get(asset)
+    data = _fetch(url)
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        print(
+            f"  refusing {asset}: sha256 {actual} does not match the "
+            f"published {expected or 'checksums file'}",
+            file=sys.stderr,
+            flush=True,
         )
-        return True, result.stdout
-    except subprocess.CalledProcessError as e:
-        return False, e.stderr
-
-def get_latest_trivy_version():
-    """Get the latest Trivy release version from GitHub API."""
-    try:
-        url = "https://api.github.com/repos/aquasecurity/trivy/releases/latest"
-        with urllib.request.urlopen(url) as response:
-            data = json.loads(response.read().decode())
-            return data["tag_name"].lstrip('v')
-    except Exception as e:
-        print(f"Error getting latest Trivy version: {str(e)}")
         return None
+    return data
 
-def install_hadolint():
-    """Install Hadolint based on the operating system."""
-    os_type = get_os_type()
-    
+
+def _release_url(repo, tag, asset):
+    """Build the download URL of a release asset."""
+    return _RELEASE.format(repo=repo, tag=tag, asset=asset)
+
+
+def _unsupported(tool, machine):
+    """Report a platform no release asset is published for."""
+    platform_name = f"{platform.system()} {machine}"
+    print(f"No {tool} build for {platform_name}", file=sys.stderr)
+    return False
+
+
+def install_hadolint(target):
+    """Install Hadolint into `target` from a verified release."""
     if check_command_exists("hadolint"):
-        success, version = run_command(["hadolint", "--version"])
-        if success:
-            print(f"Hadolint is already installed: {version.strip()}")
-            return True
-
-    print("Installing Hadolint...")
-    
-    try:
-        if os_type == "windows":
-            # For Windows, download the binary directly
-            url = "https://github.com/hadolint/hadolint/releases/latest/download/hadolint-Windows-x86_64.exe"
-            download_path = Path(os.environ.get("USERPROFILE", "")) / "scoop" / "shims" / "hadolint.exe"
-            download_path.parent.mkdir(parents=True, exist_ok=True)
-            
-            urllib.request.urlretrieve(url, str(download_path))
-            
-        elif os_type == "mac":
-            success, _ = run_command(["brew", "install", "hadolint"])
-            if not success:
-                print("Please install Homebrew first: https://brew.sh")
-                return False
-                
-        elif os_type == "linux":
-            # For Linux, download the binary
-            url = "https://github.com/hadolint/hadolint/releases/latest/download/hadolint-Linux-x86_64"
-            download_path = Path("/usr/local/bin/hadolint")
-            
-            urllib.request.urlretrieve(url, str(download_path))
-            # Make the binary executable
-            os.chmod(str(download_path), stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
-            
-        print("Hadolint installed successfully!")
+        print(f"Hadolint is already installed: {tool_version('hadolint')}")
         return True
-        
-    except Exception as e:
-        print(f"Error installing Hadolint: {str(e)}")
+
+    machine = platform.machine().lower()
+    asset = _HADOLINT_ASSET.get((get_os_type(), _ARCH_ALIAS.get(machine, "")))
+    if asset is None:
+        return _unsupported("Hadolint", machine)
+
+    tag = f"v{HADOLINT_VERSION}"
+    print(f"Installing Hadolint v{HADOLINT_VERSION}...")
+    data = download_verified(
+        _release_url("hadolint/hadolint", tag, asset),
+        _release_url("hadolint/hadolint", tag, "checksums.sha256"),
+        asset,
+    )
+    if data is None:
         return False
 
-def install_trivy():
-    """Install Trivy based on the operating system."""
-    os_type = get_os_type()
-    
+    binary = target / "hadolint"
+    binary.write_bytes(data)
+    binary.chmod(0o755)
+    print(f"Hadolint v{HADOLINT_VERSION} installed to {binary}")
+    return True
+
+
+def install_trivy(target):
+    """Install Trivy from a verified release into `target`. Returns success."""
     if check_command_exists("trivy"):
-        success, version = run_command(["trivy", "--version"])
-        if success:
-            print(f"Trivy is already installed: {version.strip()}")
-            return True
-
-    print("Installing Trivy...")
-    
-    try:
-        if os_type == "windows":
-            # Get latest version
-            version = get_latest_trivy_version()
-            if not version:
-                print("Failed to get latest Trivy version")
-                return False
-
-            # Create installation directory in user's home
-            install_dir = Path(os.environ.get("USERPROFILE", "")) / "trivy"
-            install_dir.mkdir(parents=True, exist_ok=True)
-
-            # Download URL for Windows
-            url = f"https://github.com/aquasecurity/trivy/releases/download/v{version}/trivy_{version}_windows-64bit.zip"
-            zip_path = install_dir / "trivy.zip"
-
-            # Download and extract
-            print(f"Downloading Trivy v{version}...")
-            urllib.request.urlretrieve(url, str(zip_path))
-
-            # Extract the zip file
-            with zipfile.ZipFile(str(zip_path), 'r') as zip_ref:
-                zip_ref.extractall(str(install_dir))
-
-            # Clean up zip file
-            zip_path.unlink()
-
-            # Add to PATH if not already there
-            user_path = os.environ.get("PATH", "")
-            if str(install_dir) not in user_path:
-                # Using setx to permanently add to PATH
-                subprocess.run(["setx", "PATH", f"{user_path};{install_dir}"], shell=True)
-                print("Added Trivy to PATH. Please restart your terminal for the changes to take effect.")
-                
-        elif os_type == "mac":
-            success, _ = run_command(["brew", "install", "aquasecurity/trivy/trivy"])
-            if not success:
-                print("Please install Homebrew first: https://brew.sh")
-                return False
-                
-        elif os_type == "linux":
-            # Add the Trivy repository and install
-            commands = [
-                "sudo apt-get install wget apt-transport-https gnupg lsb-release -y",
-                "wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | sudo apt-key add -",
-                "echo deb https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main | sudo tee -a /etc/apt/sources.list.d/trivy.list",
-                "sudo apt-get update",
-                "sudo apt-get install trivy -y"
-            ]
-            
-            for cmd in commands:
-                success, _ = run_command(cmd, shell=True)
-                if not success:
-                    print(f"Error executing command: {cmd}")
-                    return False
-                    
-        print("Trivy installed successfully!")
+        print(f"Trivy is already installed: {tool_version('trivy')}")
         return True
-        
-    except Exception as e:
-        print(f"Error installing Trivy: {str(e)}")
+
+    machine = platform.machine().lower()
+    suffix = _TRIVY_ASSET.get((get_os_type(), _ARCH_ALIAS.get(machine, "")))
+    if suffix is None:
+        return _unsupported("Trivy", machine)
+
+    # The release archive, as the Dockerfile uses: no apt repository and no
+    # apt-key, which current Debian and Ubuntu no longer ship.
+    tag = f"v{TRIVY_VERSION}"
+    asset = f"trivy_{TRIVY_VERSION}_{suffix}"
+    checksums = f"trivy_{TRIVY_VERSION}_checksums.txt"
+    print(f"Installing Trivy v{TRIVY_VERSION}...")
+    data = download_verified(
+        _release_url("aquasecurity/trivy", tag, asset),
+        _release_url("aquasecurity/trivy", tag, checksums),
+        asset,
+    )
+    if data is None:
         return False
+
+    if asset.endswith(".zip"):
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            binary_name, data = "trivy.exe", archive.read("trivy.exe")
+    else:
+        binary_name = "trivy"
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            member = archive.extractfile(binary_name)
+            if member is None:
+                print(
+                    "  error: trivy is missing from the archive",
+                    file=sys.stderr,
+                )
+                return False
+            data = member.read()
+
+    binary = target / binary_name
+    binary.write_bytes(data)
+    binary.chmod(0o755)
+    print(f"Trivy v{TRIVY_VERSION} installed to {binary}")
+    return True
+
 
 def main():
-    """Main function to install and verify tools."""
-    print("Checking and installing required tools...")
-    
-    # Install Hadolint
-    print("\nChecking Hadolint...")
-    if install_hadolint():
-        success, version = run_command(["hadolint", "--version"])
-        if success:
-            print(f"Hadolint version: {version.strip()}")
-    else:
-        print("Failed to install Hadolint")
+    """Install both tools. Returns a non-zero exit code if either fails."""
+    target = install_dir()
+    if str(target) not in os.environ.get("PATH", "").split(os.pathsep):
+        print(f"{target} is not on PATH; add it with:")
+        print(f'  export PATH="{target}:$PATH"')
 
-    # Install Trivy
-    print("\nChecking Trivy...")
-    if install_trivy():
-        success, version = run_command(["trivy", "--version"])
-        if success:
-            print(f"Trivy version: {version.strip()}")
-    else:
-        print("Failed to install Trivy")
+    print("Checking and installing required tools...")
+    installed = [install_hadolint(target), install_trivy(target)]
+    if not all(installed):
+        print("Failed to install all required tools.", file=sys.stderr)
+        return 1
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
