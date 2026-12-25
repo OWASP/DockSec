@@ -44,7 +44,7 @@ the [CHANGELOG](CHANGELOG.md).
 
 See the [2026.12.25 release notes](CHANGELOG.md#20261225) and the
 [CHANGELOG](CHANGELOG.md) for detail. This release added the
-[documentation site](https://docksec.owasp.org) and Docker Hub publishing for
+[documentation site](https://owasp.github.io/DockSec/) and Docker Hub publishing for
 the container image.
 
 Earlier headline changes since 2026.8.19 include the following:
