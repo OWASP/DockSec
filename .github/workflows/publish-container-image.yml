@@ -141,7 +141,7 @@ jobs:
       # manifest, so this is a separate single-arch build; the layer cache makes
       # the multi-arch build below cheap.
       - name: Build amd64 image for verification
-        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64
@@ -185,7 +185,7 @@ jobs:
 
       - name: Build and push multi-arch image
         id: push
-        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
