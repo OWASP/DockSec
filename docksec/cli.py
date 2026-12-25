@@ -155,33 +155,14 @@ def _apply_disabled_rules(results, disabled_rules, output):
     return removed
 
 
-def main() -> None:
-    """
-    Main entry point for the DockSec CLI tool.
-    Parses arguments and coordinates AI analysis and security scanning.
-    """
-    # Set CLI mode to suppress INFO logs for user-facing output
-    os.environ["DOCKSEC_CLI_MODE"] = "true"
-
-    # Subcommand dispatch (backward compatible): the historical CLI takes a
-    # positional Dockerfile, so we intercept known verbs as the first argument
-    # before argparse runs. Anything else falls through to the existing
-    # flag-based scan CLI unchanged.
-    if len(sys.argv) > 1 and sys.argv[1] == "install-skill":
-        from docksec import output
-        output.configure()
-        from docksec.install_skill import install_skill
-        install_skill()
-        return
-    if len(sys.argv) > 1 and sys.argv[1] == "doctor":
-        from docksec.doctor import doctor
-        sys.exit(doctor(sys.argv[2:]))
-
+def build_parser() -> argparse.ArgumentParser:
+    """The parser of the scan CLI."""
     from docksec.enums import LLMProvider
     parser = argparse.ArgumentParser(
         description='Docker Security Analysis Tool',
         epilog="Other commands: 'docksec doctor' checks the local setup; "
-               "'docksec install-skill' writes AI-assistant skill files.",
+               "'docksec install-skill' writes AI-assistant skill files; "
+               "'docksec completion' prints a shell completion script.",
     )
     parser.add_argument('dockerfile', nargs='?', help='Path to the Dockerfile to analyze (optional when using --image-only or --compose)')
     parser.add_argument('-i', '--image', help='Docker image name to scan')
@@ -219,7 +200,36 @@ def main() -> None:
     parser.add_argument('--log-file', dest='log_file', metavar='FILE', help='Also append log lines to FILE, creating missing parent directories; combine with --verbose to capture INFO-level logs')
     parser.add_argument('--no-color', action='store_true', help='Disable colored output (also honors the NO_COLOR env var)')
     parser.add_argument('--version', action='version', version=f'DockSec {get_version()}')
+    return parser
 
+
+def main() -> None:
+    """
+    Main entry point for the DockSec CLI tool.
+    Parses arguments and coordinates AI analysis and security scanning.
+    """
+    # Set CLI mode to suppress INFO logs for user-facing output
+    os.environ["DOCKSEC_CLI_MODE"] = "true"
+
+    # Subcommand dispatch (backward compatible): the historical CLI takes a
+    # positional Dockerfile, so we intercept known verbs as the first argument
+    # before argparse runs. Anything else falls through to the existing
+    # flag-based scan CLI unchanged.
+    if len(sys.argv) > 1 and sys.argv[1] == "install-skill":
+        from docksec import output
+        output.configure()
+        from docksec.install_skill import install_skill
+        install_skill()
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "doctor":
+        from docksec.doctor import doctor
+        sys.exit(doctor(sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] == "completion":
+        from docksec.completion import print_completion
+        print_completion(build_parser(), sys.argv[2:])
+        return
+
+    parser = build_parser()
     args = parser.parse_args()
 
     # Configure the terminal output layer before anything is printed.
@@ -373,6 +383,7 @@ def main() -> None:
         print("  docksec --ai-only Dockerfile                # AI analysis only")
         print("  docksec doctor                              # Check the local setup")
         print("  docksec install-skill                       # Install AI-assistant skill files")
+        print("  docksec completion bash                     # Print a shell completion script")
         sys.exit(2)
     
     # Validate that the Dockerfile exists (if provided)
@@ -453,7 +464,6 @@ def main() -> None:
         mode_desc = f"{mode_desc} (offline)"
 
     from docksec.config_manager import get_config
-    from docksec.enums import LLMProvider
 
     output.banner(get_version(), mode_desc)
     if config_path:
