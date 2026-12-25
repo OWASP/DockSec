@@ -1,3 +1,8 @@
+---
+title: GitLab CI
+sidebar_position: 2
+---
+
 # DockSec in GitLab CI
 
 ## Minimal job

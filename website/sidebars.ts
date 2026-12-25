@@ -44,7 +44,18 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Reference',
-      items: ['cli-reference', 'ci', 'configuration', 'privacy', 'examples'],
+      items: [
+        'cli-reference',
+        {
+          type: 'category',
+          label: 'CI integration',
+          link: {type: 'doc', id: 'ci/index'},
+          items: ['ci/github-actions', 'ci/jenkins', 'ci/gitlab', 'ci/azure-pipelines', 'ci/pre-commit'],
+        },
+        'configuration',
+        'privacy',
+        'examples',
+      ],
     },
     'press',
     'about',

@@ -1,3 +1,8 @@
+---
+title: Azure Pipelines
+sidebar_position: 3
+---
+
 # DockSec in Azure Pipelines
 
 ## Minimal job
