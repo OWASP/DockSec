@@ -1,3 +1,8 @@
+---
+title: pre-commit
+sidebar_position: 4
+---
+
 # DockSec as a pre-commit hook
 
 Catching a hardcoded secret before it reaches the repository is worth far more
@@ -64,8 +69,8 @@ when it never inspected the images. That would make the hook fail on clean input
 so it is not shipped.
 
 Compose scanning belongs in CI, where the images are built. See
-[Jenkins](jenkins.md), [GitLab](gitlab.md), or
-[Azure Pipelines](azure-pipelines.md).
+[Jenkins](/docs/ci/jenkins), [GitLab](/docs/ci/gitlab), or
+[Azure Pipelines](/docs/ci/azure-pipelines).
 
 You can still run it by hand:
 
@@ -81,7 +86,7 @@ SKIP=docksec git commit       # skip just this one
 ```
 
 If you find yourself doing this routinely, the threshold is wrong for your
-project. Lower the gate or add a [waiver](../../README.md#ignoring-findings-waivers)
+project. Lower the gate or add a [waiver](/docs/configuration#waivers)
 rather than training yourself to bypass it.
 
 ## Running against everything

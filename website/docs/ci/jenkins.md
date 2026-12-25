@@ -1,3 +1,8 @@
+---
+title: Jenkins
+sidebar_position: 1
+---
+
 # DockSec in Jenkins
 
 A declarative pipeline stage that scans a Dockerfile and fails the build on

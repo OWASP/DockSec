@@ -4,13 +4,12 @@ import subprocess
 import hashlib
 from typing import List, Tuple, Dict, Optional
 from datetime import datetime
-import sys
 import re
 from pathlib import Path
 from docksec import output as ui  # aliased; a local var named `output` is used below
 from docksec.config import RESULTS_DIR
 from docksec.enums import Severity
-from docksec.utils import print_section, get_custom_logger
+from docksec.utils import get_custom_logger
 from collections import defaultdict
 
 # Initialize logger
@@ -1057,49 +1056,3 @@ class DockerSecurityScanner:
             The calculated security score
         """
         return self._calculate_local_score(results)
-
-
-def main():
-    """Main function to run the security scanner."""
-    if len(sys.argv) < 3:
-        print("Usage: python docker_scanner.py <dockerfile_path> <image_name> [severity] [output_file]")
-        print("Example: python docker_scanner.py ./Dockerfile myapp:latest CRITICAL,HIGH results.json")
-        sys.exit(1)
-
-    dockerfile_path = sys.argv[1]
-    image_name = sys.argv[2]
-    severity = sys.argv[3] if len(sys.argv) > 3 else "CRITICAL,HIGH"
-    # output_file = sys.argv[4] if len(sys.argv) > 4 else "results/scan_results.json"
-    
-    try:
-        # Initialize scanner with verification
-        scanner = DockerSecurityScanner(dockerfile_path, image_name)
-        
-        # Run full scan
-        results = scanner.run_full_scan(severity)
-        
-        # Calculate security score
-        score = scanner.get_security_score(results)
-        print_section("Security Score", [f"Score: {score}"], "yellow")
-
-        # Save results to file
-        scanner.generate_all_reports(results)
-
-        print("\n=== Doing Advanced Scan ===")
-        
-        # Run advanced scan
-        scanner.advanced_scan()
-
-        print("\n=== Finished Scanning ===")
-        # Exit with appropriate code
-        if results['dockerfile_scan']['success'] and results['image_scan']['success']:
-            sys.exit(0)
-        else:
-            sys.exit(1)
-            
-    except ValueError as e:
-        print(f"Error: {e}")
-        sys.exit(1)
-
-if __name__ == "__main__":
-    main()

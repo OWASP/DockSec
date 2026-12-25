@@ -108,6 +108,79 @@ class PullRequestLinkTests(unittest.TestCase):
         self.assertIsNone(assign.pr_link_action("alice", self.issue(labels=["bug"]), "maint"))
 
 
+class MissedCommentTests(unittest.TestCase):
+    AT = T0 + timedelta(days=1)
+
+    def row(self, number, minutes_ago, login="alice", type_="User", cid=1):
+        return {"id": cid, "issue_url": f"https://api.github.com/repos/o/r/issues/{number}",
+                "created_at": (self.AT - timedelta(minutes=minutes_ago)).isoformat(),
+                "login": login, "type": type_}
+
+    def test_recent_human_comment_on_an_open_issue_is_rehandled(self):
+        rows = [self.row(7, 60, cid=99)]
+        self.assertEqual(assign.missed_comments(rows, {7}, self.AT, "maint"), [(7, 99)])
+
+    def test_comment_still_inside_its_own_run_window_is_left_alone(self):
+        self.assertEqual(assign.missed_comments([self.row(7, 5)], {7}, self.AT, "maint"), [])
+
+    def test_old_comments_are_not_reclassified_every_sweep(self):
+        self.assertEqual(assign.missed_comments([self.row(7, 300)], {7}, self.AT, "maint"), [])
+
+    def test_bots_maintainer_and_closed_or_unlabelled_issues_are_skipped(self):
+        rows = [self.row(7, 60, login="dependabot[bot]", type_="Bot"),
+                self.row(7, 60, login="maint"),
+                self.row(8, 60)]
+        self.assertEqual(assign.missed_comments(rows, {7}, self.AT, "maint"), [])
+
+
+class MissedCommentCapTests(unittest.TestCase):
+    def test_a_backlog_is_capped_oldest_first(self):
+        at = T0 + timedelta(days=1)
+        rows = [{"id": i, "issue_url": "https://api.github.com/repos/o/r/issues/7",
+                 "created_at": (at - timedelta(minutes=20 + i)).isoformat(),
+                 "login": "alice", "type": "User"} for i in range(assign.MAX_MISSED + 5)]
+        picked = assign.missed_comments(rows, {7}, at, "maint")
+        self.assertEqual(len(picked), assign.MAX_MISSED)
+        self.assertEqual(picked[0], (7, assign.MAX_MISSED + 4))
+
+
+class HandledCommentTests(unittest.TestCase):
+    """A processed comment is never classified again, whatever it was judged."""
+
+    def run_handle(self, already_seen):
+        from unittest import mock
+        issue = {"state": "OPEN", "title": "t", "labels": [{"name": "help wanted"}],
+                 "assignees": []}
+        comment = '{"body": "I will take this", "login": "alice", "type": "User"}'
+        with mock.patch.object(assign, "load_issue", return_value=issue), \
+                mock.patch.object(assign, "gh", return_value=comment), \
+                mock.patch.object(assign, "comments", return_value=[]), \
+                mock.patch.object(assign, "seen", return_value=already_seen), \
+                mock.patch.object(assign, "mark_seen") as mark, \
+                mock.patch.object(assign, "classify", return_value="other") as classify:
+            assign.handle_comment("o/r", 7, 99, "maint", dry=False)
+        return classify, mark
+
+    def test_an_already_handled_other_comment_is_not_reclassified(self):
+        classify, mark = self.run_handle(already_seen=True)
+        classify.assert_not_called()
+        mark.assert_not_called()
+
+    def test_an_other_comment_is_marked_so_the_sweep_skips_it(self):
+        classify, mark = self.run_handle(already_seen=False)
+        classify.assert_called_once()
+        mark.assert_called_once_with("o/r", 99, False)
+
+
+class PaginationTests(unittest.TestCase):
+    def test_api_rows_reads_every_page(self):
+        from unittest import mock
+        two_pages = '{"id": 1}\n{"id": 2}\n{"id": 3}\n'
+        with mock.patch.object(assign, "gh", return_value=two_pages) as gh:
+            self.assertEqual([r["id"] for r in assign.api_rows("repos/o/r/x", "{id}")], [1, 2, 3])
+        self.assertEqual(gh.call_args.args[-1], ".[] | {id}")
+
+
 class MessageTests(unittest.TestCase):
     def test_every_message_formats_and_never_pings(self):
         fields = {"issue": 7, "who": assign.who("bob"), "count": 1, "issues": "#3",
@@ -146,3 +219,16 @@ class CiFailurePlanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SweepSmokeTests(unittest.TestCase):
+    """sweep() once crashed because a local variable shadowed a helper."""
+
+    def test_sweep_runs_end_to_end_with_no_work(self):
+        from unittest import mock
+
+        def fake_gh(*args, **kwargs):
+            return "" if "--jq" in args else "[]"
+
+        with mock.patch.object(assign, "gh", side_effect=fake_gh):
+            assign.sweep("o/r", "maint", dry=True)

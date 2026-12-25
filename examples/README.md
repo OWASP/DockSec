@@ -58,7 +58,7 @@ The hardened stack reports zero configuration findings but still shows CVEs
 from its pinned base images. That is deliberate and worth understanding: the
 configuration is correct, and the remaining findings are in upstream packages
 with no fix available. A scanner that showed zero here would be hiding
-something. See [`docs/case-studies/python-slim.md`](../docs/case-studies/python-slim.md).
+something. See the [python:3.12-slim case study](https://owasp.github.io/DockSec/docs/case-studies/python-slim).
 
 ## Config file
 

@@ -23,7 +23,7 @@ full git history - rotating it later does not remove it from the past. It is als
 who can run `docker inspect`, and it appears in the process environment where any process in the
 container can read it.
 
-Combined with an exposed port, this becomes an [exploit chain](../exploit-chains.md): the service
+Combined with an exposed port, this becomes an [exploit chain](https://owasp.github.io/DockSec/docs/exploit-chains): the service
 is reachable and the password to it is public.
 
 ## How to fix it
@@ -76,4 +76,4 @@ ignores:
 ## References
 
 - Implementation: [`docksec/compose_scanner.py`](../../docksec/compose_scanner.py)
-- [All compose rules](README.md) · [Exploit chains](../exploit-chains.md)
+- [All compose rules](README.md) · [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)
