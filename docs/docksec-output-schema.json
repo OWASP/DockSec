@@ -348,7 +348,7 @@
             "string",
             "null"
           ],
-          "description": "Advisory link. May be empty."
+          "description": "Advisory or rule documentation link. May be empty."
         },
         "Remediation": {
           "type": "string",

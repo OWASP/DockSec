@@ -84,7 +84,8 @@ FINDINGS = [
         "PkgName": "compose", "InstalledVersion": None, "FixedVersion": None,
         "Severity": "HIGH", "Title": "Plaintext credential in environment",
         "Description": "POSTGRES_PASSWORD is set in the compose file.",
-        "Status": "affected", "CVSS": None, "PrimaryURL": None,
+        "Status": "affected", "CVSS": None,
+        "PrimaryURL": "https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-plaintext-secret-env.md",
         "Remediation": "Move the value to a Docker secret",
     },
     {

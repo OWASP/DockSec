@@ -1,5 +1,12 @@
+import re
+from pathlib import Path
+
 import pytest
-from docksec.compose_scanner import ComposeScanner, ComposeOrchestrator
+from docksec.compose_scanner import (
+    RULE_DOC_BASE_URL,
+    ComposeOrchestrator,
+    ComposeScanner,
+)
 
 @pytest.fixture
 def valid_compose_file(tmp_path):
@@ -120,6 +127,33 @@ def test_compose_scanner_vulnerable(vulnerable_compose_file):
     port_findings = [f for f in findings if f['VulnerabilityID'] == 'compose-port-bound-all-interfaces']
     assert len(port_findings) == 1
     assert "3306" in port_findings[0]['Description']
+
+
+def test_compose_findings_link_to_rule_docs(vulnerable_compose_file):
+    scanner = ComposeScanner(vulnerable_compose_file)
+    assert scanner.parse() is True
+    findings = scanner.scan()
+    assert findings
+    docs_dir = Path(__file__).resolve().parents[1] / "docs" / "rules"
+    for finding in findings:
+        rule_id = finding["VulnerabilityID"]
+        assert finding["PrimaryURL"] == f"{RULE_DOC_BASE_URL}/{rule_id}.md", rule_id
+        assert (docs_dir / f"{rule_id}.md").is_file(), rule_id
+
+
+def test_every_compose_rule_id_has_a_documentation_page():
+    source = (
+        Path(__file__).resolve().parents[1] / "docksec" / "compose_scanner.py"
+    ).read_text(encoding="utf-8")
+    rule_ids = set(re.findall(r'"(compose-[a-z-]+)"', source))
+    assert rule_ids
+    docs_dir = Path(__file__).resolve().parents[1] / "docs" / "rules"
+    missing = sorted(
+        rule_id
+        for rule_id in rule_ids
+        if not (docs_dir / f"{rule_id}.md").is_file()
+    )
+    assert not missing, f"compose rules with no documentation page: {missing}"
 
 
 def test_port_rule_sensitivity(tmp_path):

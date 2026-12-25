@@ -394,7 +394,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
     
     @patch('docksec.docker_scanner.subprocess.run')
     def test_scoring_is_always_deterministic(self, mock_subprocess):
-        """Scoring never calls a model, whatever skip_ai_scoring says.
+        """Scoring never calls a model.
 
         Asking a model to "Score Docker security 1-100" meant two runs over
         identical inputs could disagree, which is indefensible for a number a CI
@@ -405,12 +405,8 @@ class TestDockerSecurityScanner(unittest.TestCase):
 
         from docksec.docker_scanner import DockerSecurityScanner
 
-        for skip in (True, False):
-            with self.subTest(skip_ai_scoring=skip):
-                scanner = DockerSecurityScanner(
-                    dockerfile, "test:latest", skip_ai_scoring=skip
-                )
-                self.assertIsNone(scanner.score_chain)
+        scanner = DockerSecurityScanner(dockerfile, "test:latest")
+        self.assertIsNone(scanner.score_chain)
 
     @patch('docksec.docker_scanner.subprocess.run')
     def test_identical_inputs_produce_identical_scores(self, mock_subprocess):

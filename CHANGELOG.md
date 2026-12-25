@@ -11,6 +11,15 @@ All notable changes to DockSec are documented in this file.
   [`docs/docksec-output-schema.json`](docs/docksec-output-schema.json). The
   version only changes when the output changes in a breaking way. (#253)
 
+### Removed
+
+- **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key
+  are gone.** Scoring has been deterministic since the flag was deprecated, so
+  the flag did nothing but print a warning. Passing `--skip-ai-scoring` now
+  exits 2 like any other unknown flag, and a `.docksec.yml` that still sets
+  `skip_ai_scoring` fails validation with `skip_ai_scoring: unknown setting`.
+  Remove both from CI configs and committed config files. (#250)
+
 ## 2026.12.25
 
 ### Added
