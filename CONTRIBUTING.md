@@ -259,7 +259,6 @@ DockSec/
 ├── tests/                    # pytest suite; golden/ holds recorded output
 ├── docs/
 │   ├── rules/                # One page per compose rule
-│   ├── exploit-chains.md     # Being merged into website/docs (#311)
 │   └── docksec-config-schema.json
 ├── examples/                 # Dockerfiles and compose files with expected findings
 ├── website/                  # Documentation site (Docusaurus), the canonical user docs
