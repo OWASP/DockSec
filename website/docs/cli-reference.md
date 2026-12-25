@@ -123,6 +123,22 @@ options:
   --no-color            Disable colored output (also honors the NO_COLOR env
                         var)
   --version             show program's version number and exit
+
+Other commands: 'docksec doctor' checks the local setup; 'docksec install-skill'
+writes AI-assistant skill files.
+```
+
+## `docksec doctor`
+
+Checks the local setup and prints a fix for anything that is not OK. It covers
+Trivy (version, known-compromised releases, vulnerability DB age), Hadolint,
+Docker daemon access, the AI provider (whether its API key variable is set, or
+whether Ollama is reachable), the results directory, `.docksec.yml` and
+`.docksec-ignore.yml`. API keys are never printed. It exits `1` if any check
+fails; warnings alone exit `0`.
+
+```text
+usage: docksec doctor [-h] [--json] [--no-color]
 ```
 
 ## Environment variables

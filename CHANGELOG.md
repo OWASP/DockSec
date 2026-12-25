@@ -4,6 +4,13 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
+  Trivy, Hadolint, Docker, the AI provider, the results directory and the
+  repository config files, with a fix for anything not OK. `--json` is available
+  for CI. (#289)
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key

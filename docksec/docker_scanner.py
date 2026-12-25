@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from docksec import output as ui  # aliased; a local var named `output` is used below
 from docksec.config import RESULTS_DIR
+from docksec.doctor import is_docker_permission_error
 from docksec.enums import Severity
 from docksec.utils import get_custom_logger
 from collections import defaultdict
@@ -349,7 +350,7 @@ class DockerSecurityScanner:
             except subprocess.CalledProcessError as e:
                 # Check if the error is due to permission issues
                 error_output = e.stderr.lower() if e.stderr else ""
-                if "permission denied" in error_output or "cannot connect to the docker daemon" in error_output:
+                if is_docker_permission_error(error_output) or "cannot connect to the docker daemon" in error_output:
                     raise ValueError(
                         f"Unable to access Docker. This may require elevated permissions.\n"
                         f"Possible solutions:\n"
