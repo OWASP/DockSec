@@ -128,7 +128,7 @@ docksec Dockerfile --ai-only --provider ollama --model llama3.1
 ```
 
 Each provider has a sensible default model (OpenAI: `gpt-4o`, Anthropic:
-`claude-haiku-4-5`, Google: `gemini-1.5-pro`, Ollama: `llama3.1`), so `--model` is
+`claude-haiku-4-5`, Google: `gemini-3.8-flash`, Ollama: `llama3.1`), so `--model` is
 optional. To avoid repeating flags, set environment variables (or put them in a `.env`
 file in the directory you run from - DockSec loads it automatically):
 
