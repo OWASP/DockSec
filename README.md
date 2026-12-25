@@ -70,6 +70,7 @@ docksec Dockerfile --scan-only --fail-on high      # exit 1 on HIGH or above, fo
 docksec Dockerfile --scan-only --sarif             # SARIF for GitHub Code Scanning
 docksec Dockerfile --scan-only --fix --dry-run     # preview the safe automatic fixes
 docksec -i myapp:latest --image-only --offline     # air-gapped, local Trivy DB only
+docksec Dockerfile --scan-only --audit-log audit.ndjson  # append-only audit evidence per run
 ```
 
 Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-reference).

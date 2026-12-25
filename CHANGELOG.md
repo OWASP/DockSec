@@ -4,6 +4,17 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **`--audit-log FILE` appends one NDJSON audit record per run.** Each record
+  carries the timestamp, DockSec version, scan mode, targets, severity
+  counts, score and `score_version`, waivers and disabled rules applied,
+  completeness status, `--fix` changes, and the exit code - including for
+  failed scans. Records are append-only, and secret values are masked with
+  the same redaction used before AI analysis. An audit path that is
+  unusable up front exits 2; a clean run whose final append fails exits 3.
+  (#255)
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key

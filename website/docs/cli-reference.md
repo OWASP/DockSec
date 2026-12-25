@@ -42,7 +42,8 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
-               [-v] [--log-file FILE] [--no-color] [--version]
+               [-v] [--log-file FILE] [--audit-log FILE] [--no-color]
+               [--version]
                [dockerfile]
 
 Docker Security Analysis Tool
@@ -120,6 +121,11 @@ options:
   --log-file FILE       Also append log lines to FILE, creating missing parent
                         directories; combine with --verbose to capture INFO-
                         level logs
+  --audit-log FILE      Append one NDJSON audit record per run to FILE
+                        (targets, severity counts, score, waivers,
+                        completeness, --fix changes, exit code), creating
+                        missing parent directories; records are appended,
+                        never rewritten, and secret values are masked
   --no-color            Disable colored output (also honors the NO_COLOR env
                         var)
   --version             show program's version number and exit
