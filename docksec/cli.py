@@ -536,7 +536,8 @@ def main() -> None:
                 orchestrator = ComposeOrchestrator(
                     args.compose,
                     scan_only=not run_ai,
-                    skip_ai_scoring=args.skip_ai_scoring
+                    skip_ai_scoring=args.skip_ai_scoring,
+                    offline=args.offline
                 )
                 output.info(f"Scanning Compose file: {args.compose}")
                 results = orchestrator.run_full_scan(severity)

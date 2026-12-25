@@ -217,3 +217,41 @@ def test_compose_orchestrator_unparseable_file_reports_zero_services(tmp_path):
 
     assert results['failed_services'] == []
     assert results['total_services'] == 0
+
+
+def test_compose_orchestrator_passes_offline_to_service_scanners(valid_compose_file, mocker):
+    mock_scanner = mocker.patch('docksec.compose_scanner.DockerSecurityScanner')
+    mock_scanner.return_value.run_image_only_scan.return_value = {
+        'image_scan': {'success': True, 'output': ''},
+        'json_data': []
+    }
+
+    ComposeOrchestrator(valid_compose_file, scan_only=True, offline=True).run_full_scan()
+
+    assert mock_scanner.call_count == 2
+    for call in mock_scanner.call_args_list:
+        assert call.kwargs['offline'] is True
+
+
+def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
+    """--compose --offline used to pull every image missing locally, because
+    the per-service scanners were built without the offline setting."""
+    import subprocess
+
+    commands = []
+
+    def fake_run(cmd, *args, **kwargs):
+        commands.append(cmd)
+        if cmd[:3] == ['docker', 'image', 'inspect']:
+            raise subprocess.CalledProcessError(1, cmd, stderr="No such image")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    mocker.patch('docksec.docker_scanner.subprocess.run', side_effect=fake_run)
+    mocker.patch.dict('os.environ', {'DOCKSEC_PULL_MISSING_IMAGES': 'true'})
+
+    results = ComposeOrchestrator(valid_compose_file, scan_only=True, offline=True).run_full_scan()
+
+    assert not [c for c in commands if c[:2] == ['docker', 'pull']]
+    reasons = {entry['service']: entry['reason'] for entry in results['failed_services']}
+    assert set(reasons) == {'web', 'db'}
+    assert all('--offline forbids pulling' in r for r in reasons.values())
