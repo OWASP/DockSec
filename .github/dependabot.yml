@@ -45,3 +45,24 @@ updates:
     commit-message:
       prefix: "chore(ci)"
       include: "scope"
+
+  # Website (Docusaurus) npm dependencies: security updates only, grouped
+  # into one PR. A limit of 0 turns off routine version-update PRs.
+  - package-ecosystem: "npm"
+    directory: "/website"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+    open-pull-requests-limit: 0
+    labels:
+      - "dependencies"
+      - "javascript"
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+    groups:
+      website-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
