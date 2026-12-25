@@ -12,7 +12,8 @@ All notable changes to DockSec are documented in this file.
   completeness status, `--fix` changes, and the exit code - including for
   failed scans. Records are append-only, and secret values are masked with
   the same redaction used before AI analysis. An audit path that is
-  unusable up front exits 2; a clean run whose final append fails exits 3.
+  unusable up front exits 2; a clean run whose final append fails exits 3
+  and attempts one follow-up record documenting the failure.
   (#255)
 
 ### Removed

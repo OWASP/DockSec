@@ -129,5 +129,9 @@ Example record (formatted for readability; on disk it is one line):
 
 If the audit path is unusable up front, the run is a usage error and exits
 `2` before scanning. If a clean run cannot append its record at the end, it
-exits `3` instead of reporting success without evidence; a run that already
-failed keeps its non-zero exit code.
+exits `3` instead of reporting success without evidence, and one follow-up
+append is attempted recording that failure with `exit_code: 3`, so the log
+never claims exit `0` for a run CI saw fail. If that follow-up append also
+fails, no record is written and the failure is reported on stderr; the run
+still exits `3`. A run that already failed keeps its non-zero exit code,
+with the same single follow-up attempt.

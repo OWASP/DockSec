@@ -3,7 +3,8 @@
 import sys
 import os
 import argparse
-from typing import Any, Dict
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
 
 
 def get_version() -> str:
@@ -126,7 +127,7 @@ def _load_project_config(args, output):
     return file_config, config_path
 
 
-def _apply_disabled_rules(results, disabled_rules, output):
+def _apply_disabled_rules(results, disabled_rules, output, audit_state=None):
     """Drop findings whose rule ID is disabled in the config file.
 
     Applied alongside the ignore-file waivers, before scoring, reports, JSON
@@ -134,7 +135,8 @@ def _apply_disabled_rules(results, disabled_rules, output):
     Matching is case-insensitive on VulnerabilityID, consistent with waivers.
     """
     if not disabled_rules or not results.get("json_data"):
-        _AUDIT_STATE["disabled_rule_ids"] = []
+        if audit_state is not None:
+            audit_state.update(disabled_rule_ids=[])
         return 0
 
     disabled = {rule.lower() for rule in disabled_rules}
@@ -153,7 +155,8 @@ def _apply_disabled_rules(results, disabled_rules, output):
     # prove which rules were switched off and what they suppressed.
     # Audit-only detail: keep it out of the shared results dict so report
     # and --json output cannot gain new keys.
-    _AUDIT_STATE["disabled_rule_ids"] = sorted(removed_ids)
+    if audit_state is not None:
+        audit_state.update(disabled_rule_ids=sorted(removed_ids))
     if removed:
         results["json_data"] = kept
         results["disabled_rule_count"] = removed
@@ -164,29 +167,59 @@ def _apply_disabled_rules(results, disabled_rules, output):
     return removed
 
 
-# State for the opt-in --audit-log record. The scan body fills this in as it
-# goes (targets, results, score, fix outcome, error); main() writes exactly
-# one record when the run ends, whatever exit path it took, so a failed scan
-# leaves the same evidence trail as a clean one.
-_AUDIT_STATE: Dict[str, Any] = {}
+@dataclass
+class _AuditState:
+    """Per-run state for the opt-in --audit-log record.
 
+    One instance is created by main() for each invocation and passed
+    explicitly through the scan body, so repeated or concurrent
+    in-process runs cannot leak waivers, errors, or the written flag
+    into each other. The scan body fills it in as it goes (targets,
+    results, score, fix outcome, error); main() writes the record when
+    the run ends, whatever exit path it took, so a failed scan leaves
+    the same evidence trail as a clean one.
 
-def _reset_audit_state() -> None:
-    _AUDIT_STATE.clear()
-    _AUDIT_STATE.update(
-        path=None,
-        targets={"dockerfile": None, "image": None, "compose_file": None},
-        scan_mode=None,
-        results=None,
-        score=None,
-        disabled_rules=[],
-        disabled_rule_ids=[],
-        waivers=None,
-        fix=None,
-        fix_requested=False,
-        error=None,
-        written=False,
+    Until --audit-log is parsed and the path is set, the state is
+    disabled and update()/set_error() are no-ops: a run without
+    --audit-log records nothing anywhere.
+    """
+
+    path: Optional[str] = None
+    targets: Dict[str, Any] = field(
+        default_factory=lambda: {
+            "dockerfile": None,
+            "image": None,
+            "compose_file": None,
+        }
     )
+    scan_mode: Optional[str] = None
+    results: Optional[Dict[str, Any]] = None
+    score: Optional[float] = None
+    disabled_rules: List[str] = field(default_factory=list)
+    disabled_rule_ids: List[str] = field(default_factory=list)
+    waivers: Optional[Dict[str, Any]] = None
+    fix: Optional[Dict[str, Any]] = None
+    fix_requested: bool = False
+    error: Optional[str] = None
+    written: bool = False
+
+    @property
+    def enabled(self) -> bool:
+        return self.path is not None
+
+    def update(self, **fields: Any) -> None:
+        """Record run detail, but only when --audit-log is enabled."""
+        if not self.enabled:
+            return
+        for name, value in fields.items():
+            setattr(self, name, value)
+
+    def set_error(self, message: str, only_if_empty: bool = False) -> None:
+        if not self.enabled:
+            return
+        if only_if_empty and self.error:
+            return
+        self.error = message
 
 
 def _audit_targets(args):
@@ -217,18 +250,13 @@ def _audit_scan_mode(args, results):
     return "full"
 
 
-def _write_audit_record(exit_code) -> bool:
-    """Append the audit record for this run. Returns False on write failure."""
-    path = _AUDIT_STATE.get("path")
-    if not path or _AUDIT_STATE.get("written"):
-        return True
-
+def _build_audit_record(state: _AuditState, exit_code: int, error=None):
     from docksec import audit_log
     from docksec.score_calculator import SCORE_VERSION
 
-    results = _AUDIT_STATE.get("results") or {}
-    fix = _AUDIT_STATE.get("fix")
-    if fix is None and _AUDIT_STATE.get("fix_requested"):
+    results = state.results or {}
+    fix = state.fix
+    if fix is None and state.fix_requested:
         fix = {
             "status": "not_run",
             "dry_run": False,
@@ -236,76 +264,120 @@ def _write_audit_record(exit_code) -> bool:
             "findings_before": None,
             "findings_after": None,
         }
-    try:
-        record = audit_log.build_record(
-            version=get_version(),
-            scan_mode=_AUDIT_STATE.get("scan_mode") or "full",
-            targets=_AUDIT_STATE.get("targets") or {},
-            exit_code=exit_code,
-            score=_AUDIT_STATE.get("score"),
-            score_version=SCORE_VERSION,
-            findings=results.get("json_data") or [],
-            waivers=_AUDIT_STATE.get("waivers")
-            or {
-                "count": results.get("suppressed_count", 0),
-                "ids": [],
-            },
-            disabled_rules={
-                "count": results.get("disabled_rule_count", 0),
-                "ids": _AUDIT_STATE.get("disabled_rule_ids") or [],
-                "configured": _AUDIT_STATE.get("disabled_rules") or [],
-            },
-            completeness=results.get("completeness"),
-            fix=fix,
-            error=_AUDIT_STATE.get("error"),
-        )
-        audit_log.append_record(path, record)
-    except Exception as exc:  # noqa: BLE001 - audit failure must not mask exit code
-        from docksec import output
+    return audit_log.build_record(
+        version=get_version(),
+        scan_mode=state.scan_mode or "full",
+        targets=state.targets or {},
+        exit_code=exit_code,
+        score=state.score,
+        score_version=SCORE_VERSION,
+        findings=results.get("json_data") or [],
+        waivers=state.waivers
+        or {
+            "count": results.get("suppressed_count", 0),
+            "ids": [],
+        },
+        disabled_rules={
+            "count": results.get("disabled_rule_count", 0),
+            "ids": state.disabled_rule_ids or [],
+            "configured": state.disabled_rules or [],
+        },
+        completeness=results.get("completeness"),
+        fix=fix,
+        error=state.error if error is None else error,
+    )
 
-        output.error(f"Cannot write to --audit-log '{path}': {exc}")
-        return False
-    _AUDIT_STATE["written"] = True
-    return True
+
+def _write_audit_record(state: _AuditState, exit_code: int) -> int:
+    """Append the audit record; return the run's final exit code.
+
+    The record must carry the exit code the process actually finishes
+    with. If the append fails on a run that would otherwise exit 0,
+    the run exits 3 instead of reporting success without evidence -
+    and that change of code is itself recorded: one follow-up append
+    is attempted with exit_code 3 and an error naming the failed
+    write. If the follow-up also fails, no record is left claiming
+    exit 0; the failure is reported on stderr and the run still
+    exits 3. A run that already failed keeps its non-zero code; the
+    same single follow-up attempt is made so a transient write
+    failure does not silently drop its record either.
+    """
+    if not state.enabled or state.written:
+        return exit_code
+
+    from docksec import audit_log, output
+
+    try:
+        audit_log.append_record(
+            state.path, _build_audit_record(state, exit_code)
+        )
+    except Exception as exc:  # noqa: BLE001 - audit failure sets the code
+        final_code = 3 if exit_code == 0 else exit_code
+        output.error(f"Cannot write to --audit-log '{state.path}': {exc}")
+        failure = (
+            f"Audit log write failed ({type(exc).__name__}: {exc}); "
+            f"run finished with exit code {final_code}"
+        )
+        error = f"{state.error}; {failure}" if state.error else failure
+        try:
+            audit_log.append_record(
+                state.path,
+                _build_audit_record(state, final_code, error=error),
+            )
+        except Exception as retry_exc:  # noqa: BLE001 - reported below
+            output.error(
+                f"Cannot write to --audit-log '{state.path}': {retry_exc}"
+            )
+            return final_code
+        state.written = True
+        return final_code
+    state.written = True
+    return exit_code
 
 
 def main() -> None:
     """Main entry point: run the CLI and write the audit record, if asked.
 
     The record is written here rather than inside the scan body so every
-    exit path - clean, gated, usage error, failed scan - appends exactly
-    one record with the exit code the run actually finished with. An
+    exit path - clean, gated, usage error, failed scan - appends a
+    record with the exit code the run actually finished with. An
     audit path that is unusable up front is a usage error (exit 2); a
     clean run whose final append fails exits 3 instead of reporting
-    success without evidence.
+    success without evidence (see _write_audit_record).
     """
-    _reset_audit_state()
+    audit_state = _AuditState()
     try:
-        _main_impl()
+        _main_impl(audit_state)
     except SystemExit as exc:
         if isinstance(exc.code, int):
             code = exc.code
         else:
             code = 0 if exc.code is None else 1
-        if code in (2, 3) and not _AUDIT_STATE.get("error"):
-            _AUDIT_STATE["error"] = (
-                "Usage error" if code == 2 else "Scan failed"
+        if code in (2, 3):
+            audit_state.set_error(
+                "Usage error" if code == 2 else "Scan failed",
+                only_if_empty=True,
             )
-        if not _write_audit_record(code) and code == 0:
-            sys.exit(3)
+        final_code = _write_audit_record(audit_state, code)
+        if final_code != code:
+            sys.exit(final_code)
         raise
     except BaseException as exc:
-        if not _AUDIT_STATE.get("error"):
-            _AUDIT_STATE["error"] = f"{type(exc).__name__}: {exc}"
+        audit_state.set_error(
+            f"{type(exc).__name__}: {exc}", only_if_empty=True
+        )
         # A shell reports an uncaught Ctrl-C as 130, not 1; the evidence
         # trail must agree with what CI observed.
-        _write_audit_record(130 if isinstance(exc, KeyboardInterrupt) else 1)
+        _write_audit_record(
+            audit_state, 130 if isinstance(exc, KeyboardInterrupt) else 1
+        )
         raise
-    if not _write_audit_record(0):
-        sys.exit(3)
+    final_code = _write_audit_record(audit_state, 0)
+    if final_code != 0:
+        sys.exit(final_code)
 
 
-def _main_impl() -> None:
+def _main_impl(audit_state: _AuditState) -> None:
     """
     Parse arguments and coordinate AI analysis and security scanning.
     """
@@ -392,17 +464,19 @@ def _main_impl() -> None:
     # path now surfaces an unwritable destination as a clean CLI error
     # before the scan starts, matching --log-file.
     if args.audit_log:
-        _AUDIT_STATE["path"] = args.audit_log
-        _AUDIT_STATE["targets"] = _audit_targets(args)
-        _AUDIT_STATE["scan_mode"] = _audit_scan_mode(args, None)
-        _AUDIT_STATE["fix_requested"] = bool(args.fix)
+        audit_state.path = args.audit_log
+        audit_state.update(
+            targets=_audit_targets(args),
+            scan_mode=_audit_scan_mode(args, None),
+            fix_requested=bool(args.fix),
+        )
         try:
             parent = os.path.dirname(os.path.abspath(args.audit_log))
             os.makedirs(parent, exist_ok=True)
             with open(args.audit_log, 'a', encoding='utf-8'):
                 pass
         except OSError as exc:
-            _AUDIT_STATE["path"] = None
+            audit_state.path = None
             output.error(
                 f"Cannot write to --audit-log '{args.audit_log}': {exc}"
             )
@@ -414,7 +488,7 @@ def _main_impl() -> None:
     # the resolved settings below.
     file_config, config_path = _load_project_config(args, output)
     disabled_rules = [rule.strip() for rule in file_config.rules.disabled if rule.strip()]
-    _AUDIT_STATE["disabled_rules"] = disabled_rules
+    audit_state.update(disabled_rules=disabled_rules)
 
     # Set provider and model from CLI args if provided (overrides env vars)
     if args.provider:
@@ -623,8 +697,9 @@ def _main_impl() -> None:
 
     # Targets and mode are final now (compose auto-detection and --ai-only
     # have resolved), so refresh the audit record's view of the run.
-    _AUDIT_STATE["targets"] = _audit_targets(args)
-    _AUDIT_STATE["scan_mode"] = _audit_scan_mode(args, None)
+    audit_state.update(
+        targets=_audit_targets(args), scan_mode=_audit_scan_mode(args, None)
+    )
 
     from docksec.config_manager import get_config
     from docksec.enums import LLMProvider
@@ -665,7 +740,7 @@ def _main_impl() -> None:
             ai_file_content = load_docker_file(docker_file_path=Path(args.dockerfile))
 
         if not ai_file_content:
-            _AUDIT_STATE["error"] = f"No {ai_file_type} content found."
+            audit_state.set_error(f"No {ai_file_type} content found.")
             output.error(f"No {ai_file_type} content found.")
             sys.exit(2)
 
@@ -737,8 +812,9 @@ def _main_impl() -> None:
                     # Full scan including Dockerfile
                     results = scanner.run_full_scan(severity)
 
-            _AUDIT_STATE["results"] = results
-            _AUDIT_STATE["scan_mode"] = _audit_scan_mode(args, results)
+            audit_state.update(
+                results=results, scan_mode=_audit_scan_mode(args, results)
+            )
 
             # Apply ignore-file suppressions before scoring, reports, JSON
             # output, and the --fail-on gate see the findings.
@@ -757,19 +833,19 @@ def _main_impl() -> None:
                 # Which waivers actually applied, for the audit log: IDs
                 # come from the findings apply_ignores removed, so ids and
                 # count always come from the same operation. Kept in
-                # _AUDIT_STATE, not results, so output cannot drift.
+                # the per-run audit state, not results, so output cannot drift.
                 waived_ids = sorted({
                     str(finding.get("VulnerabilityID", ""))
                     for finding in removed_findings
                 })
-                _AUDIT_STATE["waivers"] = {
+                audit_state.update(waivers={
                     "count": suppressed_count,
                     "ids": waived_ids,
                     "configured_ids": [
                         entry['id'] for entry in ignore_entries
                     ],
                     "ignore_file": ignore_path,
-                }
+                })
                 if suppressed_count:
                     results["json_data"] = kept_findings
                     # Recorded so the reports and JSON payload can state that
@@ -783,7 +859,7 @@ def _main_impl() -> None:
             # Rules disabled in the config file are dropped before scoring, so a
             # rule a team has switched off cannot influence the score, reports,
             # --json, or the --fail-on gate.
-            _apply_disabled_rules(results, disabled_rules, output)
+            _apply_disabled_rules(results, disabled_rules, output, audit_state)
 
             # EPSS exploitation likelihood, after suppressions so no request is
             # made for a finding the team has already waived. Only CVE IDs are
@@ -816,7 +892,7 @@ def _main_impl() -> None:
 
             # Calculate security score
             scanner.analysis_score = scanner.get_security_score(results)
-            _AUDIT_STATE["score"] = scanner.analysis_score
+            audit_state.update(score=scanner.analysis_score)
 
             # Cross-service exploit chains. Detected by rules over the compose
             # topology, so the flagship output works with --scan-only, offline,
@@ -840,7 +916,7 @@ def _main_impl() -> None:
                     output, ai_file_content, ai_file_type, results, compose_data
                 )
                 if ai_ok is False:
-                    _AUDIT_STATE["error"] = "AI analysis failed"
+                    audit_state.set_error("AI analysis failed")
                 if ai_findings:
                     results["ai_findings"] = ai_findings
 
@@ -885,10 +961,10 @@ def _main_impl() -> None:
             # than a clean one.
             if args.incomplete_policy == "fail" and (results.get("completeness") or {}).get("has_detection_gap"):
                 scan_ok = False
-                if not _AUDIT_STATE.get("error"):
-                    _AUDIT_STATE["error"] = (
-                        "Scan incomplete and --incomplete-policy is 'fail'"
-                    )
+                audit_state.set_error(
+                    "Scan incomplete and --incomplete-policy is 'fail'",
+                    only_if_empty=True,
+                )
 
             if args.json_stdout:
                 _print_json_results(results, scanner, report_paths)
@@ -900,20 +976,20 @@ def _main_impl() -> None:
             # changes only make sense in the context of the findings above.
             if args.fix:
                 fix_applied, fix_info = _apply_autofix(output, args, results)
-                _AUDIT_STATE["fix"] = fix_info
+                audit_state.update(fix=fix_info)
                 if fix_applied is False:
                     scan_ok = False
-                    if not _AUDIT_STATE.get("error"):
-                        _AUDIT_STATE["error"] = (
-                            "Automatic fixes could not be applied"
-                        )
+                    audit_state.set_error(
+                        "Automatic fixes could not be applied",
+                        only_if_empty=True,
+                    )
 
             if failed_services:
                 total = results.get("total_services")
                 scope = (f"{len(failed_services)} of {total}"
                          if isinstance(total, int) and total > 0
                          else f"{len(failed_services)}")
-                _AUDIT_STATE["error"] = (
+                audit_state.set_error(
                     f"{scope} service(s) could not be scanned: "
                     f"{', '.join(failed_services)}"
                 )
@@ -949,15 +1025,15 @@ def _main_impl() -> None:
 
         except ValueError as e:
             # Expected, actionable failures (missing image, missing tools, bad input).
-            _AUDIT_STATE["error"] = str(e)
+            audit_state.set_error(str(e))
             output.error(str(e))
             scan_ok = False
         except ImportError as e:
-            _AUDIT_STATE["error"] = f"Scanner modules not found - {e}"
+            audit_state.set_error(f"Scanner modules not found - {e}")
             output.error(f"Scanner modules not found - {e}")
             sys.exit(3)
         except Exception as e:
-            _AUDIT_STATE["error"] = f"Scanner failed: {e}"
+            audit_state.set_error(f"Scanner failed: {e}")
             output.error(f"Scanner failed: {e}")
             scan_ok = False
 

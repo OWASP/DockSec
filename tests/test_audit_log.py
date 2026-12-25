@@ -369,11 +369,88 @@ def test_append_failure_at_end_of_clean_run_exits_3(tmp_path, monkeypatch):
 
     with patch(
         "docksec.audit_log.append_record", side_effect=OSError("disk full")
-    ):
+    ) as append:
         with pytest.raises(SystemExit) as raised:
             _run(tmp_path, monkeypatch, argv, _scanner(_results()))
 
     assert raised.value.code == 3
+    # One follow-up attempt, then give up: no record may be left
+    # claiming exit 0 for a run that finished with exit 3.
+    assert append.call_count == 2
+    assert _read_records(audit_path) == []
+
+
+def test_append_failure_once_records_follow_up_with_exit_3(
+    tmp_path, monkeypatch
+):
+    # The first append fails, the follow-up succeeds: the log must
+    # carry exit_code 3 (what CI saw), not the clean run's 0.
+    audit_path = tmp_path / "audit.ndjson"
+    argv = [
+        "docksec",
+        "--image-only",
+        "-i",
+        "test:latest",
+        "--no-config",
+        "--offline",
+        "--audit-log",
+        str(audit_path),
+    ]
+    real_append = audit_log.append_record
+    attempts = []
+
+    def fail_once(path, record):
+        attempts.append(record)
+        if len(attempts) == 1:
+            raise OSError("disk full")
+        return real_append(path, record)
+
+    with patch("docksec.audit_log.append_record", side_effect=fail_once):
+        with pytest.raises(SystemExit) as raised:
+            _run(tmp_path, monkeypatch, argv, _scanner(_results()))
+
+    assert raised.value.code == 3
+    records = _read_records(audit_path)
+    assert len(records) == 1
+    assert records[0]["exit_code"] == 3
+    assert "Audit log write failed" in records[0]["error"]
+
+
+def test_append_failure_once_keeps_gated_record_exit_1(
+    tmp_path, monkeypatch
+):
+    audit_path = tmp_path / "audit.ndjson"
+    findings = [{"VulnerabilityID": "CVE-2026-0001", "Severity": "HIGH"}]
+    argv = [
+        "docksec",
+        "--image-only",
+        "-i",
+        "test:latest",
+        "--no-config",
+        "--offline",
+        "--fail-on",
+        "high",
+        "--audit-log",
+        str(audit_path),
+    ]
+    real_append = audit_log.append_record
+    attempts = []
+
+    def fail_once(path, record):
+        attempts.append(record)
+        if len(attempts) == 1:
+            raise OSError("disk full")
+        return real_append(path, record)
+
+    with patch("docksec.audit_log.append_record", side_effect=fail_once):
+        with pytest.raises(SystemExit) as raised:
+            _run(tmp_path, monkeypatch, argv, _scanner(_results(findings)))
+
+    assert raised.value.code == 1
+    records = _read_records(audit_path)
+    assert len(records) == 1
+    assert records[0]["exit_code"] == 1
+    assert "Audit log write failed" in records[0]["error"]
 
 
 def test_append_failure_keeps_gated_exit_code_1(tmp_path, monkeypatch):
@@ -394,11 +471,13 @@ def test_append_failure_keeps_gated_exit_code_1(tmp_path, monkeypatch):
 
     with patch(
         "docksec.audit_log.append_record", side_effect=OSError("disk full")
-    ):
+    ) as append:
         with pytest.raises(SystemExit) as raised:
             _run(tmp_path, monkeypatch, argv, _scanner(_results(findings)))
 
     assert raised.value.code == 1
+    assert append.call_count == 2
+    assert _read_records(audit_path) == []
 
 
 def test_unexpected_audit_error_at_end_of_clean_run_exits_3(
@@ -561,3 +640,95 @@ def test_record_schema_keys_are_fixed():
         "ids": [],
         "configured": [],
     }
+
+
+def test_sequential_runs_do_not_leak_audit_state(tmp_path, monkeypatch):
+    # Run 1 waives/disables findings; run 2 (same process, no ignore
+    # file or config) must record none of it, and must still write
+    # its own record (the written flag must not leak either).
+    audit_path = tmp_path / "audit.ndjson"
+    ignore_path = tmp_path / ".docksec-ignore.yml"
+    ignore_path.write_text(
+        "ignores:\n  - id: CVE-2026-0001\n    reason: accepted risk\n",
+        encoding="utf-8",
+    )
+    config_path = tmp_path / ".docksec.yml"
+    config_path.write_text(
+        "rules:\n  disabled:\n    - DS002\n", encoding="utf-8"
+    )
+    findings = [
+        {"VulnerabilityID": "CVE-2026-0001", "Severity": "HIGH"},
+        {"VulnerabilityID": "DS002", "Severity": "MEDIUM"},
+    ]
+    argv1 = [
+        "docksec",
+        "--image-only",
+        "-i",
+        "test:latest",
+        "--config",
+        str(config_path),
+        "--ignore-file",
+        str(ignore_path),
+        "--offline",
+        "--audit-log",
+        str(audit_path),
+    ]
+    _run(tmp_path, monkeypatch, argv1, _scanner(_results(findings)))
+
+    ignore_path.unlink()
+    config_path.unlink()
+    argv2 = [
+        "docksec",
+        "--image-only",
+        "-i",
+        "test:latest",
+        "--no-config",
+        "--offline",
+        "--audit-log",
+        str(audit_path),
+    ]
+    _run(tmp_path, monkeypatch, argv2, _scanner(_results([])))
+
+    records = _read_records(audit_path)
+    assert len(records) == 2
+    assert records[0]["waivers"]["ids"] == ["CVE-2026-0001"]
+    assert records[0]["disabled_rules"]["ids"] == ["DS002"]
+    assert records[1]["waivers"] == {
+        "count": 0,
+        "ids": [],
+        "configured_ids": [],
+        "ignore_file": None,
+    }
+    assert records[1]["disabled_rules"] == {
+        "count": 0,
+        "ids": [],
+        "configured": [],
+    }
+    assert records[1]["error"] is None
+    assert records[1]["exit_code"] == 0
+
+
+def test_disabled_rules_without_audit_log_record_nothing():
+    # No audit state passed (programmatic caller): findings are still
+    # dropped, and nothing is written to any shared/global state.
+    from docksec.cli import _AuditState, _apply_disabled_rules
+
+    results = {
+        "json_data": [
+            {"VulnerabilityID": "DS002", "Severity": "MEDIUM"},
+            {"VulnerabilityID": "CVE-2026-0002", "Severity": "LOW"},
+        ]
+    }
+    output = Mock()
+    removed = _apply_disabled_rules(results, ["DS002"], output)
+    assert removed == 1
+    assert [f["VulnerabilityID"] for f in results["json_data"]] == [
+        "CVE-2026-0002"
+    ]
+
+    # A disabled (no --audit-log) state also records nothing.
+    state = _AuditState()
+    state.update(disabled_rule_ids=["DS002"])
+    state.set_error("boom")
+    assert state.disabled_rule_ids == []
+    assert state.error is None
