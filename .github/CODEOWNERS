@@ -1,0 +1,8 @@
+# Changes to these paths need a review from the project lead.
+# Everything else can be approved by any maintainer.
+
+/.github/                @advaitpatel
+/action.yml              @advaitpatel
+/entrypoint.sh           @advaitpatel
+/Dockerfile              @advaitpatel
+/.pre-commit-hooks.yaml  @advaitpatel
