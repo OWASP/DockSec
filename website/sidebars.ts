@@ -44,7 +44,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Reference',
-      items: ['cli-reference', 'ci', 'examples'],
+      items: ['cli-reference', 'ci', 'configuration', 'privacy', 'examples'],
     },
     'press',
     'about',

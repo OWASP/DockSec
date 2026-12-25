@@ -44,7 +44,7 @@ Common commands:
 
 Exit codes: 0 clean, 1 findings at/above --fail-on, 2 usage error,
 3 tool/runtime error. Reports are written to ~/.docksec/results/ by default
-(override with --output-dir). See https://owasp.org/DockSec/ for full docs.
+(override with --output-dir). See https://owasp.github.io/DockSec/ for full docs.
 """
 
 # Heading used when appending into a shared instructions file, so re-running
