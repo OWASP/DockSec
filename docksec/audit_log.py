@@ -30,12 +30,42 @@ _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
 
 
 def count_by_severity(findings: List[Dict[str, Any]]) -> Dict[str, int]:
-    """Count findings by severity, always reporting every level."""
+    """Count findings by severity, always reporting every level.
+
+    Severities outside the five known levels (for example a lint level
+    such as INFO or STYLE, or a null) fold into UNKNOWN so the key set
+    is fixed for anyone parsing the log.
+    """
     counts = {severity: 0 for severity in _SEVERITIES}
     for finding in findings or []:
         severity = str(finding.get("Severity", "UNKNOWN")).upper()
-        counts[severity] = counts.get(severity, 0) + 1
+        if severity not in counts:
+            severity = "UNKNOWN"
+        counts[severity] += 1
     return counts
+
+
+def _normalize_waivers(waivers: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Waivers object with a fixed key set, whatever the caller passed."""
+    waivers = waivers or {}
+    return {
+        "count": waivers.get("count", 0),
+        "ids": waivers.get("ids") or [],
+        "configured_ids": waivers.get("configured_ids") or [],
+        "ignore_file": waivers.get("ignore_file"),
+    }
+
+
+def _normalize_disabled_rules(
+    disabled_rules: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Disabled-rules object with a fixed key set."""
+    disabled_rules = disabled_rules or {}
+    return {
+        "count": disabled_rules.get("count", 0),
+        "ids": disabled_rules.get("ids") or [],
+        "configured": disabled_rules.get("configured") or [],
+    }
 
 
 def _redact(value: Any) -> Any:
@@ -78,10 +108,13 @@ def build_record(
         score: Security score, or ``None`` when no score was calculated.
         score_version: Version of the scoring model behind ``score``.
         findings: Structured findings after waivers and disabled rules.
-        waivers: Ignore-file suppressions applied, with ``count`` and the
-            finding ``ids`` that were waived.
+        waivers: Ignore-file suppressions applied, with ``count``, the
+            finding ``ids`` that were waived, the ``configured_ids`` from
+            the ignore file and its ``ignore_file`` path. Missing keys
+            are filled in so the record shape is always the same.
         disabled_rules: Config-disabled rules applied, with ``count`` of
-            findings removed and the rule ``ids`` that matched.
+            findings removed, the rule ``ids`` that matched and the
+            ``configured`` rule list. Missing keys are filled in.
         completeness: The scan completeness record (see
             :mod:`docksec.completeness`), or ``None`` when the scan never
             produced one.
@@ -123,8 +156,8 @@ def build_record(
         "findings_total": len(findings),
         "score": score,
         "score_version": score_version,
-        "waivers": waivers or {"count": 0, "ids": []},
-        "disabled_rules": disabled_rules or {"count": 0, "ids": []},
+        "waivers": _normalize_waivers(waivers),
+        "disabled_rules": _normalize_disabled_rules(disabled_rules),
         "completeness": completeness,
         "fix": fix,
         "exit_code": exit_code,

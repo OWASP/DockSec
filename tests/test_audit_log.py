@@ -151,8 +151,17 @@ def test_normal_scan_appends_one_record_per_run(tmp_path, monkeypatch):
     assert record["findings_total"] == 3
     assert record["score"] == 87.5
     assert record["score_version"] is not None
-    assert record["waivers"] == {"count": 0, "ids": []}
-    assert record["disabled_rules"]["count"] == 0
+    assert record["waivers"] == {
+        "count": 0,
+        "ids": [],
+        "configured_ids": [],
+        "ignore_file": None,
+    }
+    assert record["disabled_rules"] == {
+        "count": 0,
+        "ids": [],
+        "configured": [],
+    }
     assert record["completeness"]["complete"] is True
     assert record["fix"] is None
     assert record["exit_code"] == 0
@@ -511,3 +520,44 @@ def test_uncaught_exception_records_exit_code_1(tmp_path, monkeypatch):
     record = _read_records(audit_path)[0]
     assert record["exit_code"] == 1
     assert "GeneratorExit" in record["error"]
+
+
+def test_unrecognised_severities_fold_into_unknown():
+    findings = [
+        {"Severity": "HIGH"},
+        {"Severity": "INFO"},
+        {"Severity": "style"},
+        {"Severity": None},
+        {},
+    ]
+    assert audit_log.count_by_severity(findings) == {
+        "CRITICAL": 0,
+        "HIGH": 1,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 4,
+    }
+
+
+def test_record_schema_keys_are_fixed():
+    # Partial caller input still emits the full waivers/disabled_rules
+    # shape, so consumers can rely on audit_log_version alone.
+    record = audit_log.build_record(
+        version="test",
+        scan_mode="full",
+        targets={},
+        exit_code=0,
+        waivers={"count": 2, "ids": ["CVE-2026-0001"]},
+        disabled_rules={"count": 1},
+    )
+    assert record["waivers"] == {
+        "count": 2,
+        "ids": ["CVE-2026-0001"],
+        "configured_ids": [],
+        "ignore_file": None,
+    }
+    assert record["disabled_rules"] == {
+        "count": 1,
+        "ids": [],
+        "configured": [],
+    }
