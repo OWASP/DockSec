@@ -10,7 +10,7 @@ help: ## Display this help
 install: ## Install dependencies
 	pip install -e .
 	pip install -r requirements.txt
-	pip install pytest pytest-cov black isort flake8 mypy
+	pip install pytest pytest-cov black isort flake8 mypy jsonschema types-jsonschema
 
 ##@ Quality Control
 
