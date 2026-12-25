@@ -23,4 +23,7 @@ jobs:
             Thanks for opening your first issue in DockSec! A maintainer will take a
             look soon. In the meantime, please make sure you've included enough detail
             to reproduce the problem — see CONTRIBUTING.md for guidelines.
+          # Required by first-interaction v3 even though this workflow runs on
+          # issues only, so it is never posted.
+          pr_message: Thanks for your first pull request to DockSec.
     timeout-minutes: 5
