@@ -4,6 +4,43 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **DockSec has a documentation site, configured for
+  https://docksec.owasp.org.** It covers getting started, CI setup, the CLI
+  reference, reading output, exploit chains, `--fix` mode, limitations and case
+  studies, plus comparisons with Trivy, Snyk, Docker Scout, Grype, Dependabot
+  and Hadolint. It also lists press coverage, conference talks and podcasts, and
+  has an About page on how the project is run. The site loads no analytics.
+  (#190)
+
+- **The container image is also published to Docker Hub as `owasp/docksec`.** It
+  is the same multi-arch build with the same tags as `ghcr.io/owasp/docksec`, so
+  you can pull from either registry. (#193)
+
+### Changed
+
+- **The README now describes all data DockSec sends outside the machine.** It
+  previously implied only file content for AI analysis could leave the machine;
+  it now also covers EPSS lookups and explains what local, scan-only and offline
+  modes send. (#186)
+
+### Fixed
+
+- **The README's SARIF upload example pointed at the wrong path.** It passed
+  `~/.docksec/results`, a path inside the Action container rather than on the
+  runner, so `upload-sarif` found no file and no findings reached the Security
+  tab. If you copied that example, update the path from the corrected README.
+  (#194)
+
+### Security
+
+- **Secret redaction no longer skips values that only start with a `${VAR}`
+  reference.** Values such as `${PW:-hunter2}` or `${USER}:hunter2` were treated
+  as placeholders and passed through unredacted, exposing the literal secret.
+  Only a value that is exactly a single `${NAME}` reference is now exempt from
+  redaction. (#215)
+
 ## 2026.9.21
 
 ### Added (adoption)
