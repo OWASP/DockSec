@@ -253,9 +253,6 @@ class CorrelatedAnalysis(BaseModel):
     _coerce_chains = field_validator("chains", mode="before")(_coerce_to_list)
 
 
-class ScoreResponse(BaseModel):
-    score: float = Field(description="Security score for the Dockerfile")
-
 def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 'ChatOllama']:
     """
     Get LLM instance with retry logic and rate limiting support.

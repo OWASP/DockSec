@@ -1,10 +1,10 @@
 # Contributing to DockSec
 
-First off, thank you for considering contributing to DockSec! 🎉
+First off, thank you for considering contributing to DockSec!
 
 It's people like you that make DockSec such a great tool. We welcome contributions from everyone, whether you're fixing a typo, reporting a bug, or implementing a major new feature.
 
-## 📋 Table of Contents
+## Table of Contents
 
 - [Code of Conduct](#code-of-conduct)
 - [How Can I Contribute?](#how-can-i-contribute)
@@ -18,7 +18,7 @@ It's people like you that make DockSec such a great tool. We welcome contributio
 - [Documentation](#documentation)
 - [Community](#community)
 
-## 📜 Code of Conduct
+## Code of Conduct
 
 This project and everyone participating in it is governed by our commitment to fostering an open and welcoming environment. By participating, you are expected to uphold this code:
 
@@ -27,7 +27,7 @@ This project and everyone participating in it is governed by our commitment to f
 - **Focus on what is best** for the community
 - **Show empathy** towards other community members
 
-## 🤝 How Can I Contribute?
+## How Can I Contribute?
 
 The following diagram illustrates the complete contribution workflow:
 
@@ -104,7 +104,7 @@ Unsure where to begin? Look for issues labeled:
 6. **Write a clear commit message** describing your changes
 7. **Submit a pull request** using our PR template
 
-## 🛠️ Development Setup
+## Development Setup
 
 ### Prerequisites
 
@@ -134,8 +134,7 @@ Unsure where to begin? Look for issues labeled:
 
 3. **Install dependencies**:
    ```bash
-   pip install -e ".[dev]"
-   pip install -r requirements.txt
+   pip install -e ".[ai,dev]"
    ```
 
 4. **Install external tools** (optional, for full testing):
@@ -165,7 +164,7 @@ flake8 .
 mypy .
 ```
 
-## 🎨 Code Style Guidelines
+## Code Style Guidelines
 
 We follow Python best practices and use automated tools to maintain code quality.
 
@@ -175,6 +174,7 @@ To maintain project integrity and professional standards:
 - **No AI Branding**: Do not use "Cursor Agent", "AI Coding Assistant", or similar AI-specific branding in code comments, documentation, or commit messages.
 - **Clean Commits**: Do not include "Co-authored-by: Cursor" or other automated AI attribution in git commit messages.
 - **Human-Centric**: All code and documentation should be professional, technical, and focused on project functionality.
+- **Plain punctuation**: Use normal hyphens, not em-dashes, and no emojis in code, comments, docs, commits or pull requests.
 
 ### Style Tools
 
@@ -197,7 +197,7 @@ flake8 .
 mypy .
 ```
 
-## 🧪 Testing
+## Testing
 
 We maintain high test coverage to ensure code quality.
 
@@ -217,7 +217,7 @@ pytest tests/test_docker_scanner.py
 pytest tests/test_docker_scanner.py::test_scan_dockerfile
 ```
 
-## 📚 Documentation
+## Documentation
 
 Good documentation is crucial! When contributing:
 
@@ -230,36 +230,48 @@ Good documentation is crucial! When contributing:
 
 ### User Documentation
 
-- Update **README.md** if you add features
+- Update the website under `website/docs/` if you add or change a feature; README.md only covers the quick start
 - Update **CLI help text** if you change commands
 - Add entries to **CHANGELOG.md**
 
-## 🏗️ Project Structure
+## Project Structure
 
 ```
 DockSec/
-├── .github/              # GitHub templates and workflows
-├── docksec/              # Main package directory
-│   ├── templates/        # Report templates
-│   ├── cli.py            # Main CLI entry point
-│   ├── docker_scanner.py # Scanning engine
-│   ├── utils.py          # Utility functions
-│   ├── config.py         # Configuration management
-│   ├── config_manager.py # Advanced configuration manager
-│   ├── report_generator.py # Report generation
-│   ├── score_calculator.py # Security scoring
-│   └── setup_external_tools.py # Tool installation helper
-├── tests/                # Test files
-├── requirements.txt      # Dependencies
-├── setup.py              # Package configuration
-├── pyproject.toml        # Build system configuration
-├── README.md             # Main documentation
-├── CONTRIBUTING.md       # This file
-├── CHANGELOG.md          # Version history
-└── SECURITY.md           # Security policy
+├── docksec/                  # The Python package
+│   ├── cli.py                # Entry point: flags, modes, the scan pipeline, exit codes
+│   ├── docker_scanner.py     # Trivy image scans, Docker Scout, the results cache
+│   ├── findings.py           # Dockerfile findings from Hadolint and Trivy config
+│   ├── compose_scanner.py    # Compose rules and per-service scans
+│   ├── chains.py             # Cross-service exploit chains (rule-based)
+│   ├── epss.py               # EPSS lookups and priority tiers
+│   ├── completeness.py       # What a scan could not determine
+│   ├── remediation.py        # Fix plan: upgrade commands and file edits
+│   ├── autofix.py            # --fix
+│   ├── ai_analysis.py        # The AI pass: context, prompt, injection hardening
+│   ├── score_calculator.py   # Deterministic 0-100 score
+│   ├── report_generator.py   # JSON, CSV, PDF, HTML, Markdown, SARIF, CycloneDX
+│   ├── output.py             # Terminal output
+│   ├── baseline.py, ignore.py, redact.py
+│   ├── config.py, config_manager.py, project_config.py
+│   ├── install_skill.py, setup_external_tools.py, utils.py, enums.py
+│   └── templates/            # HTML report template
+├── tests/                    # pytest suite; golden/ holds recorded output
+├── docs/
+│   ├── rules/                # One page per compose rule
+│   ├── exploit-chains.md     # Being merged into website/docs (#311)
+│   └── docksec-config-schema.json
+├── examples/                 # Dockerfiles and compose files with expected findings
+├── website/                  # Documentation site (Docusaurus), the canonical user docs
+├── images/                   # README logo and demo GIF (demo.tape regenerates it)
+├── .github/                  # Workflows, templates, maintainer-agent scripts
+├── action.yml, entrypoint.sh # GitHub Action
+├── Dockerfile                # Published container image
+├── .pre-commit-hooks.yaml    # pre-commit hook definitions
+└── pyproject.toml            # Package metadata and dependencies
 ```
 
-## 🔄 Development Workflow
+## Development Workflow
 
 1. **Create a branch** for your changes:
    ```bash
@@ -316,7 +328,7 @@ docs(readme): add installation instructions for Windows
 test(scanner): add unit tests for Trivy integration
 ```
 
-## 🚀 Release Process
+## Release Process
 
 Maintainers follow this process for releases:
 
@@ -327,7 +339,7 @@ Maintainers follow this process for releases:
 5. Build and publish to PyPI: `python -m build && twine upload dist/*`
 6. Create GitHub release with changelog
 
-## 💬 Community
+## Community
 
 - **GitHub Issues**: Bug reports and feature requests
 - **GitHub Discussions**: Questions and community discussion
@@ -339,18 +351,18 @@ Maintainers follow this process for releases:
 - Check [existing issues](https://github.com/OWASP/DockSec/issues)
 - Ask questions in [Discussions](https://github.com/OWASP/DockSec/discussions)
 
-## 📄 License
+## License
 
 By contributing to DockSec, you agree that your contributions will be licensed under the MIT License.
 
-## 🙏 Recognition
+## Recognition
 
 Contributors are recognized in:
 - GitHub contributors page
 - Release notes for significant contributions
 - README acknowledgments (for major features)
 
-## ❓ Questions?
+## Questions?
 
 Don't hesitate to ask! You can:
 
@@ -360,4 +372,4 @@ Don't hesitate to ask! You can:
 
 ---
 
-**Thank you for contributing to DockSec! Your efforts help make Docker security more accessible to everyone.** 🎉
+**Thank you for contributing to DockSec! Your efforts help make Docker security more accessible to everyone.**

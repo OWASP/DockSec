@@ -15,11 +15,11 @@ straightforward:
 
 | System | Guide |
 | --- | --- |
-| GitHub Actions | [README](https://github.com/OWASP/DockSec/blob/main/README.md#5-or-run-the-container-image-nothing-to-install) |
-| Jenkins | [jenkins.md](https://github.com/OWASP/DockSec/blob/main/docs/ci/jenkins.md) |
-| GitLab CI | [gitlab.md](https://github.com/OWASP/DockSec/blob/main/docs/ci/gitlab.md) |
-| Azure Pipelines | [azure-pipelines.md](https://github.com/OWASP/DockSec/blob/main/docs/ci/azure-pipelines.md) |
-| pre-commit | [pre-commit.md](https://github.com/OWASP/DockSec/blob/main/docs/ci/pre-commit.md) |
+| GitHub Actions | [GitHub Actions](/docs/ci/github-actions) |
+| Jenkins | [Jenkins](/docs/ci/jenkins) |
+| GitLab CI | [GitLab CI](/docs/ci/gitlab) |
+| Azure Pipelines | [Azure Pipelines](/docs/ci/azure-pipelines) |
+| pre-commit | [pre-commit](/docs/ci/pre-commit) |
 
 ## Choosing a threshold
 
@@ -50,7 +50,7 @@ output_dir: ./security-reports
 ```
 
 CI then needs only `docksec Dockerfile`. Flags still override the file when you
-need them to; see [Configuration file](https://github.com/OWASP/DockSec/blob/main/README.md#configuration-file).
+need them to; see [Configuration file](/docs/configuration).
 
 ## Incomplete scans
 

@@ -38,9 +38,11 @@ on:
 
 permissions: {}
 
-# One run at a time, so two claims on the same issue cannot both win.
+# One run at a time per issue, so two claims on the same issue cannot both win.
+# A single group for every issue dropped claims: GitHub keeps only one pending
+# run per group, so a burst of comments cancelled all but the newest.
 concurrency:
-  group: issue-assign
+  group: issue-assign-${{ github.event.issue.number || inputs.issue || 'sweep' }}
   cancel-in-progress: false
 
 jobs:

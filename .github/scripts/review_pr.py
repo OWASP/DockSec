@@ -189,7 +189,7 @@ def bot_reviews(repo: str, number: int) -> list[dict]:
 
 def conventions() -> str:
     parts = []
-    for name in (".cursorrules", "CONTRIBUTING.md"):
+    for name in ("CONTRIBUTING.md",):
         p = Path(name)
         if p.exists():
             parts.append(f"--- {name}\n{p.read_text()}")
