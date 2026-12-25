@@ -172,6 +172,15 @@ class HandledCommentTests(unittest.TestCase):
         mark.assert_called_once_with("o/r", 99, False)
 
 
+class PaginationTests(unittest.TestCase):
+    def test_rows_reads_every_page(self):
+        from unittest import mock
+        two_pages = '{"id": 1}\n{"id": 2}\n{"id": 3}\n'
+        with mock.patch.object(assign, "gh", return_value=two_pages) as gh:
+            self.assertEqual([r["id"] for r in assign.rows("repos/o/r/x", "{id}")], [1, 2, 3])
+        self.assertEqual(gh.call_args.args[-1], ".[] | {id}")
+
+
 class MessageTests(unittest.TestCase):
     def test_every_message_formats_and_never_pings(self):
         fields = {"issue": 7, "who": assign.who("bob"), "count": 1, "issues": "#3",
