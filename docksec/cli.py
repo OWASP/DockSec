@@ -3,6 +3,7 @@
 import sys
 import os
 import argparse
+from typing import Any, Dict
 
 
 def get_version() -> str:
@@ -133,18 +134,24 @@ def _apply_disabled_rules(results, disabled_rules, output):
     Matching is case-insensitive on VulnerabilityID, consistent with waivers.
     """
     if not disabled_rules or not results.get("json_data"):
+        results.setdefault("disabled_rule_ids", [])
         return 0
 
     disabled = {rule.lower() for rule in disabled_rules}
     kept = []
     removed = 0
+    removed_ids = set()
     for finding in results["json_data"]:
         rule_id = str(finding.get("VulnerabilityID", "")).lower()
         if rule_id in disabled:
             removed += 1
+            removed_ids.add(str(finding.get("VulnerabilityID", "")))
         else:
             kept.append(finding)
 
+    # Recorded for the audit log even when nothing matched, so a run can
+    # prove which rules were switched off and what they suppressed.
+    results["disabled_rule_ids"] = sorted(removed_ids)
     if removed:
         results["json_data"] = kept
         results["disabled_rule_count"] = removed
@@ -155,10 +162,146 @@ def _apply_disabled_rules(results, disabled_rules, output):
     return removed
 
 
+# State for the opt-in --audit-log record. The scan body fills this in as it
+# goes (targets, results, score, fix outcome, error); main() writes exactly
+# one record when the run ends, whatever exit path it took, so a failed scan
+# leaves the same evidence trail as a clean one.
+_AUDIT_STATE: Dict[str, Any] = {}
+
+
+def _reset_audit_state() -> None:
+    _AUDIT_STATE.clear()
+    _AUDIT_STATE.update(
+        path=None,
+        targets={"dockerfile": None, "image": None, "compose_file": None},
+        scan_mode=None,
+        results=None,
+        score=None,
+        disabled_rules=[],
+        waivers=None,
+        fix=None,
+        fix_requested=False,
+        error=None,
+        written=False,
+    )
+
+
+def _audit_targets(args):
+    """The scan targets as given on the command line, for the audit record."""
+    return {
+        "dockerfile": (
+            None if args.image_only or args.compose else args.dockerfile
+        ),
+        "image": args.image,
+        "compose_file": (
+            args.compose if args.compose and args.compose != "auto" else None
+        ),
+    }
+
+
+def _audit_scan_mode(args, results):
+    """Stable scan-mode name for the audit record."""
+    if results and results.get("scan_mode"):
+        return results["scan_mode"]
+    if args.compose:
+        return "compose"
+    if args.image_only:
+        return "image_only"
+    if args.ai_only:
+        return "ai_only"
+    if args.scan_only:
+        return "scan_only"
+    return "full"
+
+
+def _write_audit_record(exit_code) -> bool:
+    """Append the audit record for this run. Returns False on write failure."""
+    path = _AUDIT_STATE.get("path")
+    if not path or _AUDIT_STATE.get("written"):
+        return True
+
+    from docksec import audit_log
+    from docksec.score_calculator import SCORE_VERSION
+
+    results = _AUDIT_STATE.get("results") or {}
+    fix = _AUDIT_STATE.get("fix")
+    if fix is None and _AUDIT_STATE.get("fix_requested"):
+        fix = {
+            "status": "not_run",
+            "dry_run": False,
+            "files_edited": [],
+            "findings_before": None,
+            "findings_after": None,
+        }
+    try:
+        record = audit_log.build_record(
+            version=get_version(),
+            scan_mode=_AUDIT_STATE.get("scan_mode") or "full",
+            targets=_AUDIT_STATE.get("targets") or {},
+            exit_code=exit_code,
+            score=_AUDIT_STATE.get("score"),
+            score_version=SCORE_VERSION,
+            findings=results.get("json_data") or [],
+            waivers=_AUDIT_STATE.get("waivers")
+            or {
+                "count": results.get("suppressed_count", 0),
+                "ids": results.get("waived_ids", []),
+            },
+            disabled_rules={
+                "count": results.get("disabled_rule_count", 0),
+                "ids": results.get("disabled_rule_ids", []),
+                "configured": _AUDIT_STATE.get("disabled_rules") or [],
+            },
+            completeness=results.get("completeness"),
+            fix=fix,
+            error=_AUDIT_STATE.get("error"),
+        )
+        audit_log.append_record(path, record)
+    except (OSError, TypeError, ValueError) as exc:
+        from docksec import output
+
+        output.error(f"Cannot write to --audit-log '{path}': {exc}")
+        return False
+    _AUDIT_STATE["written"] = True
+    return True
+
+
 def main() -> None:
+    """Main entry point: run the CLI and write the audit record, if asked.
+
+    The record is written here rather than inside the scan body so every
+    exit path - clean, gated, usage error, failed scan - appends exactly
+    one record with the exit code the run actually finished with. A run
+    that cannot write its audit record fails with exit 3 instead of
+    reporting success without evidence.
     """
-    Main entry point for the DockSec CLI tool.
-    Parses arguments and coordinates AI analysis and security scanning.
+    _reset_audit_state()
+    try:
+        _main_impl()
+    except SystemExit as exc:
+        if isinstance(exc.code, int):
+            code = exc.code
+        else:
+            code = 0 if exc.code is None else 1
+        if code in (2, 3) and not _AUDIT_STATE.get("error"):
+            _AUDIT_STATE["error"] = (
+                "Usage error" if code == 2 else "Scan failed"
+            )
+        if not _write_audit_record(code) and code == 0:
+            sys.exit(3)
+        raise
+    except BaseException as exc:
+        if not _AUDIT_STATE.get("error"):
+            _AUDIT_STATE["error"] = f"{type(exc).__name__}: {exc}"
+        _write_audit_record(1)
+        raise
+    if not _write_audit_record(0):
+        sys.exit(3)
+
+
+def _main_impl() -> None:
+    """
+    Parse arguments and coordinate AI analysis and security scanning.
     """
     # Set CLI mode to suppress INFO logs for user-facing output
     os.environ["DOCKSEC_CLI_MODE"] = "true"
@@ -210,6 +353,12 @@ def main() -> None:
     parser.add_argument('--quiet', action='store_true', help='Reduce output to warnings, errors, and the result summary')
     parser.add_argument('-v', '--verbose', action='store_true', help='Show INFO-level log lines on stderr')
     parser.add_argument('--log-file', dest='log_file', metavar='FILE', help='Also append log lines to FILE, creating missing parent directories; combine with --verbose to capture INFO-level logs')
+    parser.add_argument(
+        '--audit-log', dest='audit_log', metavar='FILE',
+        help='Append one NDJSON audit record per run to FILE (targets, '
+             'severity counts, score, waivers, completeness, --fix changes, '
+             'exit code), creating missing parent directories; records are '
+             'appended, never rewritten, and secret values are masked')
     parser.add_argument('--no-color', action='store_true', help='Disable colored output (also honors the NO_COLOR env var)')
     parser.add_argument('--version', action='version', version=f'DockSec {get_version()}')
 
@@ -232,12 +381,34 @@ def main() -> None:
         print(_json.dumps(config_json_schema(), indent=2))
         return
 
+    # --audit-log: record the run from here on, so usage errors and failed
+    # scans below still append a record with their exit code. Opening the
+    # path now surfaces an unwritable destination as a clean CLI error
+    # before the scan starts, matching --log-file.
+    if args.audit_log:
+        _AUDIT_STATE["path"] = args.audit_log
+        _AUDIT_STATE["targets"] = _audit_targets(args)
+        _AUDIT_STATE["scan_mode"] = _audit_scan_mode(args, None)
+        _AUDIT_STATE["fix_requested"] = bool(args.fix)
+        try:
+            parent = os.path.dirname(os.path.abspath(args.audit_log))
+            os.makedirs(parent, exist_ok=True)
+            with open(args.audit_log, 'a', encoding='utf-8'):
+                pass
+        except OSError as exc:
+            _AUDIT_STATE["path"] = None
+            output.error(
+                f"Cannot write to --audit-log '{args.audit_log}': {exc}"
+            )
+            sys.exit(2)
+
     # Repo-level config file (.docksec.yml). Values here sit below CLI flags and
     # environment variables: a flag always wins, an env var wins over the file,
     # and the file wins over the built-in default. Applied before anything reads
     # the resolved settings below.
     file_config, config_path = _load_project_config(args, output)
     disabled_rules = [rule.strip() for rule in file_config.rules.disabled if rule.strip()]
+    _AUDIT_STATE["disabled_rules"] = disabled_rules
 
     # Set provider and model from CLI args if provided (overrides env vars)
     if args.provider:
@@ -444,6 +615,11 @@ def main() -> None:
         run_ai = False
         mode_desc = f"{mode_desc} (offline)"
 
+    # Targets and mode are final now (compose auto-detection and --ai-only
+    # have resolved), so refresh the audit record's view of the run.
+    _AUDIT_STATE["targets"] = _audit_targets(args)
+    _AUDIT_STATE["scan_mode"] = _audit_scan_mode(args, None)
+
     from docksec.config_manager import get_config
     from docksec.enums import LLMProvider
 
@@ -483,6 +659,7 @@ def main() -> None:
             ai_file_content = load_docker_file(docker_file_path=Path(args.dockerfile))
 
         if not ai_file_content:
+            _AUDIT_STATE["error"] = f"No {ai_file_type} content found."
             output.error(f"No {ai_file_type} content found.")
             sys.exit(2)
 
@@ -554,6 +731,9 @@ def main() -> None:
                     # Full scan including Dockerfile
                     results = scanner.run_full_scan(severity)
 
+            _AUDIT_STATE["results"] = results
+            _AUDIT_STATE["scan_mode"] = _audit_scan_mode(args, results)
+
             # Apply ignore-file suppressions before scoring, reports, JSON
             # output, and the --fail-on gate see the findings.
             ignore_path = args.ignore_file
@@ -567,6 +747,24 @@ def main() -> None:
                     output.warn(warning)
                 kept_findings, suppressed_count = apply_ignores(
                     results.get("json_data", []), ignore_entries)
+                # Which waivers actually applied, for the audit log: the
+                # count alone cannot prove what was suppressed.
+                ignored_ids = {entry['id'].upper() for entry in ignore_entries}
+                waived_ids = sorted({
+                    str(finding.get("VulnerabilityID", ""))
+                    for finding in results.get("json_data", [])
+                    if str(finding.get("VulnerabilityID", "")).upper()
+                    in ignored_ids
+                })
+                results["waived_ids"] = waived_ids
+                _AUDIT_STATE["waivers"] = {
+                    "count": suppressed_count,
+                    "ids": waived_ids,
+                    "configured_ids": [
+                        entry['id'] for entry in ignore_entries
+                    ],
+                    "ignore_file": ignore_path,
+                }
                 if suppressed_count:
                     results["json_data"] = kept_findings
                     # Recorded so the reports and JSON payload can state that
@@ -613,6 +811,7 @@ def main() -> None:
 
             # Calculate security score
             scanner.analysis_score = scanner.get_security_score(results)
+            _AUDIT_STATE["score"] = scanner.analysis_score
 
             # Cross-service exploit chains. Detected by rules over the compose
             # topology, so the flagship output works with --scan-only, offline,
@@ -635,6 +834,8 @@ def main() -> None:
                 ai_findings, ai_ok = _run_ai_correlation(
                     output, ai_file_content, ai_file_type, results, compose_data
                 )
+                if ai_ok is False:
+                    _AUDIT_STATE["error"] = "AI analysis failed"
                 if ai_findings:
                     results["ai_findings"] = ai_findings
 
@@ -679,6 +880,10 @@ def main() -> None:
             # than a clean one.
             if args.incomplete_policy == "fail" and (results.get("completeness") or {}).get("has_detection_gap"):
                 scan_ok = False
+                if not _AUDIT_STATE.get("error"):
+                    _AUDIT_STATE["error"] = (
+                        "Scan incomplete and --incomplete-policy is 'fail'"
+                    )
 
             if args.json_stdout:
                 _print_json_results(results, scanner, report_paths)
@@ -689,15 +894,24 @@ def main() -> None:
             # --fix runs last, after the user has seen what was found: the
             # changes only make sense in the context of the findings above.
             if args.fix:
-                fix_applied = _apply_autofix(output, args, results)
+                fix_applied, fix_info = _apply_autofix(output, args, results)
+                _AUDIT_STATE["fix"] = fix_info
                 if fix_applied is False:
                     scan_ok = False
+                    if not _AUDIT_STATE.get("error"):
+                        _AUDIT_STATE["error"] = (
+                            "Automatic fixes could not be applied"
+                        )
 
             if failed_services:
                 total = results.get("total_services")
                 scope = (f"{len(failed_services)} of {total}"
                          if isinstance(total, int) and total > 0
                          else f"{len(failed_services)}")
+                _AUDIT_STATE["error"] = (
+                    f"{scope} service(s) could not be scanned: "
+                    f"{', '.join(failed_services)}"
+                )
                 output.error(
                     f"{scope} service(s) could not be scanned: "
                     f"{', '.join(failed_services)}. Results cover the compose "
@@ -730,12 +944,15 @@ def main() -> None:
 
         except ValueError as e:
             # Expected, actionable failures (missing image, missing tools, bad input).
+            _AUDIT_STATE["error"] = str(e)
             output.error(str(e))
             scan_ok = False
         except ImportError as e:
+            _AUDIT_STATE["error"] = f"Scanner modules not found - {e}"
             output.error(f"Scanner modules not found - {e}")
             sys.exit(3)
         except Exception as e:
+            _AUDIT_STATE["error"] = f"Scanner failed: {e}"
             output.error(f"Scanner failed: {e}")
             scan_ok = False
 
@@ -760,8 +977,10 @@ def main() -> None:
 def _apply_autofix(output, args, results):
     """Apply the safe subset of the fix plan to the Dockerfile.
 
-    Returns True on success, False when the run should be treated as failed, and
-    None when there was nothing to do. Refuses to edit a file with uncommitted
+    Returns ``(status, info)``: status is True on success, False when the run
+    should be treated as failed, and None when there was nothing to do; info
+    describes the outcome for the audit log (files edited and the findings
+    count before and after). Refuses to edit a file with uncommitted
     changes unless --force: git is the real undo, so the tool makes sure git is
     in a position to help.
     """
@@ -771,13 +990,24 @@ def _apply_autofix(output, args, results):
     findings = results.get("json_data") or []
     plan = remediation.build_plan(findings, dockerfile)
 
+    before = len(results.get("dockerfile_findings") or [])
+    info = {
+        "status": "no_changes",
+        "dry_run": bool(args.dry_run),
+        "files_edited": [],
+        "findings_before": before,
+        "findings_after": None,
+        "edits_applied": 0,
+        "rules": [],
+    }
+
     applicable, needs_review = autofix.plan_edits(plan)
     if not applicable:
         output.section("Automatic fixes")
         output.info("No automatically applicable changes for this Dockerfile.")
         for edit in needs_review[:5]:
             output.detail(f"  - {edit.get('instruction')} ({edit.get('reason')})")
-        return None
+        return None, info
 
     if not args.dry_run and not args.force:
         dirty = autofix.working_tree_is_dirty(dockerfile)
@@ -788,10 +1018,10 @@ def _apply_autofix(output, args, results):
                 f"--force to edit anyway."
             )
             output.detail("  Preview the changes without writing: --fix --dry-run")
-            return False
+            info["status"] = "refused_dirty_working_tree"
+            return False, info
 
     output.section("Automatic fixes")
-    before = len(results.get("dockerfile_findings") or [])
 
     try:
         result = autofix.apply_to_dockerfile(
@@ -799,16 +1029,23 @@ def _apply_autofix(output, args, results):
         )
     except OSError as exc:
         output.error(f"Could not apply fixes to {dockerfile}: {exc}")
-        return False
+        info["status"] = "failed"
+        return False, info
 
     if not result.applied:
         output.info("Nothing to change: the applicable fixes are already in place.")
-        return None
+        return None, info
+
+    info["edits_applied"] = len(result.applied)
+    info["rules"] = sorted(
+        {edit.get("rule") for edit in result.applied if edit.get("rule")}
+    )
 
     if args.dry_run:
+        info["status"] = "dry_run"
         output.fix_diff(result.diff(os.path.basename(dockerfile)), result.applied,
                         result.skipped, dry_run=True)
-        return True
+        return True, info
 
     result.findings_before = before
     result.findings_after = autofix.rescan(dockerfile, offline=bool(args.offline))
@@ -816,7 +1053,10 @@ def _apply_autofix(output, args, results):
                     result.skipped, dry_run=False,
                     backup_path=result.backup_path,
                     before=result.findings_before, after=result.findings_after)
-    return True
+    info["status"] = "applied"
+    info["files_edited"] = [dockerfile]
+    info["findings_after"] = result.findings_after
+    return True, info
 
 
 def _load_compose_topology(compose_path):
