@@ -41,7 +41,7 @@ from datetime import datetime, timedelta, timezone
 
 from shepherd_prs import BOT_LOGIN, gh
 
-MODEL = "claude-opus-5-5"
+MODEL = "claude-sonnet-5-5"
 OPEN_LABELS = {"good first issue", "help wanted"}
 GSOC_LABEL = "gsoc-2027"
 NEW_LIMIT = 1
