@@ -39,6 +39,15 @@ docker run --rm -v "$PWD:/github/workspace" \
   owasp/docksec:2026.12.25
 ```
 
+Check that everything is in place:
+
+```bash
+docksec doctor
+```
+
+It lists each problem (scanners, Docker access, API key, results directory,
+config files) with how to fix it, and exits `1` if any check fails.
+
 ## First scan
 
 ```bash
