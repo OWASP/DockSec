@@ -4,6 +4,8 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+## 2026.12.25
+
 ### Added
 
 - **DockSec has a documentation site, configured for
