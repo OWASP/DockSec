@@ -34,25 +34,35 @@ def find_default_ignore_file(directory: Optional[str] = None) -> Optional[str]:
     return path if os.path.isfile(path) else None
 
 
-def load_ignore_file(path: str) -> Tuple[List[Dict], List[str]]:
+class IgnoreFileError(Exception):
+    """The ignore file as a whole could not be used."""
+
+
+def load_ignore_file(path: str, strict: bool = False) -> Tuple[List[Dict], List[str]]:
     """Load and validate an ignore file.
 
     Returns (active_entries, warnings). Malformed or expired entries are
-    dropped and reported as warnings rather than failing the scan.
+    dropped and reported as warnings rather than failing the scan. With
+    strict=True, a file that cannot be used at all raises IgnoreFileError.
     """
     from ruamel.yaml import YAML
+
+    def unusable(message: str) -> Tuple[List[Dict], List[str]]:
+        if strict:
+            raise IgnoreFileError(message)
+        return [], [message]
 
     warnings: List[str] = []
     try:
         with open(path, 'r', encoding='utf-8') as f:
             data = YAML(typ='safe').load(f)
     except FileNotFoundError:
-        return [], [f"Ignore file not found: {path}"]
+        return unusable(f"Ignore file not found: {path}")
     except Exception as e:
-        return [], [f"Failed to parse ignore file {path}: {e}"]
+        return unusable(f"Failed to parse ignore file {path}: {e}")
 
     if not isinstance(data, dict) or not isinstance(data.get('ignores'), list):
-        return [], [f"Ignore file {path} must contain a top-level 'ignores' list"]
+        return unusable(f"Ignore file {path} must contain a top-level 'ignores' list")
 
     active: List[Dict] = []
     for i, entry in enumerate(data['ignores'], start=1):
