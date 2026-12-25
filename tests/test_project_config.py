@@ -86,6 +86,12 @@ class TestSchemaValidation:
         with pytest.raises(ValidationError):
             DocksecFileConfig(rules={"disabeld": ["x"]})
 
+    def test_removed_skip_ai_scoring_key_is_rejected(self):
+        """The key was removed with the flag; a stale config must not scan silently."""
+        with pytest.raises(ValidationError) as exc:
+            DocksecFileConfig(skip_ai_scoring=True)
+        assert "skip_ai_scoring" in str(exc.value)
+
 
 class TestLoading:
     def test_loads_a_full_config(self, tmp_path):
@@ -134,6 +140,12 @@ class TestLoading:
         assert "severty: unknown setting" in message
         assert "fail_on" in message
         assert path in message
+
+    def test_removed_skip_ai_scoring_key_names_the_key(self, tmp_path):
+        path = write(tmp_path / ".docksec.yml", "skip_ai_scoring: true\n")
+        with pytest.raises(ConfigFileError) as exc:
+            load_config_file(path)
+        assert "skip_ai_scoring: unknown setting" in str(exc.value)
 
 
 class TestDiscovery:
@@ -211,7 +223,7 @@ class TestMergeIntoArgs:
         defaults = {
             "no_config": False, "config_file": None, "severity": None, "fail_on": None,
             "output_dir": None, "ignore_file": None, "baseline": None, "offline": None,
-            "skip_ai_scoring": None, "no_redact": None, "no_cache": None, "format": None,
+            "no_redact": None, "no_cache": None, "format": None,
         }
         defaults.update(overrides)
         return argparse.Namespace(**defaults)

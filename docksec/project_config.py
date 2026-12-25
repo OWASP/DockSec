@@ -116,10 +116,6 @@ class DocksecFileConfig(BaseModel):
         default=None,
         description="Run without network access; skips the AI pass and Docker Scout.",
     )
-    skip_ai_scoring: bool | None = Field(
-        default=None,
-        description="Use local scoring only, without an LLM scoring call.",
-    )
     no_redact: bool | None = Field(
         default=None,
         description="Do not mask secret-looking values before the AI call.",

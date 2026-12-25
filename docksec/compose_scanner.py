@@ -381,10 +381,9 @@ class ComposeScanner:
         return self.data.get('services', {})
 
 class ComposeOrchestrator:
-    def __init__(self, compose_path: str, scan_only: bool = False, skip_ai_scoring: bool = False, offline: bool = False):
+    def __init__(self, compose_path: str, scan_only: bool = False, offline: bool = False):
         self.compose_path = compose_path
         self.scan_only = scan_only
-        self.skip_ai_scoring = skip_ai_scoring
         self.offline = offline
         self.scanner = ComposeScanner(compose_path)
         
@@ -447,7 +446,6 @@ class ComposeOrchestrator:
                     dockerfile_path=dockerfile_path,
                     image_name=image_name,
                     scan_only=self.scan_only,
-                    skip_ai_scoring=self.skip_ai_scoring,
                     offline=self.offline
                 )
                 
