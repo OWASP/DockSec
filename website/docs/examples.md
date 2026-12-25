@@ -24,7 +24,7 @@ docksec examples/dockerfile/Dockerfile.node-insecure --scan-only
 | `Dockerfile.python-hardened` | none | - |
 | `Dockerfile.java-insecure` | 2 CRITICAL, 1 HIGH, 3 MEDIUM, 2 LOW | DS031, DS026, DS029, DL3008, DL3009 |
 | `Dockerfile.java-hardened` | none | - |
-| `Dockerfile.golang-multistage` | 1 LOW | DS026 |
+| `Dockerfile.golang-multistage` | 2 LOW | DS026, DL3066 |
 | `Dockerfile.buildkit-secrets` | none | - |
 
 Two of these are worth a second look:
