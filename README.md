@@ -78,9 +78,12 @@ Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-re
 
 ## What you get
 
-- **Priority, not volume.** CVEs are ranked by severity and
-  [EPSS](https://www.first.org/epss/) exploitation likelihood, so the handful
-  being exploited now come first.
+- **Priority, not volume.** CVEs in CISA's
+  [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
+  of known-exploited vulnerabilities are always Fix Now; the rest are ranked
+  by severity and [EPSS](https://www.first.org/epss/) exploitation
+  likelihood, so the handful being exploited now come first. `--no-kev`
+  turns the KEV lookup off.
 - **Exploit chains.** Compose findings that combine into one attack path, such
   as a published port on a service that mounts the Docker socket, are reported
   as a single chain with the one change that breaks it.

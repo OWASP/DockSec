@@ -39,7 +39,7 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
                [--output-dir DIR] [--json] [--sarif] [--sbom]
                [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
-               [--dry-run] [--force] [--no-epss]
+               [--dry-run] [--force] [--no-epss] [--no-kev]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
@@ -97,6 +97,9 @@ options:
   --no-epss             Skip the EPSS exploitation-likelihood lookup and rank
                         findings by severity alone (only CVE IDs are ever
                         sent; implied by --offline)
+  --no-kev              Skip the CISA KEV known-exploited lookup (only the
+                        public feed is downloaded, nothing about the scan is
+                        sent; --offline uses the cached feed only)
   --incomplete-policy {warn,fail}
                         What to do when a scanner could not run: 'warn'
                         reports the gap and continues (default), 'fail' exits

@@ -245,6 +245,7 @@ DockSec/
 │   ├── compose_scanner.py    # Compose rules and per-service scans
 │   ├── chains.py             # Cross-service exploit chains (rule-based)
 │   ├── epss.py               # EPSS lookups and priority tiers
+│   ├── kev.py                # CISA KEV known-exploited signal
 │   ├── completeness.py       # What a scan could not determine
 │   ├── remediation.py        # Fix plan: upgrade commands and file edits
 │   ├── autofix.py            # --fix
