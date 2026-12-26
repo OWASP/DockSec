@@ -81,7 +81,7 @@ class ScanResultsCache:
             del self.cache[key]
             self._save_cache()
             return None
-        return entry
+        return copy.deepcopy(entry)
 
     def set(self, image_id: str, results: Dict, severity: str = "CRITICAL,HIGH", extra: str = "") -> None:
         """Cache scan results for an image scanned at a given severity."""
@@ -90,7 +90,7 @@ class ScanResultsCache:
             "image": image_id,
             "severity": severity,
             "timestamp": datetime.now().isoformat(),
-            "results": results
+            "results": copy.deepcopy(results)
         }
         self._save_cache()
     
@@ -679,21 +679,70 @@ class DockerSecurityScanner:
         return filtered_vulnerabilities
     
     def _license_policy(self, name: str) -> str:
-        # Exact SPDX matching: case and -only/-or-later suffixes matter.
-        if name in getattr(self, "license_deny", ()):
+        # Exact SPDX identifiers (case/-only/-or-later matter), evaluated
+        # as an expression: AND/WITH means every component applies, OR
+        # means the recipient may choose, so a denied alternative only
+        # denies when every alternative is denied.
+        def evaluate(policy):
+            tokens = re.findall(r"\(|\)|[^\s()]+", name)
+            pos = 0
+            def parse_or():
+                nonlocal pos
+                value = parse_and()
+                while pos < len(tokens) and tokens[pos] == "OR":
+                    pos += 1
+                    value = value and parse_and()
+                return value
+            def parse_and():
+                nonlocal pos
+                value = parse_atom()
+                while pos < len(tokens) and tokens[pos] in ("AND", "WITH"):
+                    op = tokens[pos]; pos += 1
+                    rhs = parse_atom()
+                    if op == "AND":
+                        value = value or rhs
+                return value
+            def parse_atom():
+                nonlocal pos
+                if pos >= len(tokens):
+                    return False
+                tok = tokens[pos]; pos += 1
+                if tok == "(":
+                    value = parse_or()
+                    if pos < len(tokens) and tokens[pos] == ")":
+                        pos += 1
+                    return value
+                return tok in policy
+            return parse_or() and pos == len(tokens)
+        if evaluate(getattr(self, "license_deny", ())):
             return "deny"
-        if name in getattr(self, "license_warn", ()):
+        if evaluate(getattr(self, "license_warn", ())):
             return "warn"
         return "allow"
 
     def _extract_licenses(self, scan_results: Dict) -> List[Dict]:
         entries = []
-        for result in scan_results.get("Results", []) or []:
+        seen = set()
+        results = scan_results.get("Results")
+        if not isinstance(results, list):
+            raise ValueError("Trivy licence output has no Results list")
+        for result in results:
+            if not isinstance(result, dict):
+                raise ValueError("Trivy licence result was not an object")
             target = result.get("Target", "")
-            for item in result.get("Licenses", []) or []:
+            licenses = result.get("Licenses") or []
+            if not isinstance(licenses, list):
+                raise ValueError("Trivy Licenses was not a list")
+            for item in licenses:
+                if not isinstance(item, dict):
+                    raise ValueError("Trivy licence entry was not an object")
                 name = str(item.get("Name") or "").strip()
                 if not name:
                     continue
+                key = (name, item.get("PkgName"), item.get("FilePath"), target)
+                if key in seen:
+                    continue
+                seen.add(key)
                 entries.append({
                     "Name": name,
                     "Policy": self._license_policy(name),
@@ -841,9 +890,16 @@ class DockerSecurityScanner:
         cmd = [
             "trivy", "image", "-f", "json", "--scanners", "license",
             "--no-progress", "--skip-version-check",
+            # Pin every input that could filter licences before policy
+            # runs: ambient trivy.yaml/.trivyignore/TRIVY_* severity or
+            # ignored-licence settings must not silently unenforce it.
+            "--config", "", "--ignorefile", "",
+            "--severity", "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
+            "--timeout", "10m",
         ]
         if getattr(self, "offline", False):
-            cmd += ["--offline-scan", "--skip-db-update"]
+            cmd += ["--offline-scan", "--skip-db-update",
+                    "--skip-java-db-update"]
         cmd.append(self.image_name)
         try:
             result = subprocess.run(
@@ -855,7 +911,7 @@ class DockerSecurityScanner:
         except (OSError, subprocess.SubprocessError) as exc:
             return self._license_scan_failed(str(exc))
         if result.returncode != 0:
-            detail = (result.stderr or "").strip()[:200] or f"exit {result.returncode}"
+            detail = (result.stderr or "").strip()[-500:] or f"exit {result.returncode}"
             return self._license_scan_failed(detail)
         if not (result.stdout or "").strip():
             return self._license_scan_failed("Trivy produced no licence output")
@@ -865,7 +921,10 @@ class DockerSecurityScanner:
             return self._license_scan_failed(f"could not parse Trivy licence output: {exc}")
         if not isinstance(payload, dict):
             return self._license_scan_failed("Trivy licence output was not a JSON object")
-        entries = self._extract_licenses(payload)
+        try:
+            entries = self._extract_licenses(payload)
+        except ValueError as exc:
+            return self._license_scan_failed(str(exc))
         # The summary always reports every licence found; the denied
         # findings are HIGH, so they honour --severity like every other
         # finding: --severity CRITICAL excludes them from json_data (and
@@ -890,12 +949,13 @@ class DockerSecurityScanner:
         ):
             return ""
         origin = "explicit" if getattr(self, "licenses_explicit", False) else "config"
-        return (
-            f"licenses:{origin}:"
-            + ",".join(getattr(self, "license_deny", ()))
-            + "|"
-            + ",".join(getattr(self, "license_warn", ()))
-        )
+        policy = json.dumps({
+            "origin": origin,
+            "deny": sorted(getattr(self, "license_deny", ())),
+            "warn": sorted(getattr(self, "license_warn", ())),
+            "offline": bool(getattr(self, "offline", False)),
+        }, sort_keys=True)
+        return "licenses:" + hashlib.sha256(policy.encode()).hexdigest()
 
     def _cached_licenses_replayable(self, results: Dict) -> bool:
         """Whether a cache hit may stand in for this run's licence scan.
@@ -914,7 +974,7 @@ class DockerSecurityScanner:
         if not isinstance(license_scan, dict):
             return False
         return (
-            license_scan.get('success') is not False
+            license_scan.get('success') is True
             and not license_scan.get('skipped')
         )
 
@@ -940,6 +1000,16 @@ class DockerSecurityScanner:
         
         # Validate severity input
         severity = self._validate_severity(severity)
+        if getattr(self, "licenses_enabled", False):
+            # Fail closed until _scan_licenses actually runs: a vuln-scan
+            # failure before it must never record licence success or
+            # replay a previous scan's licence state.
+            self.last_licenses = []
+            self.last_license_findings = []
+            self.last_license_scan_failed = True
+            self.last_license_error = "licence scan did not run"
+            self.last_license_scan_skipped = False
+            self.last_license_note = None
         logger.info(f"Starting Trivy JSON scan for image: {self.image_name}")
         
         try:

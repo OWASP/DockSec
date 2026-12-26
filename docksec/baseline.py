@@ -17,7 +17,9 @@ def fingerprint(vuln: Dict) -> str:
     vuln_id = str(vuln.get("VulnerabilityID") or "UNKNOWN")
     target = str(vuln.get("Target") or "")
     pkg = str(vuln.get("PkgName") or "")
-    return f"{vuln_id}|{target}|{pkg}"
+    license_name = str(vuln.get("License") or "")
+    base = f"{vuln_id}|{target}|{pkg}"
+    return f"{base}|{license_name}" if license_name else base
 
 
 def load_baseline(path: str) -> List[str]:

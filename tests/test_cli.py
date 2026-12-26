@@ -865,7 +865,7 @@ class TestBaselineGate(unittest.TestCase):
         self.addCleanup(self._tmpdir.cleanup)
         self.baseline_path = os.path.join(self._tmpdir.name, 'baseline.json')
 
-    def _run_image_only_with(self, findings, extra_argv=None):
+    def _run_image_only_with(self, findings, extra_argv=None, extra_results=None):
         from docksec.cli import main
 
         argv = ['docksec', '--image-only', '-i', 'test:latest'] + (extra_argv or [])
@@ -881,6 +881,7 @@ class TestBaselineGate(unittest.TestCase):
                 'dockerfile_scan': {'skipped': True},
                 'image_scan': {'skipped': False},
                 'scan_mode': 'image_only',
+                **(extra_results or {}),
             }
             scanner.get_security_score.return_value = 80.0
             scanner.generate_all_reports.return_value = {'json': 'x'}
@@ -926,6 +927,19 @@ class TestBaselineGate(unittest.TestCase):
             ["CRITICAL"], ['--baseline', self.baseline_path, '--fail-on', 'critical']
         )
         self.assertEqual(code, 1)
+
+    def test_update_baseline_skipped_when_license_scan_failed(self):
+        # Existing baseline must survive a transient licence failure.
+        with open(self.baseline_path, 'w') as f:
+            json.dump({'fingerprints': ['keep|me|pkg']}, f)
+        code = self._run_image_only_with(
+            [],
+            ['--baseline', self.baseline_path, '--update-baseline', '--licenses'],
+            extra_results={'license_scan': {'success': False, 'error': 'boom'}},
+        )
+        self.assertEqual(code, 3)
+        with open(self.baseline_path) as f:
+            self.assertEqual(json.load(f)['fingerprints'], ['keep|me|pkg'])
 
     def test_fail_on_without_baseline_gates_normally(self):
         code = self._run_image_only_with(["CRITICAL"], ['--fail-on', 'critical'])

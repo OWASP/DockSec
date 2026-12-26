@@ -646,7 +646,7 @@
                     {% endfor %}
                     </tbody>
                 </table></div>
-                {% else %}<p>No licences reported.</p>{% endif %}
+                {% elif license_scan and license_scan.success is sameas false %}<p>Licence scan failed: {{ license_scan.error or 'unknown error' }}</p>{% elif license_scan and license_scan.skipped %}<p>Licence scan skipped: {{ license_scan.note or 'no image was scanned' }}</p>{% else %}<p>No licences reported.</p>{% endif %}
             </div>
             {% endif %}
         </div>

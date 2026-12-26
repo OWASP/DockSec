@@ -737,7 +737,7 @@ def main() -> None:
 
             # --fix runs last, after the user has seen what was found: the
             # changes only make sense in the context of the findings above.
-            if args.fix:
+            if args.fix and scan_ok:
                 fix_applied = _apply_autofix(output, args, results)
                 if fix_applied is False:
                     scan_ok = False
@@ -754,10 +754,19 @@ def main() -> None:
                 )
 
             # --update-baseline: snapshot current findings and skip gating.
+            # Never write it from an incomplete scan: a failed licence (or
+            # any) scan has findings missing, so the baseline would silently
+            # narrow and the next gated run would treat them as new.
             if args.update_baseline:
-                from docksec import baseline as baseline_mod
-                baseline_mod.save_baseline(args.baseline, results)
-                output.info(f"Baseline written to {args.baseline}")
+                if scan_ok:
+                    from docksec import baseline as baseline_mod
+                    baseline_mod.save_baseline(args.baseline, results)
+                    output.info(f"Baseline written to {args.baseline}")
+                else:
+                    output.error(
+                        "Baseline not written: the scan did not complete, "
+                        "so its findings are incomplete."
+                    )
 
             # --fail-on gate: flag findings at or above the chosen threshold.
             # With --baseline (and not --update-baseline), only findings not

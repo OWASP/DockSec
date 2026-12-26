@@ -123,6 +123,7 @@ class ReportGenerator:
         
         if "licenses" in results:
             report_data["licenses"] = results["licenses"]
+            report_data["license_scan"] = results.get("license_scan")
 
         # Add AI findings if available
         if "ai_findings" in results:
@@ -358,15 +359,16 @@ class ReportGenerator:
     @staticmethod
     def _sarif_rule(rule_id: str, vuln: Dict) -> Dict:
         """Build the SARIF rule (reportingDescriptor) for one finding type."""
+        is_license = str(vuln.get("Source") or "") == "trivy-license"
         rule = {
             "id": rule_id,
             "name": rule_id,
-            "shortDescription": {"text": vuln.get("Title") or rule_id},
-            "fullDescription": {"text": vuln.get("Description") or vuln.get("Title") or rule_id},
+            "shortDescription": {"text": "Denied licence" if is_license else (vuln.get("Title") or rule_id)},
+            "fullDescription": {"text": "A package licence is denied by the DockSec licence policy." if is_license else (vuln.get("Description") or vuln.get("Title") or rule_id)},
             "defaultConfiguration": {"level": ReportGenerator._sarif_level(vuln.get("Severity"))},
             "properties": {"security-severity": ReportGenerator._sarif_security_severity(vuln)},
         }
-        primary_url = vuln.get("PrimaryURL")
+        primary_url = None if is_license else vuln.get("PrimaryURL")
         if primary_url:
             rule["helpUri"] = primary_url
         if str(vuln.get("Source") or "") == "trivy-license":
@@ -391,7 +393,12 @@ class ReportGenerator:
         if region:
             location["physicalLocation"]["region"] = region
 
+        import hashlib as _hashlib
+        fingerprint = _hashlib.sha256(
+            f"{rule_id}|{vuln.get('Target')}|{vuln.get('PkgName')}|{vuln.get('License') or ''}".encode()
+        ).hexdigest()
         result = {
+            "partialFingerprints": {"docksec/v1": fingerprint},
             "ruleId": rule_id,
             "level": ReportGenerator._sarif_level(vuln.get("Severity")),
             "message": {"text": message},
@@ -834,7 +841,7 @@ class ReportGenerator:
                 severity_counts=severity_counts,
                 suppressed_count=results.get("suppressed_count"),
                 ignore_file=results.get("ignore_file"),
-                licenses=results.get("licenses"),
+                licenses=results.get("licenses"), license_scan=results.get("license_scan"),
             )
 
             # Save the HTML file
@@ -965,17 +972,24 @@ class ReportGenerator:
             licenses = results.get("licenses")
             if licenses is not None:
                 lines.extend(["", "## Licences", ""])
+                license_scan = results.get("license_scan") or {}
+                if license_scan.get("success") is False:
+                    lines.append(f"Licence scan failed: {license_scan.get('error') or 'unknown error'}")
+                elif license_scan.get("skipped"):
+                    lines.append(f"Licence scan skipped: {license_scan.get('note') or 'no image was scanned'}")
                 if not licenses:
-                    lines.append("No licences reported.")
+                    if license_scan.get("success") is not False and not license_scan.get("skipped"):
+                        lines.append("No licences reported.")
                 else:
-                    lines.append("| Licence | Policy | Count | Packages |")
-                    lines.append("|---------|--------|-------|----------|")
+                    lines.append("| Licence | Policy | Count | Packages | Service |")
+                    lines.append("|---------|--------|-------|----------|---------|")
                     for item in licenses:
                         lines.append(
                             f"| {self._escape_markdown(item.get('Name'))} "
                             f"| {self._escape_markdown(item.get('Policy'))} "
                             f"| {item.get('Count', 0)} "
-                            f"| {self._escape_markdown(', '.join(item.get('Packages') or []))} |"
+                            f"| {self._escape_markdown(', '.join(item.get('Packages') or []))} "
+                            f"| {self._escape_markdown(item.get('Service') or '')} |"
                         )
 
             with open(output_file, "w", encoding="utf-8") as f:

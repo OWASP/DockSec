@@ -121,6 +121,11 @@ class LicensesConfig(BaseModel):
             identifier = str(item).strip()
             if not identifier:
                 raise ValueError("licence identifiers must not be empty")
+            if any(c in identifier for c in " ,|()"):
+                raise ValueError(
+                    "licence identifiers are single SPDX identifiers, "
+                    f"not expressions: {identifier!r}"
+                )
             if identifier not in cleaned:
                 cleaned.append(identifier)
         return cleaned

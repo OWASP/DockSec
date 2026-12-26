@@ -1,3 +1,4 @@
+import copy
 import os
 from typing import Dict, List, Any
 from pathlib import Path
@@ -404,8 +405,14 @@ class ComposeOrchestrator:
                 'image_name': "N/A",
                 'dockerfile_path': self.compose_path,
                 'scan_mode': 'compose',
-                'failed_services': [],
-                'total_services': 0
+                'failed_services': [{'service': '(compose file)', 'reason': 'Failed to parse compose file'}],
+                'total_services': 0,
+                **({'licenses': [], 'license_scan': {
+                    'success': False, 'skipped': False,
+                    'skipped_services': [],
+                    'error': 'compose file could not be parsed; licence policy was not enforced',
+                    'note': None,
+                }} if self.licenses_enabled else {}),
             }
             
         compose_findings = self.scanner.scan()
@@ -416,6 +423,11 @@ class ComposeOrchestrator:
         license_skipped_services = []
         
         services = self.scanner.get_services()
+        if self.licenses_enabled and not services:
+            if self.licenses_explicit:
+                license_failures.append("no services with an image were scanned (--licenses requires an image)")
+            else:
+                license_notes.append("skipped: no services with an image were scanned")
         
         dockerfile_outputs = []
         image_outputs = []
@@ -435,6 +447,14 @@ class ComposeOrchestrator:
         
         for service_name, config in services.items():
             if not isinstance(config, dict):
+                if self.licenses_enabled:
+                    if self.licenses_explicit:
+                        license_failures.append(f"{service_name}: no image was scanned (--licenses requires an image)")
+                        all_success = False
+                        add_failed(service_name, "Licence scan failed")
+                    else:
+                        license_skipped_services.append(service_name)
+                        license_notes.append(f"{service_name}: skipped, no image was scanned")
                 continue
                 
             dockerfile_path = None
@@ -459,6 +479,14 @@ class ComposeOrchestrator:
                     dockerfile_path = None
                     
             if not dockerfile_path and not image_name:
+                if self.licenses_enabled:
+                    if self.licenses_explicit:
+                        license_failures.append(f"{service_name}: no image was scanned (--licenses requires an image)")
+                        all_success = False
+                        add_failed(service_name, "Licence scan failed")
+                    else:
+                        license_skipped_services.append(service_name)
+                        license_notes.append(f"{service_name}: skipped, no image was scanned")
                 continue
                 
             logger.info(f"Scanning service {service_name} (Dockerfile: {dockerfile_path}, Image: {image_name})")
@@ -544,7 +572,7 @@ class ComposeOrchestrator:
                         )
                 if self.licenses_enabled and res is not None:
                     for item in res.get('licenses', []):
-                        tagged = dict(item)
+                        tagged = copy.deepcopy(item)
                         tagged['Service'] = service_name
                         all_licenses.append(tagged)
                     if (res.get('license_scan') or {}).get('skipped'):
@@ -564,6 +592,8 @@ class ComposeOrchestrator:
                 logger.error(f"Failed to scan service {service_name}: {e}")
                 all_success = False
                 add_failed(service_name, str(e))
+                if self.licenses_enabled:
+                    license_failures.append(f"{service_name}: {e}")
                 
         from datetime import datetime
         return {
@@ -587,8 +617,7 @@ class ComposeOrchestrator:
             **({'licenses': all_licenses,
                 'license_scan': {
                     'success': not license_failures,
-                    'skipped': bool(license_skipped_services)
-                    and not all_licenses and not license_failures,
+                    'skipped': bool(license_skipped_services),
                     'skipped_services': license_skipped_services,
                     'error': "; ".join(license_failures) or None,
                     'note': "; ".join(license_notes) or None,

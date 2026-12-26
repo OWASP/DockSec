@@ -368,8 +368,6 @@ def test_license_cache_key_distinguishes_explicit_from_config():
     scanner.licenses_explicit = True
     explicit_key = scanner._license_cache_extra()
     assert config_key != explicit_key
-    assert "explicit" in explicit_key
-    assert "config" in config_key
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -415,7 +413,6 @@ def test_skipped_license_result_never_replayed_or_cached(explicit):
     get_extra = scanner.cache.get.call_args.kwargs["extra"]
     set_extra = scanner.cache.set.call_args.kwargs["extra"]
     assert get_extra == set_extra == scanner._license_cache_extra()
-    assert ("explicit" in get_extra) is explicit
 
     # And a skipped outcome is never written to the cache in the first
     # place, so there is nothing stale to replay later.
@@ -441,3 +438,33 @@ def test_skipped_license_result_never_replayed_or_cached(explicit):
     results = skipped.run_image_only_scan()
     assert results["license_scan"]["skipped"] is True
     skipped.cache.set.assert_not_called()
+
+
+def test_compound_spdx_expressions():
+    scanner = make_scanner()
+    assert scanner._license_policy("MIT AND AGPL-3.0-only") == "deny"
+    assert scanner._license_policy("(AGPL-3.0-only)") == "deny"
+    assert scanner._license_policy("AGPL-3.0-only WITH Classpath-exception-2.0") == "deny"
+    assert scanner._license_policy("AGPL-3.0-only OR MIT") == "allow"
+
+
+def test_baseline_fingerprint_includes_licence():
+    from docksec.baseline import fingerprint
+    base = {"VulnerabilityID": "DOCKSEC-LICENSE-DENIED", "Target": "t", "PkgName": "p"}
+    assert fingerprint({**base, "License": "AGPL-3.0-only"}) != fingerprint({**base, "License": "GPL-3.0-only"})
+
+
+def test_malformed_licence_payload_fails_closed():
+    scanner = make_scanner()
+    with pytest.raises(ValueError):
+        scanner._extract_licenses({"SchemaVersion": 2})
+    with pytest.raises(ValueError):
+        scanner._extract_licenses({"Results": [{"Licenses": ["MIT"]}]})
+
+
+def test_cache_key_no_separator_collision():
+    scanner = make_scanner()
+    scanner.license_deny = ("A,B",); scanner.license_warn = ()
+    a = scanner._license_cache_extra()
+    scanner.license_deny = ("A", "B")
+    assert a != scanner._license_cache_extra()

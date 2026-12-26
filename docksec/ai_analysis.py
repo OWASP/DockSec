@@ -263,6 +263,20 @@ def build_context(
     if topology:
         sections += ["", "=== SERVICE TOPOLOGY ===", topology]
 
+    licenses = results.get("licenses") or []
+    if licenses or results.get("license_scan"):
+        lines = [
+            f"- {item.get('Name')}: policy={item.get('Policy')} "
+            f"count={item.get('Count')} packages={', '.join(item.get('Packages') or [])}"
+            for item in licenses
+        ]
+        scan = results.get("license_scan") or {}
+        if scan.get("success") is False:
+            lines.append(f"Licence scan FAILED: {scan.get('error')}")
+        elif scan.get("skipped"):
+            lines.append(f"Licence scan skipped: {scan.get('note')}")
+        sections += ["", "=== LICENCES ===", "\n".join(lines) or "No licences reported."]
+
     compose_findings = _format_compose_findings(findings)
     if compose_findings:
         sections += ["", "=== COMPOSE MISCONFIGURATIONS ===", compose_findings]
