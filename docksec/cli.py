@@ -861,20 +861,16 @@ def _verify_images(output, args, trust_policy, results):
     """
     from docksec import provenance
 
-    if args.compose:
-        output.warn(
-            "--verify-images covers Dockerfile base images and the -i image; "
-            "it does not check the images of a compose file."
-        )
-        return []
-
     output.section("Image signatures")
-    checks = provenance.check_images(
-        None if args.image_only else args.dockerfile,
-        args.image,
-        policy=trust_policy,
-        offline=bool(args.offline),
-    )
+    if args.compose:
+        checks = [provenance.compose_not_covered(args.compose)]
+    else:
+        checks = provenance.check_images(
+            None if args.image_only else args.dockerfile,
+            args.image,
+            policy=trust_policy,
+            offline=bool(args.offline),
+        )
     for check in checks:
         show = {
             provenance.VERIFIED: output.success,

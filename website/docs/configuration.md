@@ -147,8 +147,9 @@ exit code depends on the reason:
 
 - **The check failed**, for example because the registry did not answer or
   `FROM ${BASE}` has no default: the scan is incomplete and exits `3`.
-- **cosign is not installed**: the scan continues and lists a coverage gap. In CI,
-  add `--incomplete-policy fail` so that this exits `3` too.
+- **cosign is not installed, or the scan is of a Compose file**: the scan
+  continues and lists a coverage gap. In CI, add `--incomplete-policy fail` so
+  that this exits `3` too.
 - **`--offline`, an image that was never pushed, or a key-pair signature on an
   image without a policy entry**: a coverage note.
 

@@ -211,7 +211,7 @@ def build(
     # Signature checks that were requested but could not run. A check that was
     # skipped on purpose (--offline, an image that was never pushed) is a
     # coverage note instead.
-    unverified = _unchecked_signatures(results, "failed", "no_cosign")
+    unverified = _unchecked_signatures(results, "failed", "unavailable")
     if unverified:
         completeness.detection_gap(
             "IMAGE_SIGNATURE_NOT_CHECKED",

@@ -50,11 +50,14 @@ SIGNED = "signed"  # signed, but no policy entry covers this image
 UNSIGNED = "unsigned"  # neither a signature nor provenance
 NOT_CHECKED = "not_checked"
 
-# Why an image was not checked. SKIPPED follows from how DockSec was run and is a
-# coverage note. The other two are detection gaps. FAILED also makes the scan
-# exit 3, because a requested check that gave no answer is an incomplete scan.
+# Why an image was not checked:
+# - SKIPPED: nothing to check, or the user asked for no network. A coverage note.
+# - UNAVAILABLE: DockSec cannot do this check here, because cosign is missing or
+#   the scan is of a compose file. A detection gap.
+# - FAILED: the check ran into an error. A detection gap that also makes the scan
+#   exit 3, because a requested check without an answer is an incomplete scan.
 SKIPPED = "skipped"
-NO_COSIGN = "no_cosign"
+UNAVAILABLE = "unavailable"
 FAILED = "failed"
 
 KEY_PAIR = "a key pair instead of an identity"
@@ -446,13 +449,13 @@ def cosign_major_version() -> Optional[int]:
     return int(match.group(1)) if match else 3
 
 
-def _error_line(stderr: str) -> str:
-    """The one line of cosign's output that says what went wrong."""
+def _error_line(stderr: str, tool: str = "cosign") -> str:
+    """The one line of a tool's output that says what went wrong."""
     lines = [line.strip() for line in stderr.splitlines() if line.strip()]
     for line in lines:
         if line.startswith("Error:"):
             return line.removeprefix("Error:").strip()[:300]
-    return lines[-1][:300] if lines else "cosign gave no reason"
+    return lines[-1][:300] if lines else f"{tool} gave no reason"
 
 
 def _check(
@@ -561,12 +564,13 @@ def check_image(
     return result
 
 
-def _registry_digest(image: str) -> Tuple[Optional[str], str]:
-    """The registry digest of a local image, as ``(reference, reason)``.
+def _registry_digest(image: str) -> Tuple[Optional[str], str, str]:
+    """The registry digest of a local image, as ``(reference, reason, kind)``.
 
     Verifying the digest rather than the tag checks the image that was scanned,
     not whatever the tag points to now. An image that was built locally and
-    never pushed has no digest and cannot be signed.
+    never pushed has no digest and cannot be signed, which is a reason to skip
+    it. Not being able to ask Docker is a failure.
     """
     try:
         process = subprocess.run(
@@ -578,17 +582,25 @@ def _registry_digest(image: str) -> Tuple[Optional[str], str]:
             timeout=30,
             shell=False,
         )
-        digests = json.loads(process.stdout or "null") or []
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        logger.debug(f"Could not read the registry digest of {image}: {exc}")
-        digests = []
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"docker could not inspect it: {exc}", FAILED
+    if process.returncode != 0:
+        detail = _error_line(process.stderr or "", "docker")
+        return None, f"docker could not inspect it: {detail}", FAILED
+    try:
+        digests = json.loads(process.stdout) or []
+    except ValueError:
+        return None, "docker returned no usable list of digests for it", FAILED
+
     wanted = canonical_repository(image)
     for digest in digests:
         if canonical_repository(str(digest)) == wanted:
-            return str(digest), ""
-    return None, (
+            return str(digest), "", ""
+    return (
+        None,
         "it has no registry digest under this name, so it was built locally or "
-        "never pushed"
+        "never pushed",
+        SKIPPED,
     )
 
 
@@ -654,13 +666,13 @@ def check_images(
                     reference,
                     line,
                     f"cosign is not installed or does not run ({COSIGN_INSTALL_URL})",
-                    NO_COSIGN,
+                    UNAVAILABLE,
                 )
             )
         elif line is None:
-            pinned, reason = _registry_digest(reference)
+            pinned, reason, kind = _registry_digest(reference)
             if pinned is None:
-                results.append(_skip(reference, line, reason, SKIPPED))
+                results.append(_skip(reference, line, reason, kind))
             else:
                 check = check_image(pinned, policy, major)
                 # Report it under the name the user passed. A digest changes with
@@ -670,6 +682,21 @@ def check_images(
         else:
             results.append(check_image(reference, policy, major, line))
     return results
+
+
+def compose_not_covered(compose_path: str) -> ImageCheck:
+    """The result for a compose scan, whose images are not verified.
+
+    Recorded rather than only printed, so that a trust policy which does not
+    apply to this scan shows up in the reports and as a detection gap.
+    """
+    return _skip(
+        compose_path,
+        None,
+        "the images of a compose file are not verified, only those of a Dockerfile "
+        "and the -i image",
+        UNAVAILABLE,
+    )
 
 
 def to_findings(

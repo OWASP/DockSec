@@ -490,7 +490,7 @@ class TestCheckImages(unittest.TestCase):
     def test_missing_cosign_is_not_a_pass(self):
         checks, fake = self.run_checks("FROM alpine:3.22\n", cosign=None)
         self.assertEqual(fake.calls, [])
-        self.assertEqual(checks[0].reason_kind, provenance.NO_COSIGN)
+        self.assertEqual(checks[0].reason_kind, provenance.UNAVAILABLE)
         self.assertIn("cosign is not installed", checks[0].reason)
         self.assertEqual(provenance.to_findings(checks), [])
 
@@ -534,6 +534,27 @@ class TestCheckImages(unittest.TestCase):
             checks, fake = self._image(digests)
             self.assertEqual(fake.calls, [])
             self.assertEqual(checks[0].reason_kind, provenance.SKIPPED)
+
+    def test_docker_that_cannot_answer_is_a_failure(self):
+        """Otherwise a stopped daemon would look like a locally built image, and
+        the check would be skipped with exit 0."""
+        answers = (
+            FileNotFoundError("docker"),
+            subprocess.TimeoutExpired("docker", 30),
+            subprocess.CompletedProcess(
+                [], 1, "", "Cannot connect to the Docker daemon"
+            ),
+            subprocess.CompletedProcess([], 0, "", ""),
+        )
+        for answer in answers:
+            with (
+                self.subTest(answer=answer),
+                patch("docksec.provenance.subprocess.run", side_effect=[answer]),
+            ):
+                checks, fake = self.run_checks(image="acme/app:1")
+                self.assertEqual(fake.calls, [])
+                self.assertEqual(checks[0].status, provenance.NOT_CHECKED)
+                self.assertEqual(checks[0].reason_kind, provenance.FAILED)
 
 
 class TestFindingsAndCompleteness(unittest.TestCase):
@@ -580,7 +601,7 @@ class TestFindingsAndCompleteness(unittest.TestCase):
         failed, skipped = results(provenance.FAILED), results(provenance.SKIPPED)
         self.assertTrue(completeness.build(failed).has_detection_gap)
         self.assertTrue(
-            completeness.build(results(provenance.NO_COSIGN)).has_detection_gap
+            completeness.build(results(provenance.UNAVAILABLE)).has_detection_gap
         )
         self.assertFalse(completeness.build(skipped).has_detection_gap)
         note = "Image signatures not checked: alpine:3.22 (because)."
@@ -709,6 +730,69 @@ class TestCommandLine(unittest.TestCase):
             "--verify-images", "--incomplete-policy", "fail", cosign=None
         )
         self.assertEqual(code, 3)
+
+    def test_a_policy_that_a_compose_scan_cannot_apply_is_a_gap(self):
+        import contextlib
+        import io
+
+        from docksec import cli
+
+        with tempfile.TemporaryDirectory() as folder:
+            compose = os.path.join(folder, "docker-compose.yml")
+            with open(compose, "w", encoding="utf-8") as handle:
+                handle.write("services:\n  web:\n    image: ghcr.io/acme/app:1\n")
+            config_file = os.path.join(folder, "docksec.yml")
+            with open(config_file, "w", encoding="utf-8") as handle:
+                handle.write(self.POLICY)
+            scan = {
+                "scan_mode": "compose",
+                "json_data": [],
+                "failed_services": [],
+                "image_scan": {"success": True, "skipped": False},
+                "dockerfile_scan": {"success": True, "skipped": True, "output": ""},
+            }
+            for extra, expected in (((), 0), (("--incomplete-policy", "fail"), 3)):
+                argv = [
+                    "docksec",
+                    "--compose",
+                    compose,
+                    "--scan-only",
+                    "--json",
+                    "--no-epss",
+                    "--config",
+                    config_file,
+                    "--output-dir",
+                    folder,
+                    *extra,
+                ]
+                stdout, code = io.StringIO(), 0
+                with (
+                    patch("sys.argv", argv),
+                    patch.dict(os.environ),
+                    patch(
+                        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+                        return_value=[],
+                    ),
+                    patch(
+                        "docksec.compose_scanner.ComposeOrchestrator.run_full_scan",
+                        return_value=json.loads(json.dumps(scan)),
+                    ),
+                    contextlib.redirect_stdout(stdout),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    try:
+                        cli.main()
+                    except SystemExit as exc:
+                        code = exc.code or 0
+                self.assertEqual(code, expected)
+                payload = json.loads(stdout.getvalue())
+                self.assertEqual(
+                    payload["image_signatures"][0]["status"], "not_checked"
+                )
+                gaps = payload["scan_info"]["completeness"]["gaps"]
+                self.assertIn(
+                    "IMAGE_SIGNATURE_NOT_CHECKED", [gap["code"] for gap in gaps]
+                )
 
     def test_json_report_file_has_the_results(self):
         with tempfile.TemporaryDirectory() as folder:
