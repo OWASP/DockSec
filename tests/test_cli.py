@@ -728,6 +728,32 @@ class TestUnratedFindings(unittest.TestCase):
             code, _, _ = self._scan([rated], '--baseline', baseline, '--fail-on', 'high')
         self.assertEqual(code, 1)
 
+    def test_second_scan_from_the_cache_gives_the_same_counts(self):
+        """The cache keeps every finding, not the list left after filtering."""
+        from docksec.cli import main
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        findings = [dict(f) for f in (self.LIKELY, self.UNLIKELY, self.RATED)]
+        payloads = []
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.dict(os.environ, DOCKSEC_USE_CACHE='true'), \
+             patch('sys.argv', ['docksec', '--image-only', '-i', 'test:latest', '--json',
+                                '--output-dir', folder]), \
+             patch('subprocess.run', return_value=Mock(returncode=0, stdout='sha256:abc', stderr='')), \
+             patch('docksec.epss.fetch_scores', return_value=self.SCORES), \
+             patch.object(DockerSecurityScanner, '_check_tools', return_value=[]), \
+             patch.object(DockerSecurityScanner, 'scan_image', return_value=(True, '')), \
+             patch.object(DockerSecurityScanner, 'scan_image_json',
+                          return_value=(True, findings)) as trivy, \
+             patch('builtins.print') as printed:
+            for _ in range(2):
+                main()
+                payloads.append(json.loads(printed.call_args.args[0]))
+        trivy.assert_called_once()
+        for payload in payloads:
+            self.assertEqual(self._ids(payload), ["CVE-2026-0002", "CVE-2021-44228"])
+            self.assertIn("2 finding(s) have no severity rating", self._unrated_note(payload))
+
     def test_severity_table_counts_unlisted_ones(self):
         from docksec.cli import _render_scan_summary
         from docksec.output import count_by_severity

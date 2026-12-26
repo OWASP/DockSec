@@ -1041,7 +1041,7 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
     unlisted = results.get("unrated_count", 0) - results.get("unrated_listed", 0)
 
     output.section("Results")
-    output.severity_table({**counts, "UNKNOWN": counts["UNKNOWN"] + unlisted})
+    output.severity_table({**counts, "UNKNOWN": counts.get("UNKNOWN", 0) + unlisted})
     output.score(getattr(scanner, "analysis_score", None))
     output.priority_summary(epss_mod.counts_by_priority(vulnerabilities))
 
