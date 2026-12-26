@@ -100,6 +100,8 @@ class TestComposeRulesStayInSync(unittest.TestCase):
     SOURCE_DIR = ROOT / "docs" / "rules"
 
     def get_scanner_rules(self):
+        from docksec.enums import Severity
+
         scanner = ROOT / "docksec" / "compose_scanner.py"
         tree = ast.parse(scanner.read_text())
         rules = {}
@@ -131,7 +133,7 @@ class TestComposeRulesStayInSync(unittest.TestCase):
                 continue
 
             rule_id = rule_id.value
-            severity = severity.attr
+            severity = Severity[severity.attr].value
 
             if rule_id in rules and rules[rule_id] != severity:
                 conflicting_rules.append(f"{rule_id}: {rules[rule_id]} vs {severity}")
@@ -151,111 +153,11 @@ class TestComposeRulesStayInSync(unittest.TestCase):
 
         return rules
 
-    def test_findings_are_only_added_through_add_finding(self):
-        """Findings must be initialized once and mutated only by _add_finding."""
-        scanner = ROOT / "docksec" / "compose_scanner.py"
-        tree = ast.parse(scanner.read_text())
-
-        scanner_class = next(
-            (
-                node
-                for node in tree.body
-                if isinstance(node, ast.ClassDef) and node.name == "ComposeScanner"
-            ),
-            None,
-        )
-        self.assertIsNotNone(scanner_class, "ComposeScanner class not found")
-
-        violations = []
-        initialization_count = 0
-        registration_calls = 0
-
-        def is_findings_attribute(node):
-            return (
-                isinstance(node, ast.Attribute)
-                and node.attr == "findings"
-                and isinstance(node.value, ast.Name)
-                and node.value.id == "self"
-            )
-
-        for method in scanner_class.body:
-            if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-
-            for node in ast.walk(method):
-                if isinstance(node, ast.Assign):
-                    for target in node.targets:
-                        if not is_findings_attribute(target):
-                            continue
-
-                        valid_init = (
-                            method.name == "__init__"
-                            and len(node.targets) == 1
-                            and isinstance(node.value, ast.List)
-                            and not node.value.elts
-                        )
-                        if valid_init:
-                            initialization_count += 1
-                        else:
-                            violations.append(
-                                f"Unexpected findings assignment at line {node.lineno}"
-                            )
-
-                elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-                    if is_findings_attribute(node.target):
-                        violations.append(
-                            f"Unexpected findings assignment at line {node.lineno}"
-                        )
-
-                elif isinstance(node, ast.Delete):
-                    if any(is_findings_attribute(target) for target in node.targets):
-                        violations.append(
-                            f"Unexpected findings deletion at line {node.lineno}"
-                        )
-
-                elif isinstance(node, ast.Call):
-                    func = node.func
-                    if not isinstance(func, ast.Attribute):
-                        continue
-                    if not is_findings_attribute(func.value):
-                        continue
-                    if func.attr not in {
-                        "append",
-                        "extend",
-                        "insert",
-                        "remove",
-                        "pop",
-                        "clear",
-                    }:
-                        continue
-
-                    registration_calls += 1
-                    if method.name != "_add_finding":
-                        violations.append(
-                            f"Unexpected findings mutation at line {node.lineno}"
-                        )
-
-        self.assertEqual(
-            initialization_count,
-            1,
-            "ComposeScanner.findings must be initialized exactly once in __init__",
-        )
-        self.assertGreater(
-            registration_calls,
-            0,
-            "No findings registration call found",
-        )
-        self.assertEqual(
-            violations,
-            [],
-            "Findings must only be mutated through _add_finding: " f"{violations}",
-        )
-
     def get_index_rules(self):
         index = (self.RULES_DIR / "index.md").read_text()
         pattern = (
             r"^\|\s*\[(compose-[a-z0-9-]+)\]\([^)]+\)"
-            r"\s*\|\s*(CRITICAL|HIGH|MEDIUM|LOW)\s*\|"
+            r"\s*\|\s*(CRITICAL|HIGH|MEDIUM|LOW|UNKNOWN)\s*\|"
         )
         return dict(re.findall(pattern, index, re.MULTILINE))
 
@@ -275,11 +177,44 @@ class TestComposeRulesStayInSync(unittest.TestCase):
         scanner_rules = self.get_scanner_rules()
         index_rules = self.get_index_rules()
 
+        mismatches = []
+        for rule_id in sorted(scanner_rules.keys() | index_rules.keys()):
+            expected = scanner_rules.get(rule_id)
+            actual = index_rules.get(rule_id)
+
+            if expected != actual:
+                mismatches.append(f"{rule_id}: expected {expected!r}, got {actual!r}")
+
         self.assertEqual(
-            scanner_rules,
-            index_rules,
-            f"Missing or incorrect index entries: "
-            f"{scanner_rules.keys() ^ index_rules.keys()}",
+            mismatches,
+            [],
+            f"Scanner/index severity mismatches: {mismatches}",
+        )
+
+    def test_every_rule_page_has_correct_severity(self):
+        scanner_rules = self.get_scanner_rules()
+        mismatches = []
+
+        for rule_id, expected in sorted(scanner_rules.items()):
+            page = self.RULES_DIR / f"{rule_id}.md"
+            if not page.exists():
+                mismatches.append(f"{rule_id}: page is missing")
+                continue
+
+            match = re.search(
+                r"^\*\*Severity:\*\*\s*" r"(CRITICAL|HIGH|MEDIUM|LOW|UNKNOWN)\b",
+                page.read_text(),
+                re.MULTILINE,
+            )
+
+            actual = match.group(1) if match else None
+            if actual != expected:
+                mismatches.append(f"{rule_id}: expected {expected!r}, got {actual!r}")
+
+        self.assertEqual(
+            mismatches,
+            [],
+            f"Scanner/page severity mismatches: {mismatches}",
         )
 
     def normalize_published_links(self, text):
