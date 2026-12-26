@@ -14,7 +14,9 @@ All notable changes to DockSec are documented in this file.
   Only product names are sent, responses are cached for 24 hours, and
   `--offline` or the new `--no-eol` turns it off. Images that cannot be mapped,
   such as private or digest-only ones, are counted in the coverage notes, and a
-  failed lookup is a detection gap. (#278)
+  failed lookup is a detection gap. These findings are scored, so
+  `score_version` is now 3: a Dockerfile on an end-of-life base scores lower
+  than it did for the same scanner output. (#278)
 
 - **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
   Trivy, Hadolint, Docker, the AI provider, the results directory and the

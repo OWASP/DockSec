@@ -328,6 +328,7 @@ def _load_cache(cache_dir: str) -> Dict[str, Dict]:
         for product, entry in data.items()
         if isinstance(entry, dict)
         and isinstance(entry.get("releases"), list)
+        and entry["releases"]
         and now - entry.get("fetched_at", 0) < CACHE_TTL_SECONDS
     }
 
@@ -369,7 +370,14 @@ def _fetch_releases(product: str) -> Optional[List[Dict]]:
     releases = ((payload or {}).get("result") or {}).get("releases")
     if not isinstance(releases, list):
         return None
-    return [release for release in releases if isinstance(release, dict)]
+    releases = [release for release in releases if isinstance(release, dict)]
+    if not releases:
+        # An empty list is a broken response, not a product with no releases.
+        # Treating it as data would skip every image as unlisted and cache that
+        # for a day, so it counts as a failed lookup instead.
+        logger.debug(f"End-of-life response for {product} listed no releases")
+        return None
+    return releases
 
 
 def fetch_products(
@@ -409,7 +417,7 @@ def _parse_date(value) -> Optional[date]:
 
 
 def _match_cycle(release: Release, cycles: List[Dict]) -> Optional[Dict]:
-    """Find the cycle a version or codename belongs to: ``3.9.18`` is in ``3.9``."""
+    """Find the cycle a version or codename belongs to: ``3.9.18`` is in ``3.9``, ``3`` is the newest ``3.x``."""
     if release.codename:
         for cycle in cycles:
             codename = str(cycle.get("codename") or "").lower().split(" ")[0]
@@ -423,6 +431,13 @@ def _match_cycle(release: Release, cycles: List[Dict]) -> Optional[Dict]:
         match = by_name.get(".".join(parts[:length]))
         if match:
             return match
+
+    # A tag less specific than the cycles, such as ``python:3`` when cycles are
+    # ``3.x``, floats to the newest cycle under it, so that is the one it runs.
+    prefix = f"{release.version}."
+    under = [cycle for cycle in cycles if str(cycle.get("name")).startswith(prefix)]
+    if under:
+        return max(under, key=lambda cycle: _version_key(str(cycle.get("name"))))
     return None
 
 

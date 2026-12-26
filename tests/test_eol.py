@@ -5,6 +5,7 @@ tests/fixtures/eol, trimmed copies of real endoflife.date responses, and the
 date is fixed so the expected severities do not drift as time passes.
 """
 
+import contextlib
 import json
 import os
 import tempfile
@@ -61,6 +62,34 @@ class TestAcceptance(_DockerfileTestCase):
 
     def test_python_313_has_no_finding(self):
         findings, summary = self.scan("FROM python:3.13-slim\n")
+
+        self.assertEqual(findings, [])
+        self.assertEqual(summary["checked"], 1)
+        self.assertEqual(summary["skipped"], {})
+
+    def test_ubuntu_and_alpine_as_the_primary_image(self):
+        cases = {
+            "FROM ubuntu:20.04\n": ("HIGH", "ubuntu 20.04"),
+            "FROM ubuntu:22.04\n": None,
+            "FROM ubuntu:24.04\n": None,
+            "FROM alpine:3.20\n": ("HIGH", "alpine-linux 3.20"),
+            "FROM alpine:3.23\n": None,
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                findings, summary = self.scan(content)
+
+                self.assertEqual(summary["checked"], 1)
+                self.assertEqual(summary["skipped"], {})
+                if expected is None:
+                    self.assertEqual(findings, [])
+                else:
+                    self.assertEqual(len(findings), 1)
+                    self.assertEqual(findings[0]["Severity"], expected[0])
+                    self.assertIn(expected[1], findings[0]["Title"])
+
+    def test_a_major_only_tag_is_checked_against_its_newest_cycle(self):
+        findings, summary = self.scan("FROM python:3-slim\n")
 
         self.assertEqual(findings, [])
         self.assertEqual(summary["checked"], 1)
@@ -147,6 +176,21 @@ class TestCycleData(unittest.TestCase):
         self.assertEqual(finding["Severity"], "HIGH")
         self.assertIn("is end of life", finding["Description"])
         self.assertIn("2 or newer", finding["Remediation"])
+
+    def test_a_major_only_tag_floats_to_the_newest_cycle_under_it(self):
+        cycles = [
+            {"name": "2.6", "isEol": True, "eolFrom": "2013-10-29"},
+            {"name": "2.7", "isEol": True, "eolFrom": "2020-01-01"},
+            {"name": "3.13", "isEol": False, "eolFrom": "2029-10-31"},
+        ]
+        image = eol.BaseImage("python:2", 1, True)
+
+        finding, matched = eol.evaluate(
+            image, eol.Release("python", version="2"), cycles, "Dockerfile", TODAY
+        )
+
+        self.assertTrue(matched)
+        self.assertIn("python 2.7", finding["Title"])
 
     def test_no_date_and_not_eol_is_supported(self):
         cycles = [{"name": "8.12", "isEol": False, "eolFrom": None}]
@@ -303,6 +347,25 @@ class TestFetch(unittest.TestCase):
         with patch("urllib.request.urlopen", return_value=response):
             self.assertIsNone(eol._fetch_releases("python"))
 
+    def test_an_empty_release_list_is_a_failed_lookup_and_is_not_cached(self):
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(
+            {"result": {"name": "python", "releases": []}}
+        ).encode()
+        with tempfile.TemporaryDirectory() as cache_dir:
+            with patch("urllib.request.urlopen", return_value=response):
+                self.assertIsNone(eol._fetch_releases("python"))
+                self.assertEqual(eol.fetch_products(["python"], cache_dir=cache_dir), {})
+
+            self.assertFalse(os.path.exists(eol._cache_path(cache_dir)))
+
+    def test_an_empty_release_list_in_an_old_cache_is_ignored(self):
+        with tempfile.TemporaryDirectory() as cache_dir:
+            with open(eol._cache_path(cache_dir), "w", encoding="utf-8") as handle:
+                json.dump({"python": {"releases": [], "fetched_at": time.time()}}, handle)
+
+            self.assertEqual(eol._load_cache(cache_dir), {})
+
     def test_releases_are_read_from_the_v1_response(self):
         payload = (FIXTURES / "python.json").read_bytes()
         response = MagicMock()
@@ -346,11 +409,9 @@ class TestCliWiring(_DockerfileTestCase):
             scanner.get_security_score.return_value = 90.0
             scanner.generate_all_reports.return_value = {}
             scanner.RESULTS_DIR = self.cache_dir
-            with patch("builtins.print"):
-                try:
-                    main()
-                except SystemExit:
-                    pass
+            # main() may finish with sys.exit; only the results passed on matter here.
+            with patch("builtins.print"), contextlib.suppress(SystemExit):
+                main()
         return scanner.generate_all_reports.call_args.args[0]
 
     def test_findings_reach_the_results(self):
@@ -444,3 +505,27 @@ class TestCompleteness(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestScoreVersion(_DockerfileTestCase):
+    """EOL findings are scored, which moves scores for unchanged scanner inputs."""
+
+    def test_eol_findings_move_the_score_and_the_model_version(self):
+        from docksec.score_calculator import SCORE_VERSION, SecurityScoreCalculator
+        from tests.test_score_calculator import _results
+
+        findings, _ = self.scan("FROM python:3.8-slim\n")
+        dockerfile = os.path.join(self._tmp.name, "Dockerfile")
+        calculator = SecurityScoreCalculator()
+
+        def score(vulnerabilities):
+            return calculator.calculate_score(
+                _results(
+                    vulnerabilities=vulnerabilities,
+                    dockerfile_path=dockerfile,
+                    dockerfile_skipped=False,
+                )
+            )
+
+        self.assertLess(score(findings), score([]))
+        self.assertGreaterEqual(SCORE_VERSION, 3)

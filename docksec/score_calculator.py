@@ -23,7 +23,9 @@ logger = get_custom_logger(__name__)
 #   1: original additive model (through 2026.8.19)
 #   2: severity-weighted with ceilings; unmeasured axes excluded; compose
 #      misconfigurations scored on the configuration axis
-SCORE_VERSION = 2
+#   3: end-of-life base image findings (DOCKSEC-EOL-BASE) are scored, so a
+#      Dockerfile on an end-of-life base scores lower than before
+SCORE_VERSION = 3
 
 
 class SecurityScoreCalculator:
