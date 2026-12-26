@@ -12,6 +12,7 @@ import ast
 import re
 import unittest
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).parent.parent
 WEBSITE = ROOT / "website"
@@ -44,17 +45,31 @@ class TestWebsiteStructure(unittest.TestCase):
                 f"{path.relative_to(ROOT)} is missing front matter",
             )
             self.assertIn(
-                "title:", text.split("---")[1],
+                "title:",
+                text.split("---")[1],
                 f"{path.relative_to(ROOT)} front matter has no title",
             )
 
     def test_no_relative_links_escape_the_website(self):
-        """A '../../examples/x' link works in the repo and 404s on the site."""
+        """Relative Markdown links must resolve inside the website."""
         offenders = []
         for path in WEBSITE_DOCS.rglob("*.md"):
             for _, link in re.findall(r"\[([^\]]*)\]\(([^)]+)\)", path.read_text()):
-                if link.startswith("../../") or link.startswith("../examples"):
+                parsed = urlsplit(link)
+                if parsed.scheme or parsed.netloc or not parsed.path:
+                    continue
+
+                target = unquote(parsed.path)
+                if target.startswith("/"):
+                    resolved = (WEBSITE / target.lstrip("/")).resolve()
+                else:
+                    resolved = (path.parent / target).resolve()
+
+                try:
+                    resolved.relative_to(WEBSITE.resolve())
+                except ValueError:
                     offenders.append(f"{path.relative_to(ROOT)}: {link}")
+
         self.assertEqual(offenders, [], f"links escape the site root: {offenders}")
 
 
@@ -66,7 +81,8 @@ class TestWebsiteIsolation(unittest.TestCase):
         pyproject = (ROOT / "pyproject.toml").read_text()
         for marker in ("docusaurus", "react", "node_modules"):
             self.assertNotIn(
-                marker, pyproject.lower(),
+                marker,
+                pyproject.lower(),
                 f"'{marker}' leaked into the Python package metadata",
             )
 
@@ -118,9 +134,7 @@ class TestComposeRulesStayInSync(unittest.TestCase):
             severity = severity.attr
 
             if rule_id in rules and rules[rule_id] != severity:
-                conflicting_rules.append(
-                    f"{rule_id}: {rules[rule_id]} vs {severity}"
-                )
+                conflicting_rules.append(f"{rule_id}: {rules[rule_id]} vs {severity}")
             else:
                 rules[rule_id] = severity
 
@@ -136,6 +150,106 @@ class TestComposeRulesStayInSync(unittest.TestCase):
         )
 
         return rules
+
+    def test_findings_are_only_added_through_add_finding(self):
+        """Findings must be initialized once and mutated only by _add_finding."""
+        scanner = ROOT / "docksec" / "compose_scanner.py"
+        tree = ast.parse(scanner.read_text())
+
+        scanner_class = next(
+            (
+                node
+                for node in tree.body
+                if isinstance(node, ast.ClassDef) and node.name == "ComposeScanner"
+            ),
+            None,
+        )
+        self.assertIsNotNone(scanner_class, "ComposeScanner class not found")
+
+        violations = []
+        initialization_count = 0
+        registration_calls = 0
+
+        def is_findings_attribute(node):
+            return (
+                isinstance(node, ast.Attribute)
+                and node.attr == "findings"
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "self"
+            )
+
+        for method in scanner_class.body:
+            if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+
+            for node in ast.walk(method):
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if not is_findings_attribute(target):
+                            continue
+
+                        valid_init = (
+                            method.name == "__init__"
+                            and len(node.targets) == 1
+                            and isinstance(node.value, ast.List)
+                            and not node.value.elts
+                        )
+                        if valid_init:
+                            initialization_count += 1
+                        else:
+                            violations.append(
+                                f"Unexpected findings assignment at line {node.lineno}"
+                            )
+
+                elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                    if is_findings_attribute(node.target):
+                        violations.append(
+                            f"Unexpected findings assignment at line {node.lineno}"
+                        )
+
+                elif isinstance(node, ast.Delete):
+                    if any(is_findings_attribute(target) for target in node.targets):
+                        violations.append(
+                            f"Unexpected findings deletion at line {node.lineno}"
+                        )
+
+                elif isinstance(node, ast.Call):
+                    func = node.func
+                    if not isinstance(func, ast.Attribute):
+                        continue
+                    if not is_findings_attribute(func.value):
+                        continue
+                    if func.attr not in {
+                        "append",
+                        "extend",
+                        "insert",
+                        "remove",
+                        "pop",
+                        "clear",
+                    }:
+                        continue
+
+                    registration_calls += 1
+                    if method.name != "_add_finding":
+                        violations.append(
+                            f"Unexpected findings mutation at line {node.lineno}"
+                        )
+
+        self.assertEqual(
+            initialization_count,
+            1,
+            "ComposeScanner.findings must be initialized exactly once in __init__",
+        )
+        self.assertGreater(
+            registration_calls,
+            0,
+            "No findings registration call found",
+        )
+        self.assertEqual(
+            violations,
+            [],
+            "Findings must only be mutated through _add_finding: " f"{violations}",
+        )
 
     def get_index_rules(self):
         index = (self.RULES_DIR / "index.md").read_text()
@@ -169,16 +283,14 @@ class TestComposeRulesStayInSync(unittest.TestCase):
         )
 
     def normalize_published_links(self, text):
+        # Intentional source-to-website link rewrites.
+        # Update this mapping whenever either copy's link targets change.
         link_mappings = {
-            "https://github.com/OWASP/DockSec/blob/main/docksec/compose_scanner.py":
-                "../../docksec/compose_scanner.py",
+            "https://github.com/OWASP/DockSec/blob/main/docksec/compose_scanner.py": "../../docksec/compose_scanner.py",
             "index.md": "README.md",
-            "../configuration.md#disabling-rules":
-                "../../README.md#disabling-rules",
-            "../configuration.md#waivers":
-                "../../README.md#ignoring-findings-waivers",
-            "../exploit-chains.md":
-                "https://owasp.github.io/DockSec/docs/exploit-chains",
+            "../configuration.md#disabling-rules": "../../README.md#disabling-rules",
+            "../configuration.md#waivers": "../../README.md#ignoring-findings-waivers",
+            "../exploit-chains.md": "https://owasp.github.io/DockSec/docs/exploit-chains",
         }
 
         return re.sub(
