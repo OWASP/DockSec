@@ -12,7 +12,7 @@ All notable changes to DockSec are documented in this file.
   for CI. (#289)
 - **`--audit-log FILE` appends one NDJSON audit record per scan run.**
   Utility exits before audit setup (`--help`, `--version`, argument-parse
-  errors, `doctor`, `install-skill`) write no record. Each record
+  errors, `doctor`, `install-skill`, `completion`) write no record. Each record
   carries the timestamp, DockSec version, scan mode, targets, severity
   counts, score and `score_version`, waivers and disabled rules applied,
   completeness status, `--fix` changes, and the exit code - including for
@@ -27,6 +27,11 @@ All notable changes to DockSec are documented in this file.
   is left as-is with a non-zero exit, and a record written in full
   whose sync/close fails makes a clean run exit 3 with a follow-up
   record documenting the durability failure. (#255)
+
+- **Shell completion for bash, zsh and fish.** `docksec completion bash|zsh|fish`
+  prints a script generated from the CLI parser. It completes flags, values such
+  as `--provider` and the comma-separated `--format`, files and subcommands. See
+  the CLI reference for how to install it. (#290)
 
 ### Removed
 

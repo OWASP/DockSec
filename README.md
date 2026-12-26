@@ -71,6 +71,7 @@ docksec Dockerfile --scan-only --sarif             # SARIF for GitHub Code Scann
 docksec Dockerfile --scan-only --fix --dry-run     # preview the safe automatic fixes
 docksec -i myapp:latest --image-only --offline     # air-gapped, local Trivy DB only
 docksec doctor                                     # check the local setup
+docksec completion bash                            # shell completion (bash, zsh, fish)
 docksec Dockerfile --scan-only --audit-log audit.ndjson  # append-only audit evidence per scan run
 ```
 

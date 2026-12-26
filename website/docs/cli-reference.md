@@ -141,7 +141,8 @@ options:
   --version             show program's version number and exit
 
 Other commands: 'docksec doctor' checks the local setup; 'docksec install-skill'
-writes AI-assistant skill files.
+writes AI-assistant skill files; 'docksec completion' prints a shell completion
+script.
 ```
 
 ## `docksec doctor`
@@ -156,6 +157,14 @@ fails; warnings alone exit `0`.
 ```text
 usage: docksec doctor [-h] [--json] [--no-color] [--output-dir DIR]
 ```
+
+## Shell completion
+
+`docksec completion bash|zsh|fish` prints a completion script. For bash and zsh,
+add `eval "$(docksec completion bash)"` (or `zsh`, after `compinit`) to your
+shell's startup file. For fish, save the output as
+`~/.config/fish/completions/docksec.fish`. The script is generated from the
+installed version, so print a saved one again after an upgrade.
 
 ## Environment variables
 

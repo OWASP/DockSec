@@ -90,7 +90,7 @@ Regulated teams need evidence of what a scan found and what it changed.
 `--audit-log FILE` appends one NDJSON record per scan run to `FILE`.
 Records are appended, never rewritten, so two scan runs produce two lines.
 Utility exits before audit setup (`--help`, `--version`, argument-parse
-errors, and the `doctor`/`install-skill` subcommands - `install-skill`
+errors, and the `doctor`/`install-skill`/`completion` subcommands - `install-skill`
 rejects extra arguments rather than ignoring them) write no record:
 
 ```bash
