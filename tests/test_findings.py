@@ -380,6 +380,26 @@ class TestAiModelDockerfileRules(unittest.TestCase):
             [f["VulnerabilityID"] for f in found_semi], [RULE_UNVERIFIED_MODEL_DOWNLOAD]
         )
 
+        # Checksum piped to another command (not the pipe sink) must still flag.
+        not_pipe_sink = (
+            "FROM python:3.12\n"
+            "RUN curl -fsSL -o model.safetensors https://huggingface.co/org/repo/resolve/main/model.safetensors "
+            "&& sha256sum -c model.safetensors.sha256 | tee verify.log\n"
+        )
+        found_not_sink = scan_ai_dockerfile_rules(not_pipe_sink, "Dockerfile")
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in found_not_sink], [RULE_UNVERIFIED_MODEL_DOWNLOAD]
+        )
+
+        # Quoted `;` inside echo must not split the command, and valid sink passes.
+        quoted_semi_valid = (
+            "FROM python:3.12\n"
+            "RUN curl -fsSL -o model.safetensors https://huggingface.co/org/repo/resolve/main/model.safetensors "
+            "&& echo 'note;keep' >/dev/null "
+            "&& echo 'deadbeef  model.safetensors' | sha256sum -c -\n"
+        )
+        self.assertEqual(scan_ai_dockerfile_rules(quoted_semi_valid, "Dockerfile"), [])
+
     def test_model_api_credential_positive_cases(self):
         from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_ai_dockerfile_rules
 
@@ -483,6 +503,28 @@ class TestAiModelDockerfileRules(unittest.TestCase):
                 self.assertEqual(
                     [f["VulnerabilityID"] for f in findings], [RULE_MODEL_API_CREDENTIAL]
                 )
+
+    def test_scan_dockerfile_findings_keeps_ai_credential_when_trivy_fails(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_dockerfile_findings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dockerfile = Path(tmp) / "Dockerfile"
+            dockerfile.write_text("FROM python:3.12\nENV HF_TOKEN=hf_example123\n", encoding="utf-8")
+            with (
+                patch("docksec.findings.run_hadolint", return_value=(True, [], None)),
+                patch(
+                    "docksec.findings.run_trivy_config",
+                    return_value=(False, [], "Trivy not found in PATH"),
+                ),
+            ):
+                findings, errors = scan_dockerfile_findings(str(dockerfile))
+
+        self.assertEqual([f["VulnerabilityID"] for f in findings], [RULE_MODEL_API_CREDENTIAL])
+        self.assertEqual(errors, ["Trivy not found in PATH"])
 
     def test_copy_bracket_fallback_and_empty_input(self):
         from docksec.findings import RULE_PICKLE_MODEL_FILE, scan_ai_dockerfile_rules

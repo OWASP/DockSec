@@ -6,6 +6,15 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
+- **Static Dockerfile checks for AI model-serving images (`SCORE_VERSION`
+  bumped to `3`).** Adds three rules in `docksec/findings.py` with remediation
+  entries, rule reference pages under `docs/rules/`, and an insecure/hardened
+  example pair under `examples/dockerfile/`: `dockerfile-pickle-model-file`
+  (MEDIUM), `dockerfile-unverified-model-download` (MEDIUM), and
+  `dockerfile-model-api-credential` (HIGH, deduplicated against Trivy `DS031`
+  on the same line). Existing Dockerfiles that trigger these rules now reflect
+  them in the configuration score. (#282)
+
 - **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
   Trivy, Hadolint, Docker, the AI provider, the results directory and the
   repository config files, with a fix for anything not OK. `--json` is available

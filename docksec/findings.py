@@ -367,21 +367,66 @@ def _check_pickle_model_copy(args: str, target: str, line: int) -> Optional[Dict
     )
 
 
+def _split_unquoted(text: str, operators: Tuple[str, ...]) -> List[Tuple[str, str]]:
+    """Split ``text`` on unquoted shell operators, returning ``(op_before, part)`` pairs."""
+    sorted_ops = sorted(operators, key=len, reverse=True)
+    result: List[Tuple[str, str]] = []
+    buf: List[str] = []
+    op_before = ""
+    in_single = False
+    in_double = False
+    idx = 0
+    length = len(text)
+
+    while idx < length:
+        ch = text[idx]
+        if ch == "\\" and not in_single and idx + 1 < length:
+            buf.append(text[idx : idx + 2])
+            idx += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            idx += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            idx += 1
+            continue
+
+        if not in_single and not in_double:
+            matched_op = None
+            for op in sorted_ops:
+                if text.startswith(op, idx):
+                    matched_op = op
+                    break
+            if matched_op is not None:
+                part = "".join(buf).strip()
+                if part:
+                    result.append((op_before, part))
+                buf = []
+                op_before = matched_op
+                idx += len(matched_op)
+                continue
+
+        buf.append(ch)
+        idx += 1
+
+    tail = "".join(buf).strip()
+    if tail:
+        result.append((op_before, tail))
+    return result
+
+
 def _split_shell_commands(command: str) -> List[Tuple[str, str]]:
     """Split a RUN instruction body into ``(preceding_op, subcommand)`` pairs."""
-    tokens = re.split(r"\s*(&&|\|\||;)\s*", command)
-    result: List[Tuple[str, str]] = []
-    op = ""
-    for idx, tok in enumerate(tokens):
-        stripped = tok.strip()
-        if not stripped:
-            continue
-        if idx % 2 == 1:
-            op = stripped
-            continue
-        result.append((op, stripped))
-        op = ""
-    return result
+    return _split_unquoted(command, ("&&", "||", ";"))
+
+
+def _split_pipeline(subcommand: str) -> List[str]:
+    """Split a single subcommand on unquoted ``|`` into pipeline stages."""
+    return [part for _, part in _split_unquoted(subcommand, ("|",))]
 
 
 def _extract_download_output_name(subcommand: str) -> Optional[str]:
@@ -398,6 +443,23 @@ def _extract_download_output_name(subcommand: str) -> Optional[str]:
     return None
 
 
+def _is_checksum_sink_for_file(subcommand: str, output_name: str) -> bool:
+    """Return True if ``subcommand``'s pipe sink verifies ``output_name``'s checksum."""
+    stages = _split_pipeline(subcommand)
+    if not stages:
+        return False
+    sink = stages[-1]
+    if not _CHECKSUM_VERIFY_RE.search(sink):
+        return False
+
+    filename_re = re.compile(rf"(?<![\w.-]){re.escape(output_name)}(?![\w.-])")
+    # Piped stdin check (e.g. `echo "<sha>  model.safetensors" | sha256sum -c -`)
+    if len(stages) >= 2 and re.search(r"(?:-c|--check)\s+-(?:\s|$)", sink):
+        return bool(filename_re.search(stages[-2]))
+    # Direct file check (e.g. `sha256sum -c model.safetensors.sha256`)
+    return bool(filename_re.search(sink))
+
+
 def _is_subcommand_verified(
     subcommand: str, download_idx: int, all_commands: List[Tuple[str, str]]
 ) -> bool:
@@ -412,7 +474,8 @@ def _is_subcommand_verified(
         return True
 
     # Checksum verification must come after the download, tie to the downloaded
-    # filename, and be gating (not inside `||`, not followed by `||` or `;`).
+    # filename, have the checksum verifier as the pipe sink, and be gating
+    # (not inside `||`, not followed by `||` or `;`).
     output_name = _extract_download_output_name(subcommand)
     if not output_name:
         return False
@@ -424,9 +487,7 @@ def _is_subcommand_verified(
         next_op = all_commands[idx + 1][0] if idx + 1 < len(all_commands) else ""
         if next_op in ("||", ";"):
             continue
-        if not _CHECKSUM_VERIFY_RE.search(other):
-            continue
-        if re.search(rf"(?<![\w.-]){re.escape(output_name)}(?![\w.-])", other):
+        if _is_checksum_sink_for_file(other, output_name):
             return True
 
     return False
@@ -575,6 +636,8 @@ def _is_overlapping_secret_finding(
 
     for other in external_findings:
         if other.get("Line") != ai_line:
+            continue
+        if other.get("Source") != "trivy-config":
             continue
         other_id = normalize_rule_id(str(other.get("VulnerabilityID") or ""))
         if other_id in _TRIVY_SECRET_RULE_IDS:
