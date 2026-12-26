@@ -627,11 +627,19 @@ def scan_ai_dockerfile_rules(content: str, target: str) -> List[Dict]:
 def _is_overlapping_secret_finding(
     ai_finding: Dict, external_findings: List[Dict]
 ) -> bool:
-    """Return True if Trivy already reported a known secret rule on the same line."""
+    """Return True if Trivy already reported DS031 for the same variable on that line."""
     if ai_finding.get("VulnerabilityID") != RULE_MODEL_API_CREDENTIAL:
         return False
     ai_line = ai_finding.get("Line")
     if ai_line is None:
+        return False
+
+    ai_text = str(ai_finding.get("Description") or "")
+    ai_vars = [
+        name for name in _MODEL_CREDENTIAL_NAMES
+        if re.search(rf"\b{re.escape(name)}\b", ai_text)
+    ]
+    if not ai_vars:
         return False
 
     for other in external_findings:
@@ -640,7 +648,10 @@ def _is_overlapping_secret_finding(
         if other.get("Source") != "trivy-config":
             continue
         other_id = normalize_rule_id(str(other.get("VulnerabilityID") or ""))
-        if other_id in _TRIVY_SECRET_RULE_IDS:
+        if other_id not in _TRIVY_SECRET_RULE_IDS:
+            continue
+        other_text = f"{other.get('Title') or ''} {other.get('Description') or ''}"
+        if any(re.search(rf"\b{re.escape(var)}\b", other_text, re.IGNORECASE) for var in ai_vars):
             return True
     return False
 

@@ -439,7 +439,16 @@ class TestAiModelDockerfileRules(unittest.TestCase):
         dockerfile = "FROM python:3.12\nENV OPENAI_API_KEY=sk-example123\n"
         ai_findings = scan_ai_dockerfile_rules(dockerfile, "Dockerfile")
         trivy = parse_trivy_config_json(
-            _trivy_result([_misconfig("DS-0031", "CRITICAL", line=2, title="Secret in ENV")]),
+            _trivy_result(
+                [
+                    _misconfig(
+                        "DS-0031",
+                        "CRITICAL",
+                        line=2,
+                        title="Secret in ENV 'OPENAI_API_KEY'",
+                    )
+                ]
+            ),
             "Dockerfile",
         )
         merged, dropped = deduplicate([], trivy, ai_findings)
@@ -447,6 +456,30 @@ class TestAiModelDockerfileRules(unittest.TestCase):
         self.assertIn("DS031", ids)
         self.assertNotIn(RULE_MODEL_API_CREDENTIAL, ids)
         self.assertEqual(dropped, 1)
+
+    def test_credential_rule_kept_on_multi_var_env_when_ds031_targets_other_var(self):
+        from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_ai_dockerfile_rules
+
+        dockerfile = "FROM python:3.12\nENV FOO=secret HF_TOKEN=hf_example123\n"
+        ai_findings = scan_ai_dockerfile_rules(dockerfile, "Dockerfile")
+        trivy = parse_trivy_config_json(
+            _trivy_result(
+                [
+                    _misconfig(
+                        "DS031",
+                        "CRITICAL",
+                        line=2,
+                        title="Secret in ENV 'FOO'",
+                    )
+                ]
+            ),
+            "Dockerfile",
+        )
+        merged, dropped = deduplicate([], trivy, ai_findings)
+        ids = [f["VulnerabilityID"] for f in merged]
+        self.assertIn("DS031", ids)
+        self.assertIn(RULE_MODEL_API_CREDENTIAL, ids)
+        self.assertEqual(dropped, 0)
 
     def test_credential_rule_not_suppressed_by_non_secret_trivy_finding(self):
         from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_ai_dockerfile_rules
@@ -525,6 +558,48 @@ class TestAiModelDockerfileRules(unittest.TestCase):
 
         self.assertEqual([f["VulnerabilityID"] for f in findings], [RULE_MODEL_API_CREDENTIAL])
         self.assertEqual(errors, ["Trivy not found in PATH"])
+
+    def test_cli_exits_3_when_ai_dockerfile_read_fails_under_incomplete_policy_fail(self):
+        import builtins
+        import sys
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from docksec import cli
+
+        real_open = builtins.open
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dockerfile = Path(tmp) / "Dockerfile"
+            dockerfile.write_text("FROM python:3.12\nUSER nobody\n", encoding="utf-8")
+
+            def _fail_ai_read(file, *args, **kwargs):
+                if str(file) == str(dockerfile) and kwargs.get("errors") == "replace":
+                    raise OSError("permission denied")
+                return real_open(file, *args, **kwargs)
+
+            argv = [
+                "docksec",
+                str(dockerfile),
+                "--scan-only",
+                "--incomplete-policy",
+                "fail",
+                "--output",
+                tmp,
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch("docksec.findings.run_hadolint", return_value=(True, [], None)),
+                patch("docksec.findings.run_trivy_config", return_value=(True, [], None)),
+                patch("builtins.open", side_effect=_fail_ai_read),
+            ):
+                try:
+                    exit_code = cli.main()
+                except SystemExit as exc:
+                    exit_code = exc.code
+
+        self.assertEqual(exit_code, 3)
 
     def test_copy_bracket_fallback_and_empty_input(self):
         from docksec.findings import RULE_PICKLE_MODEL_FILE, scan_ai_dockerfile_rules
