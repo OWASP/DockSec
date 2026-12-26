@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.2.1",
+  "result": {
+    "name": "nodejs",
+    "releases": [
+      {
+        "name": "26",
+        "codename": null,
+        "label": "26 (LTS)",
+        "isEol": false,
+        "eolFrom": "2029-04-30",
+        "isMaintained": true
+      },
+      {
+        "name": "25",
+        "codename": null,
+        "label": "25",
+        "isEol": true,
+        "eolFrom": "2026-06-01",
+        "isMaintained": false
+      },
+      {
+        "name": "24",
+        "codename": null,
+        "label": "24 (LTS)",
+        "isEol": false,
+        "eolFrom": "2028-04-30",
+        "isMaintained": true
+      },
+      {
+        "name": "23",
+        "codename": null,
+        "label": "23",
+        "isEol": true,
+        "eolFrom": "2025-06-01",
+        "isMaintained": false
+      },
+      {
+        "name": "22",
+        "codename": null,
+        "label": "22 (LTS)",
+        "isEol": false,
+        "eolFrom": "2027-04-30",
+        "isMaintained": true
+      },
+      {
+        "name": "21",
+        "codename": null,
+        "label": "21",
+        "isEol": true,
+        "eolFrom": "2024-06-01",
+        "isMaintained": false
+      },
+      {
+        "name": "20",
+        "codename": null,
+        "label": "20 (LTS)",
+        "isEol": true,
+        "eolFrom": "2026-04-30",
+        "isMaintained": true
+      },
+      {
+        "name": "18",
+        "codename": null,
+        "label": "18 (LTS)",
+        "isEol": true,
+        "eolFrom": "2025-04-30",
+        "isMaintained": true
+      }
+    ]
+  }
+}

@@ -185,6 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--fix', dest='fix', action='store_true', help='Apply the safe subset of the suggested Dockerfile changes, keep a .bak, and re-scan to show the delta. Refuses to run on a dirty git working tree unless --force is given.')
     parser.add_argument('--dry-run', dest='dry_run', action='store_true', help='With --fix, print the diff without writing anything')
     parser.add_argument('--force', dest='force', action='store_true', help='With --fix, apply changes even when the git working tree has uncommitted changes to the target file')
+    parser.add_argument('--no-eol', dest='no_eol', action='store_true', default=None, help='Skip the end-of-life check of Dockerfile base images against endoflife.date (only product names such as "python" are ever sent; implied by --offline)')
     parser.add_argument('--no-epss', dest='no_epss', action='store_true', default=None, help='Skip the EPSS exploitation-likelihood lookup and rank findings by severity alone (only CVE IDs are ever sent; implied by --offline)')
     parser.add_argument('--incomplete-policy', dest='incomplete_policy', choices=['warn', 'fail'], default='warn', help="What to do when a scanner could not run: 'warn' reports the gap and continues (default), 'fail' exits 3 so CI cannot pass on an incomplete scan")
     parser.add_argument('--no-redact', dest='no_redact', action='store_true', default=None, help='Do not mask secret-looking values before sending file content to the AI provider')
@@ -572,6 +573,24 @@ def main() -> None:
                     # Full scan including Dockerfile
                     results = scanner.run_full_scan(severity)
 
+            # End-of-life base images. Added before suppressions and disabled
+            # rules, so DOCKSEC-EOL-BASE can be waived like any other finding.
+            # Only product names are sent; a failed lookup is recorded as a
+            # detection gap rather than failing the scan.
+            eol_summary = None
+            if not run_compose_analysis and not args.image_only and args.dockerfile:
+                from docksec import eol as eol_mod
+                eol_findings, eol_summary = eol_mod.scan(
+                    args.dockerfile,
+                    cache_dir=scanner.RESULTS_DIR,
+                    enabled=not args.no_eol and not args.offline,
+                )
+                if eol_findings:
+                    results.setdefault("json_data", []).extend(eol_findings)
+                    for finding in eol_findings:
+                        output.warn(f"[{finding['Severity']}] {finding['Title']}")
+                results["eol_check"] = eol_summary
+
             # Apply ignore-file suppressions before scoring, reports, JSON
             # output, and the --fail-on gate see the findings.
             ignore_path = args.ignore_file
@@ -626,6 +645,7 @@ def main() -> None:
                 epss_enabled=epss_enabled,
                 epss_annotated=epss_annotated,
                 epss_candidates=epss_candidates,
+                eol_summary=eol_summary,
             )
             results["completeness"] = scan_completeness.to_dict()
 
