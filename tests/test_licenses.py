@@ -336,3 +336,108 @@ def test_sarif_license_finding_is_not_cve_shaped():
     assert result["level"] == "error"  # HIGH gate severity still surfaces
     assert result["properties"]["license"] == "AGPL-3.0-only"
     assert result["properties"]["licensePolicy"] == "deny"
+
+
+def test_skipped_image_scan_licence_only_axis_unmeasured():
+    from docksec.score_calculator import SCORE_VERSION, SecurityScoreCalculator
+
+    scanner = make_scanner()
+    denied = scanner._license_findings(scanner._extract_licenses(FIXTURE))
+    calc = SecurityScoreCalculator()
+    skipped = {"dockerfile_path": "", "image_scan": {"skipped": True}}
+    # Licence findings do not measure vulnerabilities: with the image scan
+    # skipped the axis stays unmeasured, exactly as with no findings, and
+    # is not reported as a measured-clean 100.
+    breakdown = calc.get_score_breakdown({**skipped, "json_data": denied})
+    assert "vulnerabilities" not in breakdown["measured_axes"]
+    assert calc.calculate_score({**skipped, "json_data": denied}) == \
+        calc.calculate_score({**skipped, "json_data": []})
+    # An image scan that ran and found only denied licences is measured.
+    ran = {"dockerfile_path": "", "image_scan": {"skipped": False}}
+    breakdown = calc.get_score_breakdown({**ran, "json_data": denied})
+    assert "vulnerabilities" in breakdown["measured_axes"]
+    assert breakdown["vulnerabilities"] == 100.0
+    # Restoring the pre-licence skipped behaviour moves no existing score.
+    assert SCORE_VERSION == 2
+
+
+def test_license_cache_key_distinguishes_explicit_from_config():
+    scanner = make_scanner()
+    scanner.licenses_explicit = False
+    config_key = scanner._license_cache_extra()
+    scanner.licenses_explicit = True
+    explicit_key = scanner._license_cache_extra()
+    assert config_key != explicit_key
+    assert "explicit" in explicit_key
+    assert "config" in config_key
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_skipped_license_result_never_replayed_or_cached(explicit):
+    # A cached config-style skipped outcome must not stand in for a fresh
+    # run, explicit or not: the scan runs again instead of replaying it.
+    scanner = make_scanner()
+    scanner.dockerfile_path = None
+    scanner.licenses_explicit = explicit
+    scanner.use_cache = True
+    scanner.cache = MagicMock()
+    scanner.cache.get.return_value = {
+        "results": {
+            "json_data": [],
+            "licenses": [],
+            "license_scan": {
+                "success": True, "skipped": True,
+                "error": None, "note": "skipped: no image was scanned",
+            },
+            "image_scan": {"success": True, "skipped": True},
+        },
+        "timestamp": "t",
+    }
+    scanner._cache_image_id = lambda: "img"
+    scanner.scan_image = MagicMock(return_value=(True, ""))
+
+    def fake_json(severity):
+        scanner.last_licenses = []
+        scanner.last_license_findings = []
+        scanner.last_license_scan_failed = False
+        scanner.last_license_scan_skipped = False
+        scanner.last_license_error = None
+        scanner.last_license_note = None
+        return True, []
+
+    scanner.scan_image_json = MagicMock(side_effect=fake_json)
+    results = scanner.run_image_only_scan()
+    scanner.scan_image.assert_called_once()
+    scanner.scan_image_json.assert_called_once()
+    assert results["license_scan"]["skipped"] is False
+    assert results["license_scan"]["success"] is True
+    # The cache lookup/write used this run's explicit/config key.
+    get_extra = scanner.cache.get.call_args.kwargs["extra"]
+    set_extra = scanner.cache.set.call_args.kwargs["extra"]
+    assert get_extra == set_extra == scanner._license_cache_extra()
+    assert ("explicit" in get_extra) is explicit
+
+    # And a skipped outcome is never written to the cache in the first
+    # place, so there is nothing stale to replay later.
+    skipped = make_scanner()
+    skipped.dockerfile_path = None
+    skipped.licenses_explicit = explicit
+    skipped.use_cache = True
+    skipped.cache = MagicMock()
+    skipped.cache.get.return_value = None
+    skipped._cache_image_id = lambda: "img"
+    skipped.scan_image = lambda severity: (True, "")
+
+    def skipped_json(severity):
+        skipped.last_licenses = []
+        skipped.last_license_findings = []
+        skipped.last_license_scan_failed = False
+        skipped.last_license_scan_skipped = True
+        skipped.last_license_error = None
+        skipped.last_license_note = "skipped: no image was scanned"
+        return True, []
+
+    skipped.scan_image_json = skipped_json
+    results = skipped.run_image_only_scan()
+    assert results["license_scan"]["skipped"] is True
+    skipped.cache.set.assert_not_called()

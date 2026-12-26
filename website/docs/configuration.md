@@ -109,7 +109,9 @@ Denied findings are a compliance signal, not vulnerabilities: they do not
 move the security score, so enabling the policy or changing the deny list
 never changes the score for the same image. They still gate via `--fail-on`
 and appear in reports and SARIF (tagged `license`/`policy`, with no
-CVSS-equivalent security severity).
+CVSS-equivalent security severity). Licence findings also do not make a
+skipped image scan measured: with no image vulnerability scan, the
+vulnerability score axis stays unmeasured rather than reading as clean.
 
 Denied findings honour `--severity` like every other finding: they are HIGH, so
 `--severity CRITICAL` keeps them out of the findings (the licence summary still
@@ -123,7 +125,9 @@ still succeeds. Passing `--licenses` explicitly with no image is a failure and
 exits `3`, because the requested check could not run. A licence scan that
 fails is reported separately from the vulnerability scan (`license_scan` in
 `--json`, a `LICENSE_SCAN_FAILED` completeness gap) and also exits `3`; it does
-not mark the image vulnerability scan as failed.
+not mark the image vulnerability scan as failed. The scan cache keys
+explicit `--licenses` separately from a config-enabled policy, and a skipped
+or failed licence outcome is never cached or replayed from the cache.
 
 ## Waivers
 

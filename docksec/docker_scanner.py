@@ -454,7 +454,7 @@ class DockerSecurityScanner:
         cache_id = self._cache_image_id() if self.use_cache else None
         if self.use_cache:
             cached = self.cache.get(cache_id, severity, extra=self._license_cache_extra())
-            if cached:
+            if cached and self._cached_licenses_replayable(cached.get('results', {})):
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
                 ui.detail("Tip: use --no-cache (or DOCKSEC_USE_CACHE=false) to bypass the cache")
                 cached_results = cached.get('results', {})
@@ -493,9 +493,10 @@ class DockerSecurityScanner:
         if not json_success:
             results['image_scan']['success'] = False
 
-        # Cache results. A failed licence scan is never cached: serving it
-        # later would report an unenforced policy as a clean result.
-        if self.use_cache and json_success and not getattr(self, "last_license_scan_failed", False):
+        # Cache results. A failed or skipped licence scan is never cached:
+        # serving it later would report an unenforced policy as a clean
+        # result (and, for explicit --licenses, hide a must-fail run).
+        if self.use_cache and json_success and self._licenses_cacheable():
             self.cache.set(cache_id, results, severity, extra=self._license_cache_extra())
 
         # Print final summary
@@ -880,9 +881,48 @@ class DockerSecurityScanner:
         return True
 
     def _license_cache_extra(self) -> str:
-        if not getattr(self, "licenses_enabled", False):
+        # The origin matters, not just the policy: a config-enabled run may
+        # legitimately skip licence scanning (no image) and succeed, while
+        # an explicit --licenses run must fail in that case. Keying them
+        # alike would let one replay the other's outcome.
+        if not getattr(self, "licenses_enabled", False) and not getattr(
+            self, "licenses_explicit", False
+        ):
             return ""
-        return "licenses:" + ",".join(getattr(self, "license_deny", ())) + "|" + ",".join(getattr(self, "license_warn", ()))
+        origin = "explicit" if getattr(self, "licenses_explicit", False) else "config"
+        return (
+            f"licenses:{origin}:"
+            + ",".join(getattr(self, "license_deny", ()))
+            + "|"
+            + ",".join(getattr(self, "license_warn", ()))
+        )
+
+    def _cached_licenses_replayable(self, results: Dict) -> bool:
+        """Whether a cache hit may stand in for this run's licence scan.
+
+        A skipped or failed licence scan is never replayed: it did not
+        enforce the policy, so serving it would report an unenforced (or,
+        for explicit --licenses, a must-fail) run as a clean success.
+        Entries with no licence outcome at all predate the policy key and
+        likewise cannot prove the policy ran.
+        """
+        if not getattr(self, "licenses_enabled", False) and not getattr(
+            self, "licenses_explicit", False
+        ):
+            return True
+        license_scan = results.get('license_scan')
+        if not isinstance(license_scan, dict):
+            return False
+        return (
+            license_scan.get('success') is not False
+            and not license_scan.get('skipped')
+        )
+
+    def _licenses_cacheable(self) -> bool:
+        """Whether this run's licence outcome may be written to the cache."""
+        return not getattr(self, "last_license_scan_failed", False) and not getattr(
+            self, "last_license_scan_skipped", False
+        )
 
     def scan_image_json(self, severity: str = "CRITICAL,HIGH") -> Tuple[bool, Optional[List[Dict]]]:
         """
@@ -1161,7 +1201,7 @@ class DockerSecurityScanner:
             cache_id = self._cache_image_id()
             dockerfile_fp = self._dockerfile_fingerprint()
             cached = self.cache.get(cache_id, severity, extra=f"{dockerfile_fp}|{self._license_cache_extra()}")
-            if cached:
+            if cached and self._cached_licenses_replayable(cached.get('results', {})):
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
                 ui.detail("Tip: use --no-cache (or DOCKSEC_USE_CACHE=false) to bypass the cache")
                 cached_results = cached.get('results', {})
@@ -1236,8 +1276,8 @@ class DockerSecurityScanner:
             if getattr(self, "last_license_scan_failed", False):
                 scan_status = False
 
-            # Cache results, but never a failed licence scan (see above).
-            if self.use_cache and json_success and not getattr(self, "last_license_scan_failed", False):
+            # Cache results, but never a failed/skipped licence scan.
+            if self.use_cache and json_success and self._licenses_cacheable():
                 self.cache.set(cache_id, results, severity, extra=f"{dockerfile_fp}|{self._license_cache_extra()}")
 
         if getattr(self, "licenses_enabled", False) and not self.image_name:

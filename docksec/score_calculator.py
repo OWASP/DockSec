@@ -84,9 +84,6 @@ class SecurityScoreCalculator:
             v for v in results.get('json_data', [])
             if str(v.get('Source') or '') != 'trivy-license'
         ]
-        license_findings_present = len(vulnerabilities) != len(
-            results.get('json_data', [])
-        )
         image_scan_skipped = results.get('image_scan', {}).get('skipped', False)
         dockerfile_measured = self._dockerfile_was_scanned(results)
 
@@ -99,10 +96,15 @@ class SecurityScoreCalculator:
             breakdown['dockerfile'] = None
 
         # Vulnerability axis. Scored whenever findings exist, or when an image
-        # scan ran and legitimately found nothing.
+        # scan ran and legitimately found nothing. A skipped image scan is
+        # unmeasured even when the only findings are denied licences: licence
+        # findings say nothing about vulnerabilities, so they must not turn
+        # an unmeasured axis into a measured-clean 100. (This restores the
+        # pre-licence behaviour for skipped scans, so SCORE_VERSION is
+        # unchanged.)
         if vulnerabilities:
             breakdown['vulnerabilities'] = self._calculate_vulnerability_score(vulnerabilities)
-        elif image_scan_skipped and not license_findings_present:
+        elif image_scan_skipped:
             breakdown['vulnerabilities'] = None
         else:
             breakdown['vulnerabilities'] = 100.0
