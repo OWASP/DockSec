@@ -847,9 +847,9 @@ class DockerSecurityScanner:
 
         return result_dict
 
-    def generate_sbom(self) -> Optional[str]:
+    def generate_sbom(self, sbom_format: str = "cyclonedx") -> Optional[str]:
         """
-        Generate a CycloneDX SBOM for the image using Trivy's native exporter.
+        Generate an SBOM for the image using Trivy's native exporter.
 
         Trivy produces a spec-compliant CycloneDX 1.x document that lists every
         package component in the image plus any known vulnerabilities, which is
@@ -858,14 +858,20 @@ class DockerSecurityScanner:
         findings) keeps DockSec's SBOM faithful to the full package inventory,
         not just the severity-filtered vulnerability subset.
 
+        Args:
+            sbom_format: "cyclonedx" (default) or "spdx".
+
         Returns:
-            The raw CycloneDX JSON string, or None if generation failed. The
+            The raw SBOM JSON string, or None if generation failed. The
             caller (ReportGenerator) owns writing it to a file.
         """
         if not self.image_name:
             return None
 
-        cmd = ['trivy', 'image', '--format', 'cyclonedx', '--no-progress',
+        # Trivy's plain "spdx" format is the tag-value text form, so ask for
+        # the JSON form by its own name.
+        trivy_format = 'spdx-json' if sbom_format == 'spdx' else 'cyclonedx'
+        cmd = ['trivy', 'image', '--format', trivy_format, '--no-progress',
                '--skip-version-check', '--quiet']
         if getattr(self, 'offline', False):
             cmd += ['--offline-scan', '--skip-db-update']

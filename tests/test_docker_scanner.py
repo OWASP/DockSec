@@ -445,6 +445,29 @@ class TestDockerSecurityScanner(unittest.TestCase):
         self.assertEqual(results[0]['VulnerabilityID'], "CVE-1")
 
     @patch('docksec.docker_scanner.subprocess.run')
+    def test_generate_sbom_requests_the_chosen_trivy_format(self, mock_run):
+        """The SBOM format decides the value after Trivy's --format flag."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_run.return_value = Mock(returncode=0, stdout="{}", stderr="")
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+
+        for call_args, trivy_format in [
+            ([], "cyclonedx"),  # no argument keeps the original behaviour
+            (["cyclonedx"], "cyclonedx"),
+            (["spdx"], "spdx-json"),
+        ]:
+            with self.subTest(call_args=call_args):
+                self.assertEqual(scanner.generate_sbom(*call_args), "{}")
+                self.assertEqual(
+                    mock_run.call_args.args[0],
+                    ["trivy", "image", "--format", trivy_format,
+                     "--no-progress", "--skip-version-check", "--quiet",
+                     "test:latest"],
+                )
+
+    @patch('docksec.docker_scanner.subprocess.run')
     def test_run_image_only_scan(self, mock_run):
         """Test image-only scan workflow."""
         from docksec.docker_scanner import DockerSecurityScanner

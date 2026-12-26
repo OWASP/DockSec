@@ -258,6 +258,49 @@ class ReportGenerator:
             output.error(f"Failed to save SBOM: {e}")
             return ""
 
+    def generate_spdx_report(
+        self, sbom_json: str, tool_version: str = "unknown"
+    ) -> str:
+        """
+        Write an SPDX SBOM to disk.
+
+        Like generate_cyclonedx_report, the document comes from Trivy. SPDX has
+        no ``metadata.tools`` object; it credits tools as plain strings in
+        ``creationInfo.creators``, so DockSec is added there instead.
+
+        Args:
+            sbom_json: Raw SPDX JSON string from Trivy.
+            tool_version: DockSec version string to record as a creator.
+
+        Returns:
+            Path to the generated SBOM file, or empty string on failure.
+        """
+        output_file = self._get_safe_filename("spdx.json")
+        logger.info(f"Generating SPDX SBOM: {output_file}")
+
+        try:
+            sbom = json.loads(sbom_json)
+        except (json.JSONDecodeError, TypeError) as e:
+            logger.error(f"SBOM is not valid JSON: {e}")
+            output.error(f"Failed to parse SBOM: {e}")
+            return ""
+
+        try:
+            creators = sbom["creationInfo"]["creators"]
+            creators.append(f"Tool: DockSec-{tool_version}")
+        except Exception as e:  # stamping is best-effort, never fatal
+            logger.debug(f"Could not stamp DockSec into SPDX creators: {e}")
+
+        try:
+            with open(output_file, "w", encoding="utf-8") as f:
+                json.dump(sbom, f, indent=2)
+            logger.info("SPDX SBOM saved successfully")
+            return output_file
+        except Exception as e:
+            logger.error(f"Error saving SBOM: {e}", exc_info=True)
+            output.error(f"Failed to save SBOM: {e}")
+            return ""
+
     def _sarif_artifact_uri(self, results: Dict) -> str:
         """Resolve the file SARIF results should point at.
 
