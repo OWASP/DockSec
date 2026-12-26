@@ -72,6 +72,7 @@ docksec Dockerfile --scan-only --fix --dry-run     # preview the safe automatic 
 docksec -i myapp:latest --image-only --offline     # air-gapped, local Trivy DB only
 docksec doctor                                     # check the local setup
 docksec completion bash                            # shell completion (bash, zsh, fish)
+docksec Dockerfile --scan-only --audit-log audit.ndjson  # append-only audit evidence per scan run
 ```
 
 Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-reference).

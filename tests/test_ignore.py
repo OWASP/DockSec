@@ -59,15 +59,19 @@ def test_apply_ignores_filters_case_insensitive():
         {"VulnerabilityID": "CVE-2024-3333", "Severity": "CRITICAL"},
     ]
     entries = [{"id": "cve-2024-1111"}, {"id": "CVE-2024-2222"}]
-    kept, suppressed = apply_ignores(findings, entries)
+    kept, suppressed, removed = apply_ignores(findings, entries)
     assert suppressed == 2
     assert [f["VulnerabilityID"] for f in kept] == ["CVE-2024-3333"]
+    assert [f["VulnerabilityID"] for f in removed] == [
+        "CVE-2024-1111",
+        "cve-2024-2222",
+    ]
 
 
 def test_apply_ignores_noop_without_entries():
     findings = [{"VulnerabilityID": "CVE-2024-1111"}]
-    kept, suppressed = apply_ignores(findings, [])
-    assert kept == findings and suppressed == 0
+    kept, suppressed, removed = apply_ignores(findings, [])
+    assert kept == findings and suppressed == 0 and removed == []
 
 
 def test_find_default_ignore_file(tmp_path):
