@@ -634,6 +634,21 @@
                 {% endif %}
             </div>
             {% endif %}
+            {% if licenses is not none %}
+            <div class="section">
+                <h2>Licences</h2>
+                {% if licenses %}
+                <div class="table-scroll"><table class="vulnerability-table">
+                    <thead><tr><th>Licence</th><th>Policy</th><th>Count</th><th>Packages</th></tr></thead>
+                    <tbody>
+                    {% for item in licenses %}
+                    <tr><td>{{ item.get('Name') }}</td><td>{{ item.get('Policy') }}</td><td>{{ item.get('Count') }}</td><td>{{ (item.get('Packages') or []) | join(', ') }}</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table></div>
+                {% else %}<p>No licences reported.</p>{% endif %}
+            </div>
+            {% endif %}
         </div>
 
         <div class="footer">

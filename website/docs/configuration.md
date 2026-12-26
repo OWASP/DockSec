@@ -21,6 +21,10 @@ output_dir: ./security-reports
 rules:
   disabled:
     - compose-missing-healthcheck
+
+licenses:
+  deny: [AGPL-3.0-only, AGPL-3.0-or-later]
+  warn: [GPL-3.0-only]
 ```
 
 Every setting is optional; anything you leave out falls back to the environment
@@ -68,6 +72,9 @@ which policy was applied.
 | `ignore_file` | `--ignore-file` | Waiver file path |
 | `baseline` | `--baseline` | Baseline file path |
 | `rules.disabled` | - | Rule IDs to switch off entirely |
+| `licenses.enabled` | `--licenses` | Run Trivy's licence scanner for image scans |
+| `licenses.deny` | - | Exact SPDX identifiers that become findings |
+| `licenses.warn` | - | Exact SPDX identifiers reported only |
 
 An invalid config file - an unknown key, a bad severity - is a hard error that
 exits `2` rather than a warning, so a broken policy file can never cause a scan
@@ -87,6 +94,16 @@ before scoring, reports, `--json`, and the `--fail-on` gate. Use it for checks
 that do not apply to your environment. For individual findings your team has
 triaged and accepted, prefer the [waiver file](#waivers), whose entries carry a
 reason and an expiry date and so stay auditable.
+
+### Licence policy
+
+Licence scanning is opt-in: pass `--licenses`, set `licenses.enabled: true`, or
+list a deny/warn policy. Denied licences become `DOCKSEC-LICENSE-DENIED`
+findings at HIGH severity and take part in `--fail-on`; warned licences appear
+in the licence summary only. Identifiers are SPDX identifiers matched exactly,
+including case and `-only` / `-or-later` suffixes, so list each variant your
+policy covers. The summary is included in JSON, Markdown and HTML reports and
+in `--json` output. The default scan is unchanged when licence scanning is off.
 
 ## Waivers
 

@@ -384,10 +384,13 @@ class ComposeScanner:
         return self.data.get('services', {})
 
 class ComposeOrchestrator:
-    def __init__(self, compose_path: str, scan_only: bool = False, offline: bool = False):
+    def __init__(self, compose_path: str, scan_only: bool = False, offline: bool = False, licenses_enabled: bool = False, license_deny=None, license_warn=None):
         self.compose_path = compose_path
         self.scan_only = scan_only
         self.offline = offline
+        self.licenses_enabled = licenses_enabled
+        self.license_deny = license_deny
+        self.license_warn = license_warn
         self.scanner = ComposeScanner(compose_path)
         
     def run_full_scan(self, severity: str = "CRITICAL,HIGH") -> Dict:
@@ -406,6 +409,7 @@ class ComposeOrchestrator:
             
         compose_findings = self.scanner.scan()
         all_findings = list(compose_findings)
+        all_licenses = []
         
         services = self.scanner.get_services()
         
@@ -449,7 +453,10 @@ class ComposeOrchestrator:
                     dockerfile_path=dockerfile_path,
                     image_name=image_name,
                     scan_only=self.scan_only,
-                    offline=self.offline
+                    offline=self.offline,
+                    licenses_enabled=self.licenses_enabled,
+                    license_deny=self.license_deny,
+                    license_warn=self.license_warn,
                 )
                 
                 # Disable cache for service scans to ensure fresh results?
@@ -508,6 +515,11 @@ class ComposeOrchestrator:
                         for f in res['json_data']:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
                         all_findings.extend(res['json_data'])
+                if self.licenses_enabled and 'res' in locals():
+                    for item in res.get('licenses', []):
+                        tagged = dict(item)
+                        tagged['Service'] = service_name
+                        all_licenses.append(tagged)
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
                 all_success = False
@@ -534,5 +546,6 @@ class ComposeOrchestrator:
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
-            'total_services': len(services)
+            'total_services': len(services),
+            **({'licenses': all_licenses} if self.licenses_enabled else {}),
         }

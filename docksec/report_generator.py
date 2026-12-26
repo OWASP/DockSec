@@ -121,6 +121,9 @@ class ReportGenerator:
             "severity_counts": self._count_by_severity(json_results),
         }
         
+        if "licenses" in results:
+            report_data["licenses"] = results["licenses"]
+
         # Add AI findings if available
         if "ai_findings" in results:
             report_data["ai_analysis"] = results["ai_findings"]
@@ -819,6 +822,7 @@ class ReportGenerator:
                 severity_counts=severity_counts,
                 suppressed_count=results.get("suppressed_count"),
                 ignore_file=results.get("ignore_file"),
+                licenses=results.get("licenses"),
             )
 
             # Save the HTML file
@@ -945,6 +949,22 @@ class ReportGenerator:
                             "See JSON/CSV for the complete list.",
                         ]
                     )
+
+            licenses = results.get("licenses")
+            if licenses is not None:
+                lines.extend(["", "## Licences", ""])
+                if not licenses:
+                    lines.append("No licences reported.")
+                else:
+                    lines.append("| Licence | Policy | Count | Packages |")
+                    lines.append("|---------|--------|-------|----------|")
+                    for item in licenses:
+                        lines.append(
+                            f"| {self._escape_markdown(item.get('Name'))} "
+                            f"| {self._escape_markdown(item.get('Policy'))} "
+                            f"| {item.get('Count', 0)} "
+                            f"| {self._escape_markdown(', '.join(item.get('Packages') or []))} |"
+                        )
 
             with open(output_file, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")

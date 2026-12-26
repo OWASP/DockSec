@@ -37,7 +37,7 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--image-only] [--provider {openai,anthropic,google,ollama}]
                [--model MODEL] [--compact-output]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
-               [--output-dir DIR] [--json] [--sarif] [--sbom]
+               [--output-dir DIR] [--json] [--sarif] [--licenses] [--sbom]
                [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
                [--dry-run] [--force] [--no-epss]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
@@ -80,6 +80,8 @@ options:
                         unless --format is also given)
   --sarif               Write a SARIF 2.1.0 report for GitHub Code Scanning
                         and other SARIF-compatible tools
+  --licenses            Report image package licences with Trivy and apply
+                        the licenses deny/warn policy from .docksec.yml
   --sbom                Write an SBOM of the scanned image for supply-chain
                         tooling (requires an image; see --sbom-format)
   --sbom-format {cyclonedx,spdx}
