@@ -237,6 +237,8 @@ def main() -> None:
 
     parser = build_parser()
     args = parser.parse_args()
+    if args.sbom_check:
+        args.sbom = True
 
     # Configure the terminal output layer before anything is printed.
     from docksec import output
@@ -394,7 +396,7 @@ def main() -> None:
         output.error("--update-baseline requires --baseline FILE")
         sys.exit(2)
 
-    if args.sbom_format and not (args.sbom or args.sbom_check):
+    if args.sbom_format and not args.sbom:
         output.error("--sbom-format requires --sbom")
         sys.exit(2)
 
@@ -720,7 +722,7 @@ def main() -> None:
             # SBOM is opt-in via --sbom or --sbom-check. It needs a real image to
             # inventory, so it is skipped (with a note) for compose runs and when
             # no image was scanned.
-            if args.sbom or args.sbom_check:
+            if args.sbom:
                 if run_compose_analysis or not args.image:
                     sbom_flag = "--sbom-check" if args.sbom_check else "--sbom"
                     output.warn(f"{sbom_flag} needs a single image (-i); skipping SBOM for this run.")
