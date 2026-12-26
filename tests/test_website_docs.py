@@ -87,6 +87,7 @@ class TestComposeRulesStayInSync(unittest.TestCase):
         scanner = ROOT / "docksec" / "compose_scanner.py"
         tree = ast.parse(scanner.read_text())
         rules = {}
+        unparsed_calls = []
 
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -95,7 +96,11 @@ class TestComposeRulesStayInSync(unittest.TestCase):
             if not isinstance(node.func, ast.Attribute):
                 continue
 
-            if node.func.attr != "_add_finding" or len(node.args) < 2:
+            if node.func.attr != "_add_finding":
+                continue
+
+            if len(node.args) < 2:
+                unparsed_calls.append(ast.unparse(node))
                 continue
 
             rule_id, severity = node.args[:2]
@@ -106,6 +111,19 @@ class TestComposeRulesStayInSync(unittest.TestCase):
                 and isinstance(severity, ast.Attribute)
             ):
                 rules[rule_id.value] = severity.attr
+            else:
+                unparsed_calls.append(ast.unparse(node))
+
+        self.assertEqual(
+            unparsed_calls,
+            [],
+            "Could not extract some scanner rules",
+        )
+        self.assertEqual(
+            len(rules),
+            17,
+            f"Expected 17 Compose rules, found {len(rules)}",
+        )
 
         return rules
 
