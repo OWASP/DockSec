@@ -28,6 +28,7 @@ docksec --image-only -i myapp:latest              # image only
 docksec --compose docker-compose.yml --scan-only  # a whole stack
 docksec Dockerfile --scan-only --fix --dry-run    # preview mechanical fixes
 docksec Dockerfile --scan-only --fail-on high     # gate a build
+docksec Dockerfile --scan-only --verify-images    # check who signed the base images
 ```
 
 ## Full options
@@ -39,7 +40,7 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
                [--output-dir DIR] [--json] [--sarif] [--sbom]
                [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
-               [--dry-run] [--force] [--no-epss]
+               [--dry-run] [--force] [--no-epss] [--verify-images]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
@@ -97,6 +98,10 @@ options:
   --no-epss             Skip the EPSS exploitation-likelihood lookup and rank
                         findings by severity alone (only CVE IDs are ever
                         sent; implied by --offline)
+  --verify-images       Verify the signatures and build provenance of the FROM
+                        images and the -i image with cosign (needs cosign and
+                        network access; also on when .docksec.yml has a
+                        trust_policy)
   --incomplete-policy {warn,fail}
                         What to do when a scanner could not run: 'warn'
                         reports the gap and continues (default), 'fail' exits

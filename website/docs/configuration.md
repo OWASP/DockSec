@@ -67,6 +67,8 @@ which policy was applied.
 | `no_cache` | `--no-cache` | Bypass the scan cache |
 | `ignore_file` | `--ignore-file` | Waiver file path |
 | `baseline` | `--baseline` | Baseline file path |
+| `verify_images` | `--verify-images` | Verify who signed the base images |
+| `trust_policy` | - | [Expected signers](#verifying-base-images); turns `verify_images` on |
 | `rules.disabled` | - | Rule IDs to switch off entirely |
 
 An invalid config file - an unknown key, a bad severity - is a hard error that
@@ -87,6 +89,75 @@ before scoring, reports, `--json`, and the `--fail-on` gate. Use it for checks
 that do not apply to your environment. For individual findings your team has
 triaged and accepted, prefer the [waiver file](#waivers), whose entries carry a
 reason and an expiry date and so stay auditable.
+
+## Verifying base images
+
+`--verify-images` checks who signed each `FROM` image, and the image passed with
+`-i`, using [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
+2.6 or later. It is off by default, because many public images, including the
+Docker Official Images, are not signed with cosign.
+
+A trust policy says who you expect the signer to be. Adding one to `.docksec.yml`
+also turns the check on:
+
+```yaml
+trust_policy:
+  # Images your own GitHub Actions workflow signs
+  - image: ghcr.io/acme/*
+    issuer: https://token.actions.githubusercontent.com
+    subject: https://github.com/acme/images/.github/workflows/release.yml@refs/heads/main
+  # Any workflow of one repository
+  - image: ghcr.io/acme/tools/*
+    issuer: https://token.actions.githubusercontent.com
+    subject_regexp: https://github\.com/acme/tools/\.github/workflows/.*
+```
+
+| Key | Meaning |
+| --- | --- |
+| `image` | Repository pattern without a tag. `*` matches anything, including `/`. `python` and `docker.io/library/python` are the same image. |
+| `issuer` | OIDC issuer of the signing certificate |
+| `subject` | Exact identity of the signer |
+| `subject_regexp` | Regular expression for the identity, instead of `subject`. It has to match all of it. |
+
+If several entries match an image, one matching signer is enough. Expected
+signers for `gcr.io/distroless/*` and `cgr.dev/chainguard/*` are built in, as
+their publishers document them. Your own entries replace them for the images they
+match.
+
+To see who signed an image, so that you can compare it with what the publisher
+documents:
+
+```bash
+cosign verify IMAGE --certificate-identity-regexp '.*' --certificate-oidc-issuer-regexp '.*'
+```
+
+Each image gets one of these results, also in the `image_signatures` list of the
+JSON output:
+
+| Status | Meaning | Finding |
+| --- | --- | --- |
+| `verified` | Signature or SLSA provenance from an expected signer | - |
+| `unexpected_signer` | Validly signed by somebody else | `image-unexpected-signer`, HIGH |
+| `unsigned` | No signature and no provenance | `image-unsigned`, MEDIUM |
+| `signed` | Signed, but no entry covers this image | - |
+| `not_checked` | No answer, with the reason | - |
+
+`not_checked` is never reported as unsigned or as verified. When cosign is
+missing or the registry does not answer, the scan continues and lists the image
+as a coverage gap, and `--incomplete-policy fail` turns that into exit `3`. With
+`--offline`, and for an image that was built locally and never pushed, it is a
+coverage note.
+
+Things to know:
+
+- A tag is verified as it points now. Pin the digest in `FROM` to be sure that
+  the build uses the image that was verified.
+- `ARG` defaults are used to resolve `FROM ${BASE}`. Values you pass with
+  `docker build --build-arg` are not known to DockSec.
+- Only identity-based (keyless) signatures are verified. An image signed with a
+  key pair is `not_checked`.
+- Images of a Compose file and `COPY --from=<image>` are not covered.
+- The DockSec container image does not include cosign.
 
 ## Waivers
 
