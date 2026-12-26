@@ -18,13 +18,13 @@ docksec examples/dockerfile/Dockerfile.node-insecure --scan-only
 
 | File | Findings | Rules fired |
 | --- | --- | --- |
-| `Dockerfile.node-insecure` | 1 CRITICAL, 1 HIGH, 2 MEDIUM, 2 LOW | DS031, DS001, DS026, DS029, DL3008, DL3009 |
+| `Dockerfile.node-insecure` | 1 CRITICAL, 1 HIGH, 3 MEDIUM, 2 LOW | DS031, DS001, DS026, DS029, DL3008, DL3009 |
 | `Dockerfile.node-hardened` | none | - |
-| `Dockerfile.python-insecure` | 2 CRITICAL, 2 HIGH, 2 MEDIUM, 3 LOW | DS031, DS005, DS026, DS029, DL3008, DL3009, DL3020, DL3042 |
+| `Dockerfile.python-insecure` | 2 CRITICAL, 2 HIGH, 4 MEDIUM, 3 LOW | DS031, DS005, DS026, DS029, DL3008, DL3009, DL3020, DL3042 |
 | `Dockerfile.python-hardened` | none | - |
-| `Dockerfile.java-insecure` | 2 CRITICAL, 1 HIGH, 1 MEDIUM, 2 LOW | DS031, DS026, DS029, DL3008, DL3009 |
+| `Dockerfile.java-insecure` | 2 CRITICAL, 1 HIGH, 3 MEDIUM, 2 LOW | DS031, DS026, DS029, DL3008, DL3009 |
 | `Dockerfile.java-hardened` | none | - |
-| `Dockerfile.golang-multistage` | 1 LOW | DS026 |
+| `Dockerfile.golang-multistage` | 2 LOW | DS026, DL3066 |
 | `Dockerfile.buildkit-secrets` | none | - |
 
 Two of these are worth a second look:
