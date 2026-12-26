@@ -464,7 +464,8 @@ def test_malformed_licence_payload_fails_closed():
 
 def test_cache_key_no_separator_collision():
     scanner = make_scanner()
-    scanner.license_deny = ("A,B",); scanner.license_warn = ()
+    scanner.license_deny = ("A,B",)
+    scanner.license_warn = ()
     a = scanner._license_cache_extra()
     scanner.license_deny = ("A", "B")
     assert a != scanner._license_cache_extra()

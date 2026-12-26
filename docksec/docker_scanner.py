@@ -697,7 +697,8 @@ class DockerSecurityScanner:
                 nonlocal pos
                 value = parse_atom()
                 while pos < len(tokens) and tokens[pos] in ("AND", "WITH"):
-                    op = tokens[pos]; pos += 1
+                    op = tokens[pos]
+                    pos += 1
                     rhs = parse_atom()
                     if op == "AND":
                         value = value or rhs
@@ -706,7 +707,8 @@ class DockerSecurityScanner:
                 nonlocal pos
                 if pos >= len(tokens):
                     return False
-                tok = tokens[pos]; pos += 1
+                tok = tokens[pos]
+                pos += 1
                 if tok == "(":
                     value = parse_or()
                     if pos < len(tokens) and tokens[pos] == ")":
