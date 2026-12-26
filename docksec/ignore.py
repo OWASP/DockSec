@@ -83,7 +83,9 @@ def load_ignore_file(path: str, strict: bool = False) -> Tuple[List[Dict], List[
                 warnings.append(f"Ignore entry '{entry_id}' expired on {expiry.isoformat()}; no longer applied")
                 continue
 
-        active.append({'id': entry_id, 'reason': entry.get('reason'), 'expires': expires})
+        active.append({'id': entry_id, 'reason': entry.get('reason'),
+                       'expires': expires,
+                       'justification': entry.get('justification')})
 
     return active, warnings
 

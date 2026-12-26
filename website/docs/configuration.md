@@ -111,3 +111,24 @@ the `--fail-on` gate. Expired entries stop applying automatically (with a
 warning), and entries without a reason are flagged so waivers stay auditable.
 Commit the file to version control so suppressions are reviewed like any other
 change.
+
+### Exporting waivers as OpenVEX
+
+`--export-vex FILE` writes the active waivers as an
+[OpenVEX](https://github.com/openvex/spec) document, so other tools (Trivy,
+Grype, Docker Scout, auditors) can read the team's triage decisions:
+
+```bash
+docksec --export-vex waivers.vex.json -i myapp:latest
+docksec --export-vex waivers.vex.json -i myapp@sha256:... --ignore-file waivers.yml
+```
+
+Each CVE waiver becomes a `not_affected` statement: the vulnerability is the
+waiver id, the product is the image (by `pkg:oci` digest when the reference
+carries one, or `pkg:docker`, or the Dockerfile's file URI), the impact
+statement is the waiver's `reason`, and the expiry date is carried in
+`status_notes`. Expired waivers are not exported, and non-CVE rule ids
+(compose or Dockerfile rules) are skipped with a warning because VEX describes
+vulnerabilities. A waiver may set `justification` to any
+[OpenVEX justification label](https://github.com/openvex/spec#status-justifications);
+otherwise `vulnerable_code_not_present` is used.
