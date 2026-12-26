@@ -17,9 +17,6 @@
           "message": {
             "text": "openssl: denial of service (openssl@3.5.1)"
           },
-          "partialFingerprints": {
-            "docksec/v1": "ec465997e484161424d6026250982a7e3ced14e20f7dd57f16b5efbd299f4ec9"
-          },
           "properties": {
             "epss": 0.48211,
             "epssPercentile": 0.98805,
@@ -40,9 +37,6 @@
           ],
           "message": {
             "text": "perl: memory corruption (libperl@5.40.1)"
-          },
-          "partialFingerprints": {
-            "docksec/v1": "2c11e4562b8d0893b32f5bec377fb7e1542a0ed6ef68eeda2f3f70e44b2e2712"
           },
           "properties": {
             "epss": 0.00176,
@@ -65,9 +59,6 @@
           "message": {
             "text": "zlib: unfixed issue (zlib@1.3)"
           },
-          "partialFingerprints": {
-            "docksec/v1": "92436d40c06377e2274e18b34585a736084bb8881f60d46856723c2c60bb1889"
-          },
           "ruleId": "CVE-2026-99999"
         },
         {
@@ -87,9 +78,6 @@
           "message": {
             "text": "Plaintext credential in environment (compose)"
           },
-          "partialFingerprints": {
-            "docksec/v1": "5b3c86e9396e93d46d198228d9cd641bea05118c4e3ff7ed7f15173fa6858b3e"
-          },
           "ruleId": "compose-plaintext-secret-env"
         },
         {
@@ -108,9 +96,6 @@
           ],
           "message": {
             "text": "Image runs as root (dockerfile)"
-          },
-          "partialFingerprints": {
-            "docksec/v1": "b6e5081182bffab12ca35dd7e0c8b627e4f6e807298f3f1db9a2c47669a1a26c"
           },
           "ruleId": "DS002"
         }

@@ -488,16 +488,15 @@ class DockerSecurityScanner:
 
         # Get JSON data for vulnerabilities
         json_success, json_data = self.scan_image_json(severity)
-        if json_data is not None:
+        if json_success:
             results['json_data'] = list(json_data) + [dict(f) for f in getattr(self, "last_license_findings", [])]
         self._record_license_result(results)
-        if not json_success:
-            results['image_scan']['success'] = False
 
         # Cache results. A failed or skipped licence scan is never cached:
         # serving it later would report an unenforced policy as a clean
         # result (and, for explicit --licenses, hide a must-fail run).
-        if self.use_cache and json_success and self._licenses_cacheable():
+        # With licences off this is the pre-licence behaviour exactly.
+        if self.use_cache and self._licenses_cacheable():
             self.cache.set(cache_id, results, severity, extra=self._license_cache_extra())
 
         # Print final summary
@@ -1137,6 +1136,13 @@ class DockerSecurityScanner:
                 return False, None
             
             if not result.stdout:
+                if not getattr(self, "licenses_enabled", False):
+                    # Default scan, unchanged from before licence support:
+                    # empty Trivy stdout is a clean scan with no findings.
+                    return True, []
+                # Licence scan still runs below and fails closed on its
+                # own empty/failed output; the vulnerability result is
+                # the same empty list the default path returns.
                 filtered_results = []
             else:
                 response = json.loads(result.stdout)
@@ -1414,18 +1420,16 @@ class DockerSecurityScanner:
             # above has already put its findings in json_data, and overwriting
             # would silently discard every one of them on a full scan.
             json_success, json_data = self.scan_image_json(severity)
-            if json_data is not None:
+            if json_success:
                 results['json_data'].extend(json_data)
                 results['json_data'].extend(dict(f) for f in getattr(self, "last_license_findings", []))
             self._record_license_result(results)
-            if not json_success:
-                scan_status = False
-                results['image_scan']['success'] = False
             if getattr(self, "last_license_scan_failed", False):
                 scan_status = False
 
             # Cache results, but never a failed/skipped licence scan.
-            if self.use_cache and json_success and self._licenses_cacheable():
+            # With licences off this is the pre-licence behaviour exactly.
+            if self.use_cache and self._licenses_cacheable():
                 self.cache.set(cache_id, results, severity, extra=f"{dockerfile_fp}|{self._license_cache_extra()}")
 
         if getattr(self, "licenses_enabled", False) and not self.image_name:

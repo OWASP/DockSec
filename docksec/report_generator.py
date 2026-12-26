@@ -393,12 +393,7 @@ class ReportGenerator:
         if region:
             location["physicalLocation"]["region"] = region
 
-        import hashlib as _hashlib
-        fingerprint = _hashlib.sha256(
-            f"{rule_id}|{vuln.get('Target')}|{vuln.get('PkgName')}|{vuln.get('License') or ''}".encode()
-        ).hexdigest()
         result = {
-            "partialFingerprints": {"docksec/v1": fingerprint},
             "ruleId": rule_id,
             "level": ReportGenerator._sarif_level(vuln.get("Severity")),
             "message": {"text": message},

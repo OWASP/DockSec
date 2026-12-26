@@ -405,7 +405,7 @@ class ComposeOrchestrator:
                 'image_name': "N/A",
                 'dockerfile_path': self.compose_path,
                 'scan_mode': 'compose',
-                'failed_services': [{'service': '(compose file)', 'reason': 'Failed to parse compose file'}],
+                'failed_services': [],
                 'total_services': 0,
                 **({'licenses': [], 'license_scan': {
                     'success': False, 'skipped': False,

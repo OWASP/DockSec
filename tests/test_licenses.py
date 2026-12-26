@@ -293,6 +293,53 @@ def test_scan_image_json_licence_failure_keeps_vuln_success():
     assert scanner.last_license_scan_failed
 
 
+def test_scan_image_json_empty_stdout_licences_off_unchanged():
+    # Pre-licence default: empty Trivy stdout is (True, []), and the
+    # licence scanner is not consulted at all.
+    scanner = make_scanner()
+    scanner.licenses_enabled = False
+    scanner._scan_licenses = MagicMock(
+        side_effect=AssertionError("licence scan ran with licences off")
+    )
+    completed = MagicMock(stdout="", stderr="", returncode=0)
+    with patch("docksec.docker_scanner.subprocess.run", return_value=completed):
+        success, data = scanner.scan_image_json("CRITICAL,HIGH")
+    assert success is True
+    assert data == []
+
+
+def test_scan_image_json_empty_stdout_licences_on_fails_closed():
+    # Empty vulnerability stdout does not skip the licence policy: the
+    # licence scan still runs, and its failure is recorded (exit 3 via
+    # license_scan) rather than reported as a clean scan.
+    scanner = make_scanner()
+    empty = MagicMock(stdout="", stderr="", returncode=0)
+    licence_fail = MagicMock(stdout="", stderr="boom", returncode=1)
+    with patch(
+        "docksec.docker_scanner.subprocess.run",
+        side_effect=[empty, licence_fail],
+    ):
+        success, data = scanner.scan_image_json("CRITICAL,HIGH")
+    assert success is True  # vulnerability signal stays distinct
+    assert data == []
+    assert scanner.last_license_scan_failed
+    assert scanner.last_license_findings == []
+
+    # And when the licence scan succeeds, denied findings still surface
+    # even though the vulnerability scan produced no output.
+    scanner = make_scanner()
+    licence_ok = MagicMock(stdout=json.dumps(FIXTURE), stderr="", returncode=0)
+    with patch(
+        "docksec.docker_scanner.subprocess.run",
+        side_effect=[empty, licence_ok],
+    ):
+        success, data = scanner.scan_image_json("CRITICAL,HIGH")
+    assert success is True
+    assert data == []
+    assert not scanner.last_license_scan_failed
+    assert len(scanner.last_license_findings) == 1
+
+
 def test_no_image_config_policy_skips_explicit_fails():
     for explicit, success, skipped in [(False, True, True), (True, False, False)]:
         scanner = make_scanner()
@@ -361,6 +408,10 @@ def test_sarif_license_finding_is_not_cve_shaped():
     assert result["level"] == "error"  # HIGH gate severity still surfaces
     assert result["properties"]["license"] == "AGPL-3.0-only"
     assert result["properties"]["licensePolicy"] == "deny"
+    # No partialFingerprints: GitHub keys alert identity on them, so
+    # adding them would duplicate/reopen existing alerts. That is a
+    # separate change from licence reporting.
+    assert "partialFingerprints" not in result
 
 
 def test_skipped_image_scan_licence_only_axis_unmeasured():

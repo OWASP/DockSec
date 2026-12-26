@@ -946,6 +946,59 @@ class TestBaselineGate(unittest.TestCase):
         self.assertEqual(code, 1)
 
 
+class TestFixGate(unittest.TestCase):
+    """--fix is skipped only on licence failure, nothing else."""
+
+    def _run(self, extra_argv, extra_results=None):
+        from docksec.cli import main
+
+        argv = ['docksec', 'Dockerfile', '-i', 'test:latest', '--scan-only'] + extra_argv
+        with patch('sys.argv', argv), \
+             patch('docksec.docker_scanner.DockerSecurityScanner') as cls, \
+             patch('docksec.cli._apply_autofix', return_value=True) as fix:
+            scanner = Mock()
+            cls.return_value = scanner
+            scanner.run_full_scan.return_value = {
+                'json_data': [],
+                'dockerfile_scan': {'skipped': False},
+                'image_scan': {'skipped': False},
+                'scan_mode': 'full',
+                **(extra_results or {}),
+            }
+            scanner.get_security_score.return_value = 80.0
+            scanner.generate_all_reports.return_value = {'json': 'x'}
+            scanner.RESULTS_DIR = '/tmp'
+            code = 0
+            try:
+                main()
+            except SystemExit as e:
+                code = e.code
+            return code, fix
+
+    def test_fix_skipped_when_license_scan_failed(self):
+        code, fix = self._run(
+            ['--fix', '--licenses'],
+            extra_results={'license_scan': {'success': False, 'error': 'boom'}},
+        )
+        self.assertEqual(code, 3)
+        fix.assert_not_called()
+
+    def test_fix_still_runs_on_incomplete_policy_fail(self):
+        # Pre-licence behaviour: --incomplete-policy fail sets scan_ok
+        # false (exit 3) but does not suppress --fix.
+        code, fix = self._run(
+            ['--fix', '--incomplete-policy', 'fail'],
+            extra_results={'completeness': {'has_detection_gap': True}},
+        )
+        self.assertEqual(code, 3)
+        fix.assert_called_once()
+
+    def test_fix_runs_on_clean_scan(self):
+        code, fix = self._run(['--fix'])
+        self.assertEqual(code, 0)
+        fix.assert_called_once()
+
+
 class TestFixCommandHelpers(unittest.TestCase):
     """Tests for the fixable-count and suggested-fix-command output helpers."""
 

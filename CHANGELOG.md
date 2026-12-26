@@ -20,7 +20,22 @@ All notable changes to DockSec are documented in this file.
   `--licenses` flag also overrides `licenses.enabled: false` in
   `.docksec.yml` (CLI wins over the config file) and still applies the
   committed deny/warn lists. Denied findings do not affect the security
-  score. (#285)
+  score. With licences off the default scan is unchanged, including SARIF
+  output (denied licences get their own SARIF rule with `license`/`policy`
+  tags and no fabricated `security-severity`; no `partialFingerprints`
+  are added). A failed licence scan exits 3, is never cached, and blocks
+  `--update-baseline` and `--fix` (with a printed reason) so neither acts
+  on findings the policy should have produced; other incomplete scans
+  keep their previous `--fix`/baseline behaviour. (#285)
+
+### Fixed
+
+- **Compose findings are tagged on copies, and a service is listed once
+  in `failed_services`.** Tagging previously mutated the (possibly cached)
+  per-service findings, so repeat runs re-prefixed `Target`; a service
+  whose Dockerfile and image scans both failed was also counted twice.
+  Cache entries are likewise copied in and out so callers cannot mutate
+  a stored result. (#285)
 
 - **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
   Trivy, Hadolint, Docker, the AI provider, the results directory and the

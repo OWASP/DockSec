@@ -249,7 +249,19 @@ def test_compose_orchestrator_unparseable_file_reports_zero_services(tmp_path):
     orchestrator = ComposeOrchestrator(str(bad), scan_only=True)
     results = orchestrator.run_full_scan()
 
-    assert results['failed_services']
+    # Default (licences off) behaviour is unchanged: an unparseable
+    # compose file reports zero services and no failed services.
+    assert results['failed_services'] == []
+    assert results['total_services'] == 0
+    assert 'license_scan' not in results
+
+    # With licences on, the unenforced policy is recorded as a licence
+    # failure instead of silently passing.
+    orchestrator = ComposeOrchestrator(
+        str(bad), scan_only=True, licenses_enabled=True, licenses_explicit=True
+    )
+    results = orchestrator.run_full_scan()
+    assert results['license_scan']['success'] is False
     assert results['total_services'] == 0
 
 
