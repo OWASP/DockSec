@@ -25,6 +25,7 @@ inventing a scale - which is how a ``--fail-on`` gate becomes untrustworthy.
 import json
 import os
 import re
+import shlex
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
@@ -312,6 +313,639 @@ def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool,
     return True, parse_trivy_config_json(stdout, dockerfile_path, basename), None
 
 
+# Static AI model serving Dockerfile checks.
+AI_PICKLE_MODEL_RULE = "dockerfile-ai-pickle-model"
+AI_UNVERIFIED_DOWNLOAD_RULE = "dockerfile-ai-unverified-model-download"
+AI_BAKED_CREDENTIAL_RULE = "dockerfile-ai-baked-credential"
+
+_RULES_DOC_BASE = (
+    "https://github.com/OWASP/DockSec/blob/main/docs/rules"
+)
+
+# Extensions that deserialize via Python pickle (arbitrary code execution on load).
+_PICKLE_EXTENSIONS = (".pt", ".pth", ".pkl", ".pickle", ".joblib")
+
+# Directory or filename tokens indicating a `.bin` file is a model weight artifact.
+_MODEL_PATH_TOKENS = frozenset(
+    {
+        "model",
+        "models",
+        "weight",
+        "weights",
+        "checkpoint",
+        "checkpoints",
+        "huggingface",
+        "llm",
+        "llms",
+    }
+)
+_MODEL_COMPOUND_NAMES = frozenset(
+    {
+        "pytorch_model",
+        "adapter_model",
+        "hf_cache",
+    }
+)
+
+# Model file extensions used when checking unverified curl/wget downloads.
+_MODEL_DOWNLOAD_EXTENSIONS = (
+    ".safetensors",
+    ".gguf",
+    ".onnx",
+    ".pt",
+    ".pth",
+    ".pkl",
+    ".pickle",
+    ".joblib",
+    ".bin",
+    ".ckpt",
+    ".pb",
+    ".tflite",
+    ".mlmodel",
+)
+
+# AI provider and model-hub credential variables that must not be baked into
+# Dockerfile ENV or ARG defaults. Checked case-insensitively as a defensive
+# heuristic even though container env vars are case-sensitive.
+_AI_CREDENTIAL_VARS = frozenset(
+    {
+        "HF_TOKEN",
+        "HUGGING_FACE_HUB_TOKEN",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+    }
+)
+
+# Trivy config rule IDs that already report hardcoded secrets in Dockerfiles.
+_TRIVY_SECRET_RULES = frozenset({"DS031"})
+
+# Match Hugging Face model-file download URLs (resolve/raw/blob or CDN LFS hosts),
+# avoiding false positives on metadata API calls such as /api/models/...
+_HF_DOWNLOAD_URL_RE = re.compile(
+    r"""https?://(?:(?:[^/\s"']+\.)?hf\.co(?:/[^\s"']*)?|(?:[^/\s"']+\.)?huggingface\.co/[^\s"']*/(?:resolve|raw|blob)/[^\s"']*)""",
+    re.IGNORECASE,
+)
+_HF_PINNED_REVISION_RE = re.compile(
+    r"/(?:resolve|raw|blob)/[0-9a-fA-F]{40}/",
+    re.IGNORECASE,
+)
+_URL_RE = re.compile(r"""https?://[^\s"'<>]+""", re.IGNORECASE)
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_CHECKSUM_VERIFY_RE = re.compile(
+    r"\b(?:sha256sum|sha512sum|sha1sum|md5sum|b2sum|shasum)\b"
+    r"""[^;&|\n]*?(?:-c|--check)\s+(?!([\'"]?)(?:-|\/dev\/stdin)\1(?:\s|$|[;&|]))[^\s;&|]+""",
+    re.IGNORECASE,
+)
+_INLINE_CHECKSUM_ECHO_RE = re.compile(
+    r"""echo\s+['"]?\s*(?:[0-9a-fA-F]{32,128}|\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*))\s+\*?([^\s'"|&;]+)['"]?\s*\|\s*(?:sha256sum|sha512sum|sha1sum|md5sum|b2sum|shasum)\b[^;&|\n]*?(?:-c|--check)\b""",
+    re.IGNORECASE,
+)
+_HEREDOC_RE = re.compile(
+    r"""'[^']*'|"[^"]*"|<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2"""
+)
+_ESCAPE_DIRECTIVE_RE = re.compile(r"^#\s*escape\s*=\s*([\\`])\s*$", re.IGNORECASE)
+_COPY_ADD_FLAG_RE = re.compile(r"^--[a-zA-Z0-9_-]+(?:=.*)?$")
+_RUN_FLAG_RE = re.compile(r"^--(?:mount|network|security)=\S+\s+")
+_VAR_REF_RE = re.compile(
+    r"^\$(?:\{[A-Za-z_][A-Za-z0-9_]*(?::-|-)?\}|[A-Za-z_][A-Za-z0-9_]*)$"
+)
+
+
+def _iter_dockerfile_instructions(
+    content: str,
+) -> List[Tuple[int, int, str, str]]:
+    """Parse a Dockerfile into ``(start_line, end_line, instruction, args)`` tuples.
+
+    Supports ``# escape=`` parser directives, line continuations (including
+    embedded blank or comment lines), and BuildKit heredoc bodies while
+    preserving 1-based line numbers.
+    """
+    instructions: List[Tuple[int, int, str, str]] = []
+    lines = content.splitlines()
+    idx = 0
+    total = len(lines)
+    escape_char = "\\"
+
+    # Parse leading parser directives before the first non-directive line.
+    while idx < total:
+        stripped = lines[idx].strip()
+        if not stripped:
+            idx += 1
+            continue
+        if stripped.startswith("#"):
+            directive = _ESCAPE_DIRECTIVE_RE.match(stripped)
+            if directive:
+                escape_char = directive.group(1)
+                idx += 1
+                continue
+        break
+
+    while idx < total:
+        stripped = lines[idx].strip()
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        start_line = idx + 1
+        end_line = start_line
+        parts: List[str] = []
+        current = stripped
+
+        while True:
+            if (
+                (len(current) - len(current.rstrip(escape_char))) % 2 == 1
+                and idx + 1 < total
+            ):
+                piece = current[:-1].rstrip()
+                if piece:
+                    parts.append(piece)
+                idx += 1
+                end_line = idx + 1
+                # Skip blank lines and comment lines inside a continuation.
+                while idx < total:
+                    next_stripped = lines[idx].strip()
+                    if not next_stripped or next_stripped.startswith("#"):
+                        idx += 1
+                        continue
+                    current = next_stripped
+                    end_line = idx + 1
+                    break
+                else:
+                    break
+                continue
+            parts.append(current)
+            break
+
+        logical = " ".join(p for p in parts if p)
+
+        # Consume BuildKit heredoc bodies (e.g. RUN <<EOF ... EOF) so they are
+        # attached to the instruction instead of parsed as top-level lines.
+        # Strip quoted strings first and verify a closing delimiter exists ahead
+        # so inline bit-shifts like `python3 -c "x = a << b"` cannot swallow the
+        # rest of the Dockerfile.
+        heredoc_matches = [
+            (m.group(1), m.group(3))
+            for m in _HEREDOC_RE.finditer(logical)
+            if m.group(3)
+        ]
+        if heredoc_matches:
+            heredoc_body: List[str] = []
+            for strip_tabs, delimiter in heredoc_matches:
+                closing_idx: Optional[int] = None
+                for probe in range(idx + 1, total):
+                    raw_probe = lines[probe]
+                    cand_probe = raw_probe.lstrip("\t") if strip_tabs else raw_probe
+                    if cand_probe == delimiter:
+                        closing_idx = probe
+                        break
+                if closing_idx is None:
+                    continue
+                for body_idx in range(idx + 1, closing_idx):
+                    heredoc_body.append(lines[body_idx].strip())
+                idx = closing_idx
+                end_line = idx + 1
+            if heredoc_body:
+                logical = logical + "\n" + "\n".join(heredoc_body)
+
+        tokens = logical.split(None, 1)
+        if tokens:
+            keyword = tokens[0].upper()
+            args = tokens[1] if len(tokens) > 1 else ""
+            instructions.append((start_line, end_line, keyword, args))
+        idx += 1
+
+    return instructions
+
+
+def _parse_copy_add_paths(args: str) -> Tuple[List[str], str]:
+    """Split COPY/ADD arguments into ``(sources, destination)``."""
+    trimmed = args.strip()
+    while True:
+        match = (
+            _COPY_ADD_FLAG_RE.match(trimmed.split(None, 1)[0]) if trimmed else None
+        )
+        if not match:
+            break
+        parts = trimmed.split(None, 1)
+        trimmed = parts[1].strip() if len(parts) > 1 else ""
+
+    if not trimmed:
+        return [], ""
+
+    if trimmed.startswith("["):
+        try:
+            parsed = json.loads(trimmed)
+            if isinstance(parsed, list) and len(parsed) >= 2:
+                str_items = [str(item) for item in parsed]
+                return str_items[:-1], str_items[-1]
+        except json.JSONDecodeError:
+            pass
+
+    try:
+        tokens = shlex.split(trimmed)
+    except ValueError:
+        tokens = trimmed.split()
+
+    if len(tokens) < 2:
+        return tokens, ""
+    return tokens[:-1], tokens[-1]
+
+
+def _is_model_bin_path(path: str, dest: str) -> bool:
+    """Return True when a ``.bin`` path sits under or names a model artifact."""
+    combined = f"{path}/{dest}".lower()
+    path_parts = [p for p in re.split(r"[/\\]+", combined) if p]
+    for part in path_parts:
+        stem = part.rsplit(".", 1)[0] if "." in part else part
+        if stem in _MODEL_COMPOUND_NAMES:
+            return True
+        subtokens = [t for t in re.split(r"[._-]+", stem) if t]
+        if any(tok in _MODEL_PATH_TOKENS for tok in subtokens):
+            return True
+    return False
+
+
+def _check_pickle_model_copy(
+    line: int, keyword: str, args: str, target: str
+) -> Optional[Dict]:
+    """Flag COPY/ADD of pickle-based model files."""
+    sources, dest = _parse_copy_add_paths(args)
+    flagged: List[str] = []
+    for src in sources:
+        lower = src.lower().rstrip("/")
+        if lower.endswith(_PICKLE_EXTENSIONS):
+            flagged.append(src)
+        elif lower.endswith(".bin") and _is_model_bin_path(src, dest):
+            flagged.append(src)
+
+    if not flagged:
+        return None
+
+    matched = ", ".join(flagged)
+    return _finding(
+        rule_id=AI_PICKLE_MODEL_RULE,
+        severity=Severity.MEDIUM.value,
+        title="Pickle-based model file copied into image",
+        description=(
+            f"{keyword} copies pickle-based model artifact(s) ({matched}). "
+            "Loading pickle-serialized weights can execute arbitrary code. "
+            "Convert weights to safetensors where supported by the framework."
+        ),
+        target=target,
+        line=line,
+        remediation=(
+            "Convert model weights to safetensors format instead of shipping "
+            "pickle-based files in the image"
+        ),
+        url=f"{_RULES_DOC_BASE}/{AI_PICKLE_MODEL_RULE}.md",
+        source="docksec-ai-rules",
+    )
+
+
+def _has_pinned_hf_cli_revision(cmd: str) -> bool:
+    """Return True when a huggingface-cli / hf download pins a full 40-char SHA."""
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        tokens = cmd.split()
+
+    last_rev: Optional[str] = None
+    for idx, tok in enumerate(tokens):
+        if tok == "--revision" and idx + 1 < len(tokens):
+            last_rev = tokens[idx + 1]
+        elif tok.startswith("--revision="):
+            last_rev = tok.split("=", 1)[1]
+    if last_rev is None:
+        return False
+    return bool(_COMMIT_SHA_RE.match(last_rev.strip()))
+
+
+def _is_model_download_url(url: str) -> bool:
+    """Return True when a URL points to a model artifact by extension."""
+    clean = url.split("?", 1)[0].split("#", 1)[0].lower()
+    return clean.endswith(_MODEL_DOWNLOAD_EXTENSIONS)
+
+
+def _extract_download_output_path(cmd: str) -> Optional[str]:
+    """Extract the target output file path from a curl or wget command."""
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        tokens = cmd.split()
+
+    for idx, tok in enumerate(tokens):
+        if tok in ("-o", "--output", "-O", "--output-document") and idx + 1 < len(
+            tokens
+        ):
+            return tokens[idx + 1]
+        for prefix in ("--output=", "--output-document="):
+            if tok.startswith(prefix):
+                return tok[len(prefix) :]
+        if len(tok) > 2 and tok[:2] in ("-o", "-O"):
+            return tok[2:]
+    return None
+
+
+def _analyze_checksum_verification(body: str) -> Tuple[bool, set]:
+    """Return ``(has_manifest_checksum, inline_verified_paths)`` for a RUN body.
+
+    A manifest verification (e.g. ``sha256sum -c SHA256SUMS``) covers all
+    downloads in the RUN instruction. An inline ``echo '<hash> <path>' |
+    sha256sum -c -`` covers only the named file path(s), so a second unverified
+    download in the same RUN is still flagged.
+    """
+    inline_paths = {m.group(1) for m in _INLINE_CHECKSUM_ECHO_RE.finditer(body)}
+    remaining = _INLINE_CHECKSUM_ECHO_RE.sub("", body)
+    has_manifest_checksum = bool(_CHECKSUM_VERIFY_RE.search(remaining))
+    return has_manifest_checksum, inline_paths
+
+
+def _decode_run_body(args: str) -> str:
+    """Strip BuildKit RUN flags and decode JSON exec-form RUN instructions."""
+    body = args.strip()
+    while True:
+        match = _RUN_FLAG_RE.match(body)
+        if not match:
+            break
+        body = body[match.end() :].strip()
+
+    if body.startswith("["):
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, list) and parsed:
+                items = [str(item) for item in parsed]
+                if (
+                    len(items) >= 3
+                    and items[0].rsplit("/", 1)[-1] in ("sh", "bash", "ash", "dash")
+                    and items[1] in ("-c", "-lc", "-ec")
+                ):
+                    return items[2]
+                return shlex.join(items)
+        except json.JSONDecodeError:
+            pass
+    return body
+
+
+def _check_unverified_model_download(
+    line: int, args: str, target: str
+) -> Optional[Dict]:
+    """Flag RUN instructions that download AI models without revision pinning or checksums."""
+    body = _decode_run_body(args)
+    if not body:
+        return None
+
+    has_manifest_checksum, inline_verified_paths = _analyze_checksum_verification(body)
+    subcommands = re.split(r"(?:\s*(?:&&|\|\||;)\s*|\n+)", body)
+
+    for cmd in subcommands:
+        stripped = cmd.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        # 1. huggingface-cli download / hf download
+        if re.search(r"\b(?:huggingface-cli|hf)\s+download\b", stripped):
+            if not _has_pinned_hf_cli_revision(stripped) and not has_manifest_checksum:
+                return _finding(
+                    rule_id=AI_UNVERIFIED_DOWNLOAD_RULE,
+                    severity=Severity.MEDIUM.value,
+                    title="Unverified model download at build time",
+                    description=(
+                        "RUN downloads a model with huggingface-cli/hf without "
+                        "pinning a full 40-character commit SHA (--revision) or "
+                        "verifying a checksum."
+                    ),
+                    target=target,
+                    line=line,
+                    remediation=(
+                        "Pin the download to a full commit SHA via --revision "
+                        "or verify a SHA-256 checksum in the same RUN layer"
+                    ),
+                    url=f"{_RULES_DOC_BASE}/{AI_UNVERIFIED_DOWNLOAD_RULE}.md",
+                    source="docksec-ai-rules",
+                )
+
+        # 2. curl / wget fetching from huggingface.co, *.hf.co, or a model URL
+        if re.search(r"\b(?:curl|wget)\b", stripped):
+            out_path = _extract_download_output_path(stripped)
+            output_verified = has_manifest_checksum or (
+                out_path is not None and out_path in inline_verified_paths
+            )
+            urls = _URL_RE.findall(stripped)
+            for url in urls:
+                cleaned_url = url.rstrip("),;\"'")
+                is_hf = bool(_HF_DOWNLOAD_URL_RE.match(cleaned_url))
+                is_model_url = _is_model_download_url(cleaned_url)
+                if not is_hf and not is_model_url:
+                    continue
+                if output_verified:
+                    continue
+                if is_hf and _HF_PINNED_REVISION_RE.search(cleaned_url):
+                    continue
+                return _finding(
+                    rule_id=AI_UNVERIFIED_DOWNLOAD_RULE,
+                    severity=Severity.MEDIUM.value,
+                    title="Unverified model download at build time",
+                    description=(
+                        f"RUN fetches model artifact from {cleaned_url} without "
+                        "a pinned commit SHA or checksum verification."
+                    ),
+                    target=target,
+                    line=line,
+                    remediation=(
+                        "Pin Hugging Face URLs to a full 40-character commit "
+                        "SHA or verify a SHA-256 checksum in the same RUN layer"
+                    ),
+                    url=f"{_RULES_DOC_BASE}/{AI_UNVERIFIED_DOWNLOAD_RULE}.md",
+                    source="docksec-ai-rules",
+                )
+
+    return None
+
+
+def _extract_env_arg_assignments(keyword: str, args: str) -> List[Tuple[str, str]]:
+    """Extract ``(key, value)`` pairs from ENV or ARG instructions."""
+    trimmed = args.strip()
+    if not trimmed:
+        return []
+
+    if keyword == "ARG":
+        if "=" not in trimmed:
+            return []
+        key, val = trimmed.split("=", 1)
+        return [(key.strip(), val.strip())]
+
+    # ENV supports both `ENV KEY=VALUE KEY2=VALUE2` and legacy `ENV KEY VALUE`.
+    try:
+        tokens = shlex.split(trimmed)
+    except ValueError:
+        tokens = trimmed.split()
+
+    if not tokens:
+        return []
+
+    if "=" in tokens[0]:
+        pairs: List[Tuple[str, str]] = []
+        for tok in tokens:
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                pairs.append((k.strip(), v.strip()))
+        return pairs
+
+    if len(tokens) >= 2:
+        return [(tokens[0].strip(), " ".join(tokens[1:]).strip())]
+    return []
+
+
+def _is_literal_secret_value(value: str) -> bool:
+    """Return True when an ENV/ARG value is a non-empty literal rather than a variable ref."""
+    cleaned = value.strip()
+    if (
+        len(cleaned) >= 2
+        and cleaned[0] == cleaned[-1]
+        and cleaned[0] in ("'", '"')
+    ):
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned:
+        return False
+    if _VAR_REF_RE.match(cleaned):
+        return False
+    return True
+
+
+def _check_baked_ai_credential(
+    line: int, keyword: str, args: str, target: str
+) -> List[Dict]:
+    """Flag ENV or ARG instructions that bake AI API credentials into the image."""
+    results: List[Dict] = []
+    for key, value in _extract_env_arg_assignments(keyword, args):
+        if key.upper() in _AI_CREDENTIAL_VARS and _is_literal_secret_value(value):
+            results.append(
+                _finding(
+                    rule_id=AI_BAKED_CREDENTIAL_RULE,
+                    severity=Severity.HIGH.value,
+                    title=f"AI model credential baked into image ({key})",
+                    description=(
+                        f"{keyword} sets {key} to a literal value. Credentials "
+                        "defined in ENV or ARG defaults are persisted in image "
+                        "layers and history."
+                    ),
+                    target=target,
+                    line=line,
+                    remediation=(
+                        f"Remove the literal {key} value from {keyword}; pass it "
+                        "with RUN --mount=type=secret at build time or inject it "
+                        "at runtime"
+                    ),
+                    url=f"{_RULES_DOC_BASE}/{AI_BAKED_CREDENTIAL_RULE}.md",
+                    source="docksec-ai-rules",
+                )
+            )
+    return results
+
+
+def _collect_ai_findings_and_spans(
+    content: str, target: str
+) -> Tuple[List[Dict], Dict[int, Tuple[int, int]]]:
+    """Run static AI Dockerfile checks and record instruction line spans."""
+    findings: List[Dict] = []
+    line_spans: Dict[int, Tuple[int, int]] = {}
+    for start_line, end_line, keyword, args in _iter_dockerfile_instructions(content):
+        if keyword in ("COPY", "ADD"):
+            finding = _check_pickle_model_copy(start_line, keyword, args, target)
+            if finding is not None:
+                findings.append(finding)
+        elif keyword == "RUN":
+            finding = _check_unverified_model_download(start_line, args, target)
+            if finding is not None:
+                findings.append(finding)
+        elif keyword in ("ENV", "ARG"):
+            cred_findings = _check_baked_ai_credential(
+                start_line, keyword, args, target
+            )
+            if cred_findings:
+                line_spans[start_line] = (start_line, end_line)
+                findings.extend(cred_findings)
+    return findings, line_spans
+
+
+def check_ai_dockerfile_content(content: str, target: str) -> List[Dict]:
+    """Run static AI model serving checks against Dockerfile text.
+
+    Checks for pickle-based model artifacts copied into the image, unverified
+    model downloads at build time, and AI provider credentials baked into ENV
+    or ARG defaults.
+    """
+    findings, _ = _collect_ai_findings_and_spans(content, target)
+    return findings
+
+
+def _scan_ai_dockerfile_with_spans(
+    dockerfile_path: str,
+) -> Tuple[List[Dict], Dict[int, Tuple[int, int]]]:
+    """Read a Dockerfile and return AI findings alongside instruction line spans."""
+    try:
+        with open(dockerfile_path, "r", encoding="utf-8", errors="ignore") as handle:
+            content = handle.read()
+    except OSError as exc:
+        logger.warning(f"Could not read Dockerfile for AI checks: {exc}")
+        return [], {}
+    return _collect_ai_findings_and_spans(content, dockerfile_path)
+
+
+def scan_ai_dockerfile_findings(dockerfile_path: str) -> List[Dict]:
+    """Read a Dockerfile and return static AI model serving findings."""
+    try:
+        with open(dockerfile_path, "r", encoding="utf-8", errors="ignore") as handle:
+            content = handle.read()
+    except OSError as exc:
+        logger.warning(f"Could not read Dockerfile for AI checks: {exc}")
+        return []
+    return check_ai_dockerfile_content(content, dockerfile_path)
+
+
+def deduplicate_ai_findings(
+    ai_findings: List[Dict],
+    existing_findings: List[Dict],
+    line_spans: Optional[Dict[int, Tuple[int, int]]] = None,
+) -> Tuple[List[Dict], int]:
+    """Drop AI findings that duplicate a Trivy or Hadolint finding on the same line.
+
+    Trivy's DS031 already catches hardcoded secrets in ENV instructions; when
+    Trivy (or Hadolint) already reports a secret finding on the same line (or
+    within the same multi-line ENV/ARG span), the AI credential rule is dropped
+    so the user does not see duplicate alerts.
+    """
+    secret_lines: set = set()
+    for finding in existing_findings:
+        line_no = finding.get("Line")
+        if line_no is None:
+            continue
+        norm_id = normalize_rule_id(str(finding.get("VulnerabilityID") or ""))
+        source = str(finding.get("Source") or "").lower()
+        title = str(finding.get("Title") or "").lower()
+        is_secret_rule = norm_id in _TRIVY_SECRET_RULES or (
+            source in ("trivy-config", "hadolint")
+            and any(term in title for term in ("secret", "credential", "api key", "token"))
+        )
+        if is_secret_rule:
+            secret_lines.add(line_no)
+
+    spans = line_spans or {}
+    kept: List[Dict] = []
+    dropped = 0
+    for finding in ai_findings:
+        if finding.get("VulnerabilityID") == AI_BAKED_CREDENTIAL_RULE:
+            f_line = finding.get("Line")
+            if isinstance(f_line, int):
+                start, end = spans.get(f_line, (f_line, f_line))
+                if any(start <= s_line <= end for s_line in secret_lines):
+                    dropped += 1
+                    continue
+        kept.append(finding)
+
+    return existing_findings + kept, dropped
+
+
 def scan_dockerfile_findings(
     dockerfile_path: str, offline: bool = False
 ) -> Tuple[List[Dict], List[str]]:
@@ -337,6 +971,14 @@ def scan_dockerfile_findings(
     if dropped:
         logger.debug(f"Dropped {dropped} Hadolint finding(s) duplicated by Trivy config")
 
+    ai_findings, ai_spans = _scan_ai_dockerfile_with_spans(dockerfile_path)
+    findings, ai_dropped = deduplicate_ai_findings(
+        ai_findings, findings, line_spans=ai_spans
+    )
+    if ai_dropped:
+        logger.debug(
+            f"Dropped {ai_dropped} AI Dockerfile finding(s) duplicated by Trivy/Hadolint"
+        )
     findings.sort(
         key=lambda f: (-Severity.rank(f.get("Severity")), f.get("Line") or 0,
                        f.get("VulnerabilityID") or "")
