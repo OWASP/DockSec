@@ -1,0 +1,19 @@
+# AI model-serving Dockerfile showing common static risks: baked-in API tokens,
+# pickle-based model files, and unverified downloads from a mutable branch.
+FROM python:3.12.7-slim@sha256:af4e85f1cac90dd3771e47292ea7c8a9830abfabbe4faa5c53f158854c2e819d
+
+WORKDIR /app
+
+ARG HF_TOKEN=hf_exampletokenvalue123456
+ENV OPENAI_API_KEY=sk-examplekeyvalue123456
+
+COPY models/classifier.pkl /app/models/classifier.pkl
+COPY weights/model.bin /app/weights/model.bin
+
+RUN curl -fsSL -o /app/models/model.safetensors \
+    https://huggingface.co/org/repo/resolve/main/model.safetensors
+
+RUN huggingface-cli download org/repo --local-dir /app/models
+
+EXPOSE 8000
+CMD ["python", "-m", "app"]

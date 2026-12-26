@@ -24,7 +24,9 @@ inventing a scale - which is how a ``--fail-on`` gate becomes untrustworthy.
 
 import json
 import os
+import posixpath
 import re
+import shlex
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
@@ -59,6 +61,48 @@ HADOLINT_SEVERITY = {
 
 HADOLINT_TIMEOUT = 300
 TRIVY_CONFIG_TIMEOUT = 300
+
+# Rule IDs for static AI model-serving Dockerfile checks.
+RULE_PICKLE_MODEL_FILE = "dockerfile-pickle-model-file"
+RULE_UNVERIFIED_MODEL_DOWNLOAD = "dockerfile-unverified-model-download"
+RULE_MODEL_API_CREDENTIAL = "dockerfile-model-api-credential"
+
+_RULES_DOCS_BASE = "https://github.com/OWASP/DockSec/blob/main/docs/rules"
+
+_PICKLE_EXTENSIONS = (".pt", ".pth", ".pkl", ".pickle", ".joblib")
+_MODEL_DIR_NAMES = {"model", "models", "weights", "checkpoint", "checkpoints", "ckpt"}
+
+_MODEL_CREDENTIAL_NAMES = {
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+}
+
+# Trivy config rule IDs that already detect baked-in credentials on ENV/ARG lines.
+_TRIVY_SECRET_RULE_IDS = {"DS031"}
+
+_DOWNLOAD_CMD_RE = re.compile(r"(?:^|[;&|(\s])(?:curl|wget|huggingface-cli)\b")
+_HF_HOST_RE = re.compile(
+    r"https?://(?:[a-zA-Z0-9-]+\.)*(?:huggingface\.co|hf\.co)(?:/|\b)",
+    re.IGNORECASE,
+)
+_HF_PINNED_REVISION_RE = re.compile(
+    r"/resolve/[0-9a-fA-F]{7,40}/",
+    re.IGNORECASE,
+)
+_CLI_PINNED_REVISION_RE = re.compile(
+    r"--revision(?:=|\s+)(['\"]?)([0-9a-fA-F]{7,40})\1(?:\s|$|;|&|\|)"
+)
+_CHECKSUM_VERIFY_RE = re.compile(
+    r"\b(?:sha256sum|sha512sum|sha1sum|md5sum)\s+(?:-c|--check)\b"
+    r"|\bopenssl\s+dgst\s+-(?:sha256|sha512)\b"
+)
+_MODEL_URL_RE = re.compile(
+    r"https?://\S+\.(?:pt|pth|pkl|pickle|joblib|bin|safetensors|onnx|gguf)(?:\?\S*)?",
+    re.IGNORECASE,
+)
+_VAR_REF_RE = re.compile(r"^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]+\})$")
 
 # Trivy has changed its misconfiguration ID format between releases: 0.68 emits
 # "DS001" with an AVDID of "AVD-DS-0002", while 0.74 emits "DS-0001" and no
@@ -207,15 +251,333 @@ def parse_trivy_config_json(
     return findings
 
 
+def _parse_dockerfile_instructions(content: str) -> List[Tuple[int, str, str]]:
+    """Parse a Dockerfile into ``(start_line, instruction, args)`` tuples.
+
+    Joins backslash-continued lines while preserving the line number of the
+    instruction itself and skipping comments and blank lines.
+    """
+    instructions: List[Tuple[int, str, str]] = []
+    lines = content.splitlines()
+    idx = 0
+    while idx < len(lines):
+        raw = lines[idx]
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        start_line = idx + 1
+        parts: List[str] = []
+        while idx < len(lines):
+            current = lines[idx].strip()
+            idx += 1
+            if not current or current.startswith("#"):
+                continue
+            if current.endswith("\\"):
+                parts.append(current[:-1].rstrip())
+                continue
+            parts.append(current)
+            break
+
+        joined = " ".join(part for part in parts if part).strip()
+        if not joined:
+            continue
+        match = re.match(r"^([A-Za-z]+)\s+(.*)$", joined)
+        if not match:
+            continue
+        instructions.append((start_line, match.group(1).upper(), match.group(2).strip()))
+
+    return instructions
+
+
+def _split_copy_add_paths(args: str) -> List[str]:
+    """Extract source and destination paths from COPY/ADD arguments."""
+    if args.startswith("[") and args.endswith("]"):
+        try:
+            parsed = json.loads(args)
+            if isinstance(parsed, list):
+                return [str(item) for item in parsed if isinstance(item, str)]
+        except json.JSONDecodeError:
+            # Not valid JSON exec form (e.g. shell glob like [a-z].pt); fall
+            # through to shell-style tokenization.
+            pass
+
+    try:
+        tokens = shlex.split(args)
+    except ValueError:
+        tokens = args.split()
+
+    return [tok for tok in tokens if not tok.startswith("--")]
+
+
+def _has_model_dir(path: str) -> bool:
+    """Return True if any directory segment in ``path`` looks like a model directory."""
+    normalized = path.replace("\\", "/")
+    parts = [part.lower() for part in normalized.split("/") if part and part != "."]
+    # Check directory segments; also allow the destination itself if it is a
+    # directory name like "models" or "models/".
+    if normalized.endswith("/"):
+        return any(part in _MODEL_DIR_NAMES for part in parts)
+    return any(part in _MODEL_DIR_NAMES for part in parts[:-1]) or (
+        len(parts) == 1 and parts[0] in _MODEL_DIR_NAMES
+    )
+
+
+def _check_pickle_model_copy(args: str, target: str, line: int) -> Optional[Dict]:
+    """Detect COPY/ADD of pickle-based model files (or .bin under a model dir)."""
+    paths = _split_copy_add_paths(args)
+    if len(paths) < 2:
+        return None
+    sources, destination = paths[:-1], paths[-1]
+    dest_is_model_dir = _has_model_dir(destination) or (
+        posixpath.basename(destination.rstrip("/")).lower() in _MODEL_DIR_NAMES
+    )
+
+    flagged: List[str] = []
+    for src in sources:
+        lower = src.lower()
+        ext = posixpath.splitext(lower)[1]
+        if ext in _PICKLE_EXTENSIONS:
+            flagged.append(src)
+        elif ext == ".bin" and (_has_model_dir(src) or dest_is_model_dir):
+            flagged.append(src)
+
+    if not flagged:
+        return None
+
+    files_list = ", ".join(flagged)
+    return _finding(
+        rule_id=RULE_PICKLE_MODEL_FILE,
+        severity=Severity.MEDIUM.value,
+        title="Pickle-based model file copied into image",
+        description=(
+            f"Copies pickle-based or model binary file(s) ({files_list}). "
+            "Loading pickle-based formats can execute arbitrary code. "
+            "Prefer safetensors where the framework supports it."
+        ),
+        target=target,
+        line=line,
+        remediation=(
+            "Convert the model to safetensors where supported, or verify the "
+            "file's provenance and SHA-256 checksum before copying it into the image."
+        ),
+        url=f"{_RULES_DOCS_BASE}/{RULE_PICKLE_MODEL_FILE}.md",
+        source="docksec-ai",
+    )
+
+
+def _split_shell_commands(command: str) -> List[str]:
+    """Split a RUN instruction body into chained subcommands on &&, ||, or ;."""
+    parts = re.split(r"\s*(?:&&|\|\||;)\s*", command)
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _extract_download_output_name(subcommand: str) -> Optional[str]:
+    """Extract the output filename basename from a curl/wget subcommand, if any."""
+    match = re.search(r"(?:-o|--output|-O|--output-document)(?:=|\s+)([^\s'\"|;&]+)", subcommand)
+    if match:
+        return posixpath.basename(match.group(1).strip("'\""))
+    url_match = re.search(r"https?://\S+", subcommand)
+    if url_match:
+        url_path = url_match.group(0).split("?", 1)[0]
+        name = posixpath.basename(url_path)
+        if name:
+            return name
+    return None
+
+
+def _is_subcommand_verified(
+    subcommand: str, all_subcommands: List[str], download_count: int
+) -> bool:
+    """Return True if a single model-download subcommand is pinned or checksum-verified."""
+    uses_hf_cli = bool(re.search(r"\bhuggingface-cli\s+download\b", subcommand))
+    has_hf_url = bool(_HF_HOST_RE.search(subcommand))
+
+    if uses_hf_cli:
+        if _CLI_PINNED_REVISION_RE.search(subcommand):
+            return True
+    elif has_hf_url and _HF_PINNED_REVISION_RE.search(subcommand):
+        return True
+
+    # Checksum verification: match the downloaded filename in a checksum command
+    # when multiple downloads exist, or accept any checksum command in the RUN
+    # when there is only a single download.
+    output_name = _extract_download_output_name(subcommand)
+    for other in all_subcommands:
+        if not _CHECKSUM_VERIFY_RE.search(other):
+            continue
+        if download_count == 1:
+            return True
+        if output_name and output_name in other:
+            return True
+
+    return False
+
+
+def _check_unverified_model_download(args: str, target: str, line: int) -> List[Dict]:
+    """Detect RUN subcommands downloading AI models without pin or checksum.
+
+    Evaluates each chained subcommand (separated by ``&&``, ``||``, or ``;``)
+    independently so that pinning or checksumming one download does not mask
+    an unverified download in the same ``RUN`` layer.
+    """
+    # Strip leading BuildKit flags such as --mount=... or --network=...
+    command = re.sub(r"^(?:--\S+\s+)+", "", args).strip()
+    subcommands = _split_shell_commands(command)
+
+    download_subcommands: List[str] = []
+    for sub in subcommands:
+        if not _DOWNLOAD_CMD_RE.search(sub):
+            continue
+        uses_hf_cli = bool(re.search(r"\bhuggingface-cli\s+download\b", sub))
+        has_hf_url = bool(_HF_HOST_RE.search(sub))
+        has_model_url = bool(_MODEL_URL_RE.search(sub))
+        if uses_hf_cli or has_hf_url or has_model_url:
+            download_subcommands.append(sub)
+
+    if not download_subcommands:
+        return []
+
+    findings: List[Dict] = []
+    download_count = len(download_subcommands)
+    for sub in download_subcommands:
+        if _is_subcommand_verified(sub, subcommands, download_count):
+            continue
+        findings.append(
+            _finding(
+                rule_id=RULE_UNVERIFIED_MODEL_DOWNLOAD,
+                severity=Severity.MEDIUM.value,
+                title="Unverified AI model download at build time",
+                description=(
+                    "Fetches model artifacts during docker build without a pinned "
+                    "commit revision or checksum verification. A mutable upstream "
+                    "reference can silently change what is baked into the image."
+                ),
+                target=target,
+                line=line,
+                remediation=(
+                    "Pin the download to an immutable commit hash (--revision <sha> "
+                    "or /resolve/<sha>/) and verify its SHA-256 checksum in the same RUN layer."
+                ),
+                url=f"{_RULES_DOCS_BASE}/{RULE_UNVERIFIED_MODEL_DOWNLOAD}.md",
+                source="docksec-ai",
+            )
+        )
+    return findings
+
+
+def _extract_env_arg_pairs(instruction: str, args: str) -> List[Tuple[str, str]]:
+    """Extract ``(name, value)`` pairs from an ENV or ARG instruction."""
+    try:
+        tokens = shlex.split(args)
+    except ValueError:
+        tokens = args.split()
+    if not tokens:
+        return []
+
+    # Legacy ENV form: ENV KEY value (no "=" in the first token)
+    if instruction == "ENV" and "=" not in tokens[0]:
+        if len(tokens) < 2:
+            return []
+        return [(tokens[0].strip(), " ".join(tokens[1:]).strip())]
+
+    pairs: List[Tuple[str, str]] = []
+    for token in tokens:
+        if "=" not in token:
+            continue
+        name, value = token.split("=", 1)
+        pairs.append((name.strip(), value.strip()))
+    return pairs
+
+
+def _check_model_api_credential(
+    instruction: str, args: str, target: str, line: int
+) -> Optional[Dict]:
+    """Detect ENV/ARG setting known AI model API credentials to a literal value."""
+    matched: List[str] = []
+    for name, value in _extract_env_arg_pairs(instruction, args):
+        if name.upper() not in _MODEL_CREDENTIAL_NAMES:
+            continue
+        if not value or _VAR_REF_RE.match(value):
+            continue
+        matched.append(name.upper())
+
+    if not matched:
+        return None
+
+    names = ", ".join(matched)
+    return _finding(
+        rule_id=RULE_MODEL_API_CREDENTIAL,
+        severity=Severity.HIGH.value,
+        title=f"AI model API credential baked into {instruction}",
+        description=(
+            f"{instruction} sets {names} to a literal value. Credentials in "
+            "ENV or ARG are stored in image layers or build history and can "
+            "be recovered by anyone who can pull or inspect the image."
+        ),
+        target=target,
+        line=line,
+        remediation=(
+            f"Remove the literal value from {instruction}. Inject {names} at "
+            "runtime or use BuildKit secrets (RUN --mount=type=secret)."
+        ),
+        url=f"{_RULES_DOCS_BASE}/{RULE_MODEL_API_CREDENTIAL}.md",
+        source="docksec-ai",
+    )
+
+
+def scan_ai_dockerfile_rules(content: str, target: str) -> List[Dict]:
+    """Scan Dockerfile text for AI model-serving security issues."""
+    if not content:
+        return []
+
+    findings: List[Dict] = []
+    for line, instruction, args in _parse_dockerfile_instructions(content):
+        if instruction in ("COPY", "ADD"):
+            finding = _check_pickle_model_copy(args, target, line)
+            if finding is not None:
+                findings.append(finding)
+        elif instruction == "RUN":
+            findings.extend(_check_unverified_model_download(args, target, line))
+        elif instruction in ("ENV", "ARG"):
+            finding = _check_model_api_credential(instruction, args, target, line)
+            if finding is not None:
+                findings.append(finding)
+    return findings
+
+
+def _is_overlapping_secret_finding(
+    ai_finding: Dict, external_findings: List[Dict]
+) -> bool:
+    """Return True if Trivy already reported a known secret rule on the same line."""
+    if ai_finding.get("VulnerabilityID") != RULE_MODEL_API_CREDENTIAL:
+        return False
+    ai_line = ai_finding.get("Line")
+    if ai_line is None:
+        return False
+
+    for other in external_findings:
+        if other.get("Line") != ai_line:
+            continue
+        other_id = normalize_rule_id(str(other.get("VulnerabilityID") or ""))
+        if other_id in _TRIVY_SECRET_RULE_IDS:
+            return True
+    return False
+
+
 def deduplicate(
-    hadolint_findings: List[Dict], trivy_findings: List[Dict]
+    hadolint_findings: List[Dict],
+    trivy_findings: List[Dict],
+    custom_findings: Optional[List[Dict]] = None,
 ) -> Tuple[List[Dict], int]:
-    """Merge both scanners' findings, dropping Hadolint duplicates.
+    """Merge scanner findings, dropping Hadolint and overlapping custom duplicates.
 
     Returns ``(findings, dropped_count)``. A Hadolint finding is dropped when
     its rule maps to a Trivy rule that also fired; the Hadolint line number is
     transferred first when Trivy did not report one, so position data is not
-    lost along with the duplicate.
+    lost along with the duplicate. Custom AI credential findings are dropped
+    when Trivy already reports a secret finding on the same line.
     """
     trivy_by_rule = {}
     for finding in trivy_findings:
@@ -233,7 +595,15 @@ def deduplicate(
             counterpart["Line"] = finding["Line"]
         dropped += 1
 
-    return trivy_findings + kept, dropped
+    external = trivy_findings + kept
+    kept_custom: List[Dict] = []
+    for finding in custom_findings or []:
+        if _is_overlapping_secret_finding(finding, external):
+            dropped += 1
+            continue
+        kept_custom.append(finding)
+
+    return external + kept_custom, dropped
 
 
 def run_hadolint(dockerfile_path: str) -> Tuple[bool, List[Dict], Optional[str]]:
@@ -333,9 +703,16 @@ def scan_dockerfile_findings(
         errors.append(trivy_error or "Trivy config scan failed")
         trivy_findings = []
 
-    findings, dropped = deduplicate(hadolint_findings, trivy_findings)
+    ai_findings: List[Dict] = []
+    try:
+        with open(dockerfile_path, "r", encoding="utf-8") as handle:
+            ai_findings = scan_ai_dockerfile_rules(handle.read(), dockerfile_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(f"Could not read Dockerfile for AI checks: {exc}")
+
+    findings, dropped = deduplicate(hadolint_findings, trivy_findings, ai_findings)
     if dropped:
-        logger.debug(f"Dropped {dropped} Hadolint finding(s) duplicated by Trivy config")
+        logger.debug(f"Dropped {dropped} duplicate Dockerfile finding(s)")
 
     findings.sort(
         key=lambda f: (-Severity.rank(f.get("Severity")), f.get("Line") or 0,

@@ -23,6 +23,13 @@ docksec examples/dockerfile/Dockerfile.node-insecure --scan-only
 | `Dockerfile.java-hardened` | none | - |
 | `Dockerfile.golang-multistage` | 1 LOW | DS026 |
 | `Dockerfile.buildkit-secrets` | none | - |
+| `Dockerfile.ai-insecure` | 2 HIGH*, 4 MEDIUM | `dockerfile-model-api-credential`, `dockerfile-pickle-model-file`, `dockerfile-unverified-model-download` |
+| `Dockerfile.ai-hardened` | none (AI rules) | - |
+
+\* When Trivy is installed, Trivy emits `DS031` for `ENV OPENAI_API_KEY=...` and
+DockSec deduplicates the overlapping `dockerfile-model-api-credential` finding
+on that line so it is only reported once. `Dockerfile.ai-insecure` also lacks
+a `USER` and `HEALTHCHECK`, which Trivy/Hadolint report alongside the AI rules.
 
 Two of these are worth a second look:
 

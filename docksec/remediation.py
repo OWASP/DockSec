@@ -42,6 +42,18 @@ DOCKERFILE_FIXES = {
     "DS031": ("Move the secret out of ENV; inject it at runtime or use a build secret", None),
     "DL4006": ("Set SHELL with pipefail before using a pipe in RUN", None),
     "DL3059": ("Combine consecutive RUN instructions into one layer", None),
+    "dockerfile-pickle-model-file": (
+        "Convert pickle-based model files to safetensors where supported, or verify checksums before copying",
+        None,
+    ),
+    "dockerfile-unverified-model-download": (
+        "Pin the model download to an immutable commit revision and verify its SHA-256 checksum",
+        None,
+    ),
+    "dockerfile-model-api-credential": (
+        "Remove the literal model API token from ENV/ARG; inject it at runtime or use a BuildKit secret mount",
+        None,
+    ),
 }
 
 # Compose rules and the edit that resolves them.
