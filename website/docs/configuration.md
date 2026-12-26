@@ -138,7 +138,8 @@ the licence on an accepted package changes, it counts as a new finding.
 Licences come from image packages, so a run with no image cannot enforce the
 policy. A policy enabled only in `.docksec.yml` is skipped with a note on
 Dockerfile-only runs (including Dockerfile-only compose services) and the run
-still succeeds. Passing `--licenses` explicitly with no image is a failure and
+still succeeds. The deny list does not gate such a run, even with `--fail-on`
+or `--incomplete-policy fail`. Passing `--licenses` explicitly with no image is a failure and
 exits `3`, because the requested check could not run. A licence scan that
 fails is reported separately from the vulnerability scan (`license_scan` in
 `--json`, a `LICENSE_SCAN_FAILED` completeness gap) and also exits `3`; it does
@@ -159,6 +160,7 @@ directory, it is picked up automatically.
 ignores:
   - id: CVE-2023-45853              # Trivy vulnerability ID or DockSec rule ID
     reason: "zlib CVE; code path not reachable, vendor fix pending"
+    justification: vulnerable_code_not_in_execute_path  # optional; required for --export-vex
     expires: 2026-12-31              # optional; entry stops applying after this date
   - id: compose-missing-healthcheck
     reason: "healthchecks are handled by the orchestrator"
@@ -169,3 +171,37 @@ the `--fail-on` gate. Expired entries stop applying automatically (with a
 warning), and entries without a reason are flagged so waivers stay auditable.
 Commit the file to version control so suppressions are reviewed like any other
 change.
+
+### Exporting waivers as OpenVEX
+
+`--export-vex FILE` writes the active waivers as an
+[OpenVEX](https://github.com/openvex/spec) document, so other tools (Trivy,
+Grype, Docker Scout, auditors) can read the team's triage decisions:
+
+```bash
+docksec --export-vex waivers.vex.json -i myapp:latest
+docksec --export-vex waivers.vex.json -i myapp@sha256:... --ignore-file waivers.yml
+```
+
+Each CVE waiver becomes a `not_affected` statement: the vulnerability is the
+waiver id, the product is the image (by `pkg:oci` digest when the reference
+carries one, or `pkg:docker`, or the Dockerfile's file URI), the impact
+statement is the waiver's `reason`, and the expiry date is carried in
+`status_notes`. Expired waivers are not exported, and non-CVE rule ids
+(compose or Dockerfile rules) are skipped with a warning because VEX describes
+vulnerabilities.
+
+The waiver must set `justification` to an
+[OpenVEX justification label](https://github.com/openvex/spec#status-justifications).
+A waiver without one is skipped with a warning rather than guessed at: a
+reason like "accepted risk" or "vendor fix pending" is not a claim that the
+code is absent, and a wrong label would make downstream tools suppress the CVE
+as verified not affected.
+
+```yaml
+ignores:
+  - id: CVE-2023-45853
+    reason: "code path not reachable"
+    justification: vulnerable_code_not_in_execute_path
+    expires: 2027-01-31
+```

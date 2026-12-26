@@ -195,6 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--no-redact', dest='no_redact', action='store_true', default=None, help='Do not mask secret-looking values before sending file content to the AI provider')
     parser.add_argument('--no-cache', dest='no_cache', action='store_true', default=None, help='Bypass the scan results cache and force a fresh scan')
     parser.add_argument('--ignore-file', dest='ignore_file', metavar='FILE', help='Path to an ignore file listing findings to suppress (default: .docksec-ignore.yml in the current directory, if present)')
+    parser.add_argument('--export-vex', dest='export_vex', metavar='FILE', help='Write the active ignore-file waivers as an OpenVEX document to FILE and exit (needs --ignore-file or a .docksec-ignore.yml, plus -i IMAGE or a Dockerfile to record as the product)')
     parser.add_argument('--baseline', dest='baseline', metavar='FILE', help='Path to a baseline file; with --fail-on, only findings not present in the baseline trigger the gate')
     parser.add_argument('--update-baseline', dest='update_baseline', action='store_true', help='Write the current scan findings to --baseline instead of gating against it')
     parser.add_argument('--config', dest='config_file', metavar='FILE', help='Path to a DockSec config file (default: nearest .docksec.yml, searching up to the repository root)')
@@ -271,6 +272,45 @@ def main() -> None:
     license_deny = file_config.licenses.deny
     license_warn = file_config.licenses.warn
     disabled_rules = [rule.strip() for rule in file_config.rules.disabled if rule.strip()]
+
+    # --export-vex turns the ignore-file waivers into an OpenVEX document and
+    # exits: there is nothing to scan, only the triage decisions to translate.
+    # It runs after the config load so an ignore_file set in .docksec.yml is
+    # the same file the scan would apply.
+    if args.export_vex:
+        import json as _json
+        from docksec import vex
+        from docksec.ignore import (IgnoreFileError, find_default_ignore_file,
+                                    load_ignore_file)
+        ignore_path = args.ignore_file or find_default_ignore_file()
+        if not ignore_path:
+            output.error("--export-vex needs an ignore file: pass "
+                         "--ignore-file FILE or add .docksec-ignore.yml")
+            sys.exit(2)
+        products = vex.product_identifiers(args.image, args.dockerfile)
+        if not products:
+            output.error("--export-vex needs a product: pass -i IMAGE or a "
+                         "Dockerfile path")
+            sys.exit(2)
+        try:
+            entries, ignore_warnings = load_ignore_file(ignore_path, strict=True)
+            document, vex_warnings = vex.build_vex_document(entries, products)
+        except IgnoreFileError as exc:
+            output.error(str(exc))
+            sys.exit(2)
+        for warning in ignore_warnings + vex_warnings:
+            output.warn(warning)
+        try:
+            with open(args.export_vex, 'w', encoding='utf-8') as handle:
+                _json.dump(document, handle, indent=2)
+                handle.write("\n")
+        except OSError as exc:
+            output.error(f"Cannot write OpenVEX document to "
+                         f"'{args.export_vex}': {exc}")
+            sys.exit(2)
+        output.success(f"Wrote {len(document['statements'])} VEX statement(s) "
+                       f"from {ignore_path} to {args.export_vex}")
+        return
 
     # Set provider and model from CLI args if provided (overrides env vars)
     if args.provider:
@@ -364,6 +404,16 @@ def main() -> None:
     if args.update_baseline and not args.baseline:
         output.error("--update-baseline requires --baseline FILE")
         sys.exit(2)
+
+    # Read the baseline before the scan, so that an invalid file fails at once.
+    baseline_fingerprints = []
+    if args.baseline and args.fail_on and not args.update_baseline:
+        from docksec import baseline as baseline_mod
+        try:
+            baseline_fingerprints = baseline_mod.load_baseline(args.baseline)
+        except (OSError, ValueError) as exc:
+            output.error(str(exc))
+            sys.exit(2)
 
     if args.sbom_format and not args.sbom:
         output.error("--sbom-format requires --sbom")
@@ -786,7 +836,6 @@ def main() -> None:
                 triggering = _findings_at_or_above(results, args.fail_on)
                 if args.baseline:
                     from docksec import baseline as baseline_mod
-                    baseline_fingerprints = baseline_mod.load_baseline(args.baseline)
                     new_ids = {baseline_mod.fingerprint(v) for v in baseline_mod.new_findings(results, baseline_fingerprints)}
                     triggering = [v for v in triggering if baseline_mod.fingerprint(v) in new_ids]
                 if triggering:
