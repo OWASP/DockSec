@@ -335,6 +335,33 @@ class TestOfflineAndFailures(_DockerfileTestCase):
         self.assertEqual(summary["skipped"], {eol.SKIP_UNKNOWN_CYCLE: 1})
 
 
+class TestMalformedData(_DockerfileTestCase):
+    def test_a_malformed_release_is_a_failed_lookup_not_a_crash(self):
+        def broken(product):
+            if product == "python":
+                return [{"name": None, "isEol": "yes", "eolFrom": {"not": "a date"}}]
+            return _releases(product)
+
+        self.fetch.side_effect = broken
+        with patch("docksec.eol.evaluate", side_effect=TypeError("bad cycle")):
+            findings, summary = self.scan("FROM python:3.8-slim\n")
+
+        self.assertEqual(findings, [])
+        self.assertEqual(summary["failed_products"], ["python"])
+        self.assertEqual(summary["checked"], 0)
+
+    def test_malformed_cycle_fields_do_not_raise(self):
+        self.fetch.side_effect = lambda product: [
+            {"name": None, "codename": 7, "isEol": True, "eolFrom": 20240101},
+            {"name": 3.8, "isEol": False, "eolFrom": ["2030-01-01"]},
+        ]
+
+        findings, summary = self.scan("FROM python:3.8-slim\nFROM debian:buster\n")
+
+        self.assertIsInstance(findings, list)
+        self.assertEqual(summary["failed_products"], [])
+
+
 class TestFetch(unittest.TestCase):
     def test_network_errors_and_bad_json_return_none(self):
         import urllib.error
@@ -413,6 +440,15 @@ class TestCliWiring(_DockerfileTestCase):
             with patch("builtins.print"), contextlib.suppress(SystemExit):
                 main()
         return scanner.generate_all_reports.call_args.args[0]
+
+    def test_an_unexpected_eol_failure_does_not_abort_the_scan(self):
+        with patch("docksec.eol.scan", side_effect=RuntimeError("boom")):
+            results = self._main()
+
+        self.assertEqual(results["json_data"], [])
+        self.assertEqual(
+            results["eol_check"]["failed_products"], ["the base images"]
+        )
 
     def test_findings_reach_the_results(self):
         results = self._main()

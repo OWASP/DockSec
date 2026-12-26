@@ -628,11 +628,24 @@ def main() -> None:
             eol_summary = None
             if not run_compose_analysis and not args.image_only and args.dockerfile:
                 from docksec import eol as eol_mod
-                eol_findings, eol_summary = eol_mod.scan(
-                    args.dockerfile,
-                    cache_dir=scanner.RESULTS_DIR,
-                    enabled=not args.no_eol and not args.offline,
-                )
+                eol_enabled = not args.no_eol and not args.offline
+                try:
+                    eol_findings, eol_summary = eol_mod.scan(
+                        args.dockerfile,
+                        cache_dir=scanner.RESULTS_DIR,
+                        enabled=eol_enabled,
+                    )
+                except Exception as exc:
+                    # An advisory, network-fed check must not abort the scan.
+                    from docksec.utils import get_custom_logger
+                    get_custom_logger(__name__).warning(f"End-of-life check failed: {exc}")
+                    eol_findings = []
+                    eol_summary = {
+                        "enabled": eol_enabled,
+                        "checked": 0,
+                        "skipped": {},
+                        "failed_products": ["the base images"],
+                    }
                 if eol_findings:
                     results.setdefault("json_data", []).extend(eol_findings)
                     for finding in eol_findings:

@@ -596,12 +596,24 @@ def scan(
     target = os.path.basename(dockerfile_path)
     today = today or date.today()
     findings: List[Dict] = []
+    failed = summary["failed_products"]
     for image, release in pending:
         if release.product not in data:
             continue
-        finding, matched = evaluate(
-            image, release, data[release.product], target, today
-        )
+        try:
+            finding, matched = evaluate(
+                image, release, data[release.product], target, today
+            )
+        except Exception as exc:
+            # The cycle data comes from the network or a cache file. A payload
+            # this code does not expect must not abort the scan: the product
+            # is reported as a failed lookup, a detection gap, instead.
+            logger.debug(
+                f"End-of-life data for {release.product} could not be evaluated: {exc}"
+            )
+            if release.product not in failed:
+                failed.append(release.product)
+            continue
         if not matched:
             skipped[SKIP_UNKNOWN_CYCLE] = skipped.get(SKIP_UNKNOWN_CYCLE, 0) + 1
             continue
