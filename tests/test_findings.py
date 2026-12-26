@@ -358,6 +358,28 @@ class TestAiModelDockerfileRules(unittest.TestCase):
             [f["VulnerabilityID"] for f in found_in_or], [RULE_UNVERIFIED_MODEL_DOWNLOAD]
         )
 
+        # Checksum placed BEFORE the download must still flag.
+        check_before_download = (
+            "FROM python:3.12\n"
+            "RUN echo 'deadbeef  model.safetensors' | sha256sum -c - "
+            "&& curl -fsSL -o model.safetensors https://huggingface.co/org/repo/resolve/main/model.safetensors\n"
+        )
+        found_before = scan_ai_dockerfile_rules(check_before_download, "Dockerfile")
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in found_before], [RULE_UNVERIFIED_MODEL_DOWNLOAD]
+        )
+
+        # Checksum followed by `;` is not gating and must still flag.
+        semicolon_after_check = (
+            "FROM python:3.12\n"
+            "RUN curl -fsSL -o model.safetensors https://huggingface.co/org/repo/resolve/main/model.safetensors "
+            "&& echo 'deadbeef  model.safetensors' | sha256sum -c - ; echo done\n"
+        )
+        found_semi = scan_ai_dockerfile_rules(semicolon_after_check, "Dockerfile")
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in found_semi], [RULE_UNVERIFIED_MODEL_DOWNLOAD]
+        )
+
     def test_model_api_credential_positive_cases(self):
         from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_ai_dockerfile_rules
 
@@ -436,7 +458,7 @@ class TestAiModelDockerfileRules(unittest.TestCase):
         from unittest.mock import patch
 
         from docksec import completeness
-        from docksec.findings import scan_dockerfile_findings
+        from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_dockerfile_findings
 
         with (
             patch("docksec.findings.run_hadolint", return_value=(True, [], None)),
@@ -453,15 +475,14 @@ class TestAiModelDockerfileRules(unittest.TestCase):
 
             with tempfile.TemporaryDirectory() as tmp:
                 bad_file = Path(tmp) / "Dockerfile"
-                bad_file.write_bytes(b"FROM python:3.12\nENV HF_TOKEN=\xff\xfe\n")
-                _, decode_errors = scan_dockerfile_findings(str(bad_file))
-                self.assertTrue(
-                    any("Could not read Dockerfile for AI checks" in err for err in decode_errors)
+                bad_file.write_bytes(
+                    b"# comment with stray byte \xff\nFROM python:3.12\nENV HF_TOKEN=hf_example123\n"
                 )
-                decode_comp = completeness.build({}, dockerfile_errors=decode_errors)
-                self.assertTrue(decode_comp.has_detection_gap)
-                self.assertFalse(decode_comp.is_complete)
-                self.assertEqual(decode_comp.gaps[0]["code"], "DOCKERFILE_SCANNER_FAILED")
+                findings, decode_errors = scan_dockerfile_findings(str(bad_file))
+                self.assertEqual(decode_errors, [])
+                self.assertEqual(
+                    [f["VulnerabilityID"] for f in findings], [RULE_MODEL_API_CREDENTIAL]
+                )
 
     def test_copy_bracket_fallback_and_empty_input(self):
         from docksec.findings import RULE_PICKLE_MODEL_FILE, scan_ai_dockerfile_rules

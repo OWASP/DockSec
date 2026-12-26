@@ -399,7 +399,7 @@ def _extract_download_output_name(subcommand: str) -> Optional[str]:
 
 
 def _is_subcommand_verified(
-    subcommand: str, all_commands: List[Tuple[str, str]]
+    subcommand: str, download_idx: int, all_commands: List[Tuple[str, str]]
 ) -> bool:
     """Return True if a single model-download subcommand is pinned or checksum-verified."""
     uses_hf_cli = bool(re.search(r"\bhuggingface-cli\s+download\b", subcommand))
@@ -411,18 +411,18 @@ def _is_subcommand_verified(
     elif has_hf_url and _HF_PINNED_REVISION_RE.search(subcommand):
         return True
 
-    # Checksum verification must tie to the downloaded filename, even for a
-    # single download, and must neither sit inside an `||` branch nor be
-    # swallowed by a trailing `||` fallback (e.g. `sha256sum -c - || true`).
+    # Checksum verification must come after the download, tie to the downloaded
+    # filename, and be gating (not inside `||`, not followed by `||` or `;`).
     output_name = _extract_download_output_name(subcommand)
     if not output_name:
         return False
 
-    for idx, (op_before, other) in enumerate(all_commands):
+    for idx in range(download_idx + 1, len(all_commands)):
+        op_before, other = all_commands[idx]
         if op_before == "||":
             continue
         next_op = all_commands[idx + 1][0] if idx + 1 < len(all_commands) else ""
-        if next_op == "||":
+        if next_op in ("||", ";"):
             continue
         if not _CHECKSUM_VERIFY_RE.search(other):
             continue
@@ -443,22 +443,22 @@ def _check_unverified_model_download(args: str, target: str, line: int) -> List[
     command = re.sub(r"^(?:--\S+\s+)+", "", args).strip()
     all_commands = _split_shell_commands(command)
 
-    download_subcommands: List[str] = []
-    for _, sub in all_commands:
+    download_subcommands: List[Tuple[int, str]] = []
+    for idx, (_, sub) in enumerate(all_commands):
         if not _DOWNLOAD_CMD_RE.search(sub):
             continue
         uses_hf_cli = bool(re.search(r"\bhuggingface-cli\s+download\b", sub))
         has_hf_url = bool(_HF_HOST_RE.search(sub))
         has_model_url = bool(_MODEL_URL_RE.search(sub))
         if uses_hf_cli or has_hf_url or has_model_url:
-            download_subcommands.append(sub)
+            download_subcommands.append((idx, sub))
 
     if not download_subcommands:
         return []
 
     findings: List[Dict] = []
-    for sub in download_subcommands:
-        if _is_subcommand_verified(sub, all_commands):
+    for download_idx, sub in download_subcommands:
+        if _is_subcommand_verified(sub, download_idx, all_commands):
             continue
         findings.append(
             _finding(
@@ -721,9 +721,9 @@ def scan_dockerfile_findings(
 
     ai_findings: List[Dict] = []
     try:
-        with open(dockerfile_path, "r", encoding="utf-8") as handle:
+        with open(dockerfile_path, "r", encoding="utf-8", errors="replace") as handle:
             ai_findings = scan_ai_dockerfile_rules(handle.read(), dockerfile_path)
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
         errors.append(f"Could not read Dockerfile for AI checks: {exc}")
 
     findings, dropped = deduplicate(hadolint_findings, trivy_findings, ai_findings)
