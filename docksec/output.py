@@ -227,10 +227,12 @@ _PRIORITY_STYLES = {
 }
 
 
-def priority_summary(counts: Dict[str, int]) -> None:
-    """Render the EPSS priority breakdown, most urgent first.
+def priority_summary(counts: Dict[str, int], kev_count: int = 0) -> None:
+    """Render the priority breakdown, most urgent first.
 
     Severity says how bad a finding would be; this says what to do first.
+    KEV-listed findings are already inside the Fix Now count; the KEV line
+    says how many of them are confirmed exploited, not just predicted.
     """
     from docksec.epss import PRIORITY_LABELS, PRIORITY_ORDER
 
@@ -248,6 +250,15 @@ def priority_summary(counts: Dict[str, int]) -> None:
                 ("  ", "default"),
                 (f"{PRIORITY_LABELS[tier]:<13}", _PRIORITY_STYLES.get(tier, "default")),
                 (f" {count}", "bold"),
+            )
+        )
+    if kev_count:
+        _line(
+            Text.assemble(
+                ("  ", "default"),
+                (f"{'KEV':<13}", "bold red"),
+                (f" {kev_count}", "bold"),
+                ("  known exploited (CISA KEV)", "dim"),
             )
         )
 
@@ -280,6 +291,11 @@ def fix_plan(plan) -> None:
                 f"  ({ids}{more})",
                 style="dim",
             )
+            if item.get("kev"):
+                kev_text = "  KEV: known exploited"
+                if item.get("kev_due_date"):
+                    kev_text += f", CISA due {item['kev_due_date']}"
+                detail.append(kev_text, style="bold red")
             _line(detail)
 
     if plan.dockerfile_edits:
