@@ -367,10 +367,21 @@ def _check_pickle_model_copy(args: str, target: str, line: int) -> Optional[Dict
     )
 
 
-def _split_shell_commands(command: str) -> List[str]:
-    """Split a RUN instruction body into chained subcommands on &&, ||, or ;."""
-    parts = re.split(r"\s*(?:&&|\|\||;)\s*", command)
-    return [part.strip() for part in parts if part.strip()]
+def _split_shell_commands(command: str) -> List[Tuple[str, str]]:
+    """Split a RUN instruction body into ``(preceding_op, subcommand)`` pairs."""
+    tokens = re.split(r"\s*(&&|\|\||;)\s*", command)
+    result: List[Tuple[str, str]] = []
+    op = ""
+    for idx, tok in enumerate(tokens):
+        stripped = tok.strip()
+        if not stripped:
+            continue
+        if idx % 2 == 1:
+            op = stripped
+            continue
+        result.append((op, stripped))
+        op = ""
+    return result
 
 
 def _extract_download_output_name(subcommand: str) -> Optional[str]:
@@ -388,7 +399,7 @@ def _extract_download_output_name(subcommand: str) -> Optional[str]:
 
 
 def _is_subcommand_verified(
-    subcommand: str, all_subcommands: List[str], download_count: int
+    subcommand: str, all_commands: List[Tuple[str, str]]
 ) -> bool:
     """Return True if a single model-download subcommand is pinned or checksum-verified."""
     uses_hf_cli = bool(re.search(r"\bhuggingface-cli\s+download\b", subcommand))
@@ -400,16 +411,22 @@ def _is_subcommand_verified(
     elif has_hf_url and _HF_PINNED_REVISION_RE.search(subcommand):
         return True
 
-    # Checksum verification: match the downloaded filename in a checksum command
-    # when multiple downloads exist, or accept any checksum command in the RUN
-    # when there is only a single download.
+    # Checksum verification must tie to the downloaded filename, even for a
+    # single download, and must neither sit inside an `||` branch nor be
+    # swallowed by a trailing `||` fallback (e.g. `sha256sum -c - || true`).
     output_name = _extract_download_output_name(subcommand)
-    for other in all_subcommands:
+    if not output_name:
+        return False
+
+    for idx, (op_before, other) in enumerate(all_commands):
+        if op_before == "||":
+            continue
+        next_op = all_commands[idx + 1][0] if idx + 1 < len(all_commands) else ""
+        if next_op == "||":
+            continue
         if not _CHECKSUM_VERIFY_RE.search(other):
             continue
-        if download_count == 1:
-            return True
-        if output_name and output_name in other:
+        if re.search(rf"(?<![\w.-]){re.escape(output_name)}(?![\w.-])", other):
             return True
 
     return False
@@ -424,10 +441,10 @@ def _check_unverified_model_download(args: str, target: str, line: int) -> List[
     """
     # Strip leading BuildKit flags such as --mount=... or --network=...
     command = re.sub(r"^(?:--\S+\s+)+", "", args).strip()
-    subcommands = _split_shell_commands(command)
+    all_commands = _split_shell_commands(command)
 
     download_subcommands: List[str] = []
-    for sub in subcommands:
+    for _, sub in all_commands:
         if not _DOWNLOAD_CMD_RE.search(sub):
             continue
         uses_hf_cli = bool(re.search(r"\bhuggingface-cli\s+download\b", sub))
@@ -440,9 +457,8 @@ def _check_unverified_model_download(args: str, target: str, line: int) -> List[
         return []
 
     findings: List[Dict] = []
-    download_count = len(download_subcommands)
     for sub in download_subcommands:
-        if _is_subcommand_verified(sub, subcommands, download_count):
+        if _is_subcommand_verified(sub, all_commands):
             continue
         findings.append(
             _finding(

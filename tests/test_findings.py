@@ -325,6 +325,39 @@ class TestAiModelDockerfileRules(unittest.TestCase):
         )
         self.assertEqual(scan_ai_dockerfile_rules(both_verified, "Dockerfile"), [])
 
+        # Single download with an unrelated checksum file must still flag.
+        unrelated_checksum = (
+            "FROM python:3.12\n"
+            "RUN curl -fsSL -o model.safetensors https://huggingface.co/org/repo/resolve/main/model.safetensors "
+            "&& echo 'deadbeef  other.txt' | sha256sum -c -\n"
+        )
+        found_unrelated = scan_ai_dockerfile_rules(unrelated_checksum, "Dockerfile")
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in found_unrelated], [RULE_UNVERIFIED_MODEL_DOWNLOAD]
+        )
+
+        # Checksum bypassed with `|| true` must still flag.
+        or_true = (
+            "FROM python:3.12\n"
+            "RUN curl -fsSL -o model.safetensors https://huggingface.co/org/repo/resolve/main/model.safetensors "
+            "&& echo 'deadbeef  model.safetensors' | sha256sum -c - || true\n"
+        )
+        found_or_true = scan_ai_dockerfile_rules(or_true, "Dockerfile")
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in found_or_true], [RULE_UNVERIFIED_MODEL_DOWNLOAD]
+        )
+
+        # Checksum inside an `||` branch must still flag.
+        in_or_branch = (
+            "FROM python:3.12\n"
+            "RUN curl -fsSL -o model.safetensors https://huggingface.co/org/repo/resolve/main/model.safetensors "
+            "|| echo 'deadbeef  model.safetensors' | sha256sum -c -\n"
+        )
+        found_in_or = scan_ai_dockerfile_rules(in_or_branch, "Dockerfile")
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in found_in_or], [RULE_UNVERIFIED_MODEL_DOWNLOAD]
+        )
+
     def test_model_api_credential_positive_cases(self):
         from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_ai_dockerfile_rules
 
@@ -402,6 +435,7 @@ class TestAiModelDockerfileRules(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
 
+        from docksec import completeness
         from docksec.findings import scan_dockerfile_findings
 
         with (
@@ -412,6 +446,10 @@ class TestAiModelDockerfileRules(unittest.TestCase):
             self.assertTrue(
                 any("Could not read Dockerfile for AI checks" in err for err in missing_errors)
             )
+            missing_comp = completeness.build({}, dockerfile_errors=missing_errors)
+            self.assertTrue(missing_comp.has_detection_gap)
+            self.assertFalse(missing_comp.is_complete)
+            self.assertEqual(missing_comp.gaps[0]["code"], "DOCKERFILE_SCANNER_FAILED")
 
             with tempfile.TemporaryDirectory() as tmp:
                 bad_file = Path(tmp) / "Dockerfile"
@@ -420,6 +458,10 @@ class TestAiModelDockerfileRules(unittest.TestCase):
                 self.assertTrue(
                     any("Could not read Dockerfile for AI checks" in err for err in decode_errors)
                 )
+                decode_comp = completeness.build({}, dockerfile_errors=decode_errors)
+                self.assertTrue(decode_comp.has_detection_gap)
+                self.assertFalse(decode_comp.is_complete)
+                self.assertEqual(decode_comp.gaps[0]["code"], "DOCKERFILE_SCANNER_FAILED")
 
     def test_copy_bracket_fallback_and_empty_input(self):
         from docksec.findings import RULE_PICKLE_MODEL_FILE, scan_ai_dockerfile_rules
