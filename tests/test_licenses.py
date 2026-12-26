@@ -113,3 +113,77 @@ def test_cli_flag_and_reports(tmp_path):
     assert "## Licences" in text and "AGPL-3.0-only" in text
     with open(generator.generate_html_report(results)) as handle:
         assert "AGPL-3.0-only" in handle.read()
+
+
+@pytest.mark.parametrize("completed", [
+    MagicMock(stdout="", stderr="boom", returncode=1),
+    MagicMock(stdout="", stderr="", returncode=0),
+    MagicMock(stdout="not json", stderr="", returncode=0),
+    MagicMock(stdout="[]", stderr="", returncode=0),
+])
+def test_license_scan_failure_paths(completed):
+    scanner = make_scanner()
+    scanner.last_licenses = [{"Name": "stale"}]
+    with patch("docksec.docker_scanner.subprocess.run", return_value=completed):
+        assert not scanner._scan_licenses()
+    assert scanner.last_license_scan_failed
+    assert scanner.last_licenses == []
+    assert scanner.last_license_findings == []
+
+
+def test_license_scan_timeout_and_oserror():
+    import subprocess
+    for exc in (subprocess.TimeoutExpired("trivy", 600), FileNotFoundError("trivy")):
+        scanner = make_scanner()
+        with patch("docksec.docker_scanner.subprocess.run", side_effect=exc):
+            assert not scanner._scan_licenses()
+        assert scanner.last_license_scan_failed
+
+
+def test_license_failure_recorded_in_completeness():
+    from docksec import completeness
+    record = completeness.build({
+        "image_scan": {"success": True, "skipped": False},
+        "license_scan": {"success": False, "error": "boom"},
+        "json_data": [],
+    })
+    assert record.has_detection_gap
+    assert record.gaps[0]["code"] == "LICENSE_SCAN_FAILED"
+
+
+def test_license_cache_key_includes_policy():
+    scanner = make_scanner()
+    first = scanner._license_cache_extra()
+    scanner.license_deny = ("GPL-3.0-only",)
+    assert scanner._license_cache_extra() != first
+    scanner.licenses_enabled = False
+    assert scanner._license_cache_extra() == ""
+
+
+def test_failed_license_scan_not_cached_and_no_stale():
+    scanner = make_scanner()
+    scanner.dockerfile_path = None
+    scanner.use_cache = True
+    scanner.cache = MagicMock()
+    scanner.cache.get.return_value = None
+    scanner._cache_image_id = lambda: "img"
+    scanner.scan_image = lambda severity: (True, "")
+    def fake_json(severity):
+        scanner.last_licenses = []
+        scanner.last_license_findings = []
+        scanner.last_license_scan_failed = True
+        scanner.last_license_error = "boom"
+        return False, []
+    scanner.scan_image_json = fake_json
+    results = scanner.run_image_only_scan()
+    assert results["license_scan"] == {"success": False, "error": "boom"}
+    assert results["licenses"] == []
+    scanner.cache.set.assert_not_called()
+
+
+def test_cached_licenses_restore_without_stale():
+    scanner = make_scanner()
+    scanner.last_licenses = [{"Name": "stale"}]
+    scanner._restore_cached_licenses({"licenses": [{"Name": "MIT"}], "json_data": []})
+    assert scanner.last_licenses == [{"Name": "MIT"}]
+    assert not scanner.last_license_scan_failed

@@ -289,3 +289,22 @@ def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
     reasons = {entry['service']: entry['reason'] for entry in results['failed_services']}
     assert set(reasons) == {'web', 'db'}
     assert all('--offline forbids pulling' in r for r in reasons.values())
+
+
+def test_compose_licenses_aggregate_and_failure(valid_compose_file, mocker):
+    mock_scanner = mocker.patch('docksec.compose_scanner.DockerSecurityScanner')
+    mock_scanner.return_value.run_image_only_scan.side_effect = [
+        {'image_scan': {'success': True, 'output': ''}, 'json_data': [],
+         'licenses': [{'Name': 'MIT', 'Policy': 'allow'}],
+         'license_scan': {'success': True, 'error': None}},
+        {'image_scan': {'success': False, 'output': ''}, 'json_data': [],
+         'licenses': [], 'license_scan': {'success': False, 'error': 'boom'}},
+    ]
+    results = ComposeOrchestrator(
+        valid_compose_file, scan_only=True, licenses_enabled=True,
+        license_deny=['AGPL-3.0-only'],
+    ).run_full_scan()
+    assert results['licenses'][0]['Service'] == 'web'
+    assert results['license_scan']['success'] is False
+    assert 'db: boom' in results['license_scan']['error']
+    assert {'service': 'db', 'reason': 'Licence scan failed'} in results['failed_services']

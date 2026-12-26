@@ -410,6 +410,7 @@ class ComposeOrchestrator:
         compose_findings = self.scanner.scan()
         all_findings = list(compose_findings)
         all_licenses = []
+        license_failures = []
         
         services = self.scanner.get_services()
         
@@ -448,6 +449,7 @@ class ComposeOrchestrator:
                 
             logger.info(f"Scanning service {service_name} (Dockerfile: {dockerfile_path}, Image: {image_name})")
             
+            res = None
             try:
                 service_scanner = DockerSecurityScanner(
                     dockerfile_path=dockerfile_path,
@@ -515,11 +517,28 @@ class ComposeOrchestrator:
                         for f in res['json_data']:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
                         all_findings.extend(res['json_data'])
-                if self.licenses_enabled and 'res' in locals():
+                if self.licenses_enabled and res is None:
+                    license_failures.append(f"{service_name}: no image was scanned")
+                    all_success = False
+                    failed_services.append({
+                        "service": service_name,
+                        "reason": "Licence scan failed",
+                    })
+                if self.licenses_enabled and res is not None:
                     for item in res.get('licenses', []):
                         tagged = dict(item)
                         tagged['Service'] = service_name
                         all_licenses.append(tagged)
+                    if (res.get('license_scan') or {}).get('success') is False:
+                        error = (res.get('license_scan') or {}).get('error')
+                        license_failures.append(
+                            f"{service_name}: {error}" if error else service_name
+                        )
+                        all_success = False
+                        failed_services.append({
+                            "service": service_name,
+                            "reason": "Licence scan failed",
+                        })
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
                 all_success = False
@@ -547,5 +566,9 @@ class ComposeOrchestrator:
             'scan_mode': 'compose',
             'failed_services': failed_services,
             'total_services': len(services),
-            **({'licenses': all_licenses} if self.licenses_enabled else {}),
+            **({'licenses': all_licenses,
+                'license_scan': {
+                    'success': not license_failures,
+                    'error': "; ".join(license_failures) or None,
+                }} if self.licenses_enabled else {}),
         }

@@ -710,7 +710,8 @@ def main() -> None:
             # images. Exit 3 (tool/runtime error) rather than 1, since this is a
             # scan that did not complete, not a policy violation.
             failed_services = _failed_service_names(results.get("failed_services"))
-            scan_ok = not failed_services
+            license_failed = (results.get("license_scan") or {}).get("success") is False
+            scan_ok = not failed_services and not license_failed
 
             # --incomplete-policy fail: a detection gap means findings may be
             # missing, so CI can choose to treat that as a failed scan rather
@@ -996,6 +997,8 @@ def _print_json_results(results, scanner, report_paths):
         payload["exploit_chains"] = results["exploit_chains"]
     if "licenses" in results:
         payload["licenses"] = results["licenses"]
+    if results.get("license_scan"):
+        payload["scan_info"]["license_scan"] = results["license_scan"]
     if results.get("suppressed_count"):
         payload["scan_info"]["suppressed_count"] = results["suppressed_count"]
         payload["scan_info"]["ignore_file"] = results.get("ignore_file")

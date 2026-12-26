@@ -605,6 +605,25 @@ class TestFailOnGate(unittest.TestCase):
     def test_no_fail_on_never_gates(self):
         self.assertEqual(self._run_image_only_with(["CRITICAL"], None), 0)
 
+    def test_license_scan_failure_exits_3(self):
+        from docksec.cli import main
+        with patch('sys.argv', ['docksec', '--image-only', '-i', 'test:latest', '--licenses']), \
+             patch('docksec.docker_scanner.DockerSecurityScanner') as cls:
+            scanner = Mock()
+            cls.return_value = scanner
+            scanner.run_image_only_scan.return_value = {
+                'json_data': [], 'dockerfile_scan': {'skipped': True},
+                'image_scan': {'skipped': False, 'success': False},
+                'scan_mode': 'image_only', 'licenses': [],
+                'license_scan': {'success': False, 'error': 'boom'},
+            }
+            scanner.get_security_score.return_value = 80.0
+            scanner.generate_all_reports.return_value = {'json': 'x'}
+            scanner.RESULTS_DIR = '/tmp'
+            with self.assertRaises(SystemExit) as ctx:
+                main()
+        self.assertEqual(ctx.exception.code, 3)
+
 
 class TestJsonOutput(unittest.TestCase):
     """Test cases for --json stdout output."""

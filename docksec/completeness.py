@@ -187,6 +187,15 @@ def build(
             f"({', '.join(names)}); their images were not inspected.",
         )
 
+    license_scan = results.get("license_scan") or {}
+    if license_scan.get("success") is False:
+        detail = license_scan.get("error")
+        completeness.detection_gap(
+            "LICENSE_SCAN_FAILED",
+            "The licence scan failed, so the licence policy was not enforced"
+            + (f": {detail}" if detail else "."),
+        )
+
     image_scan = results.get("image_scan", {})
     if not image_scan.get("skipped") and not image_scan.get("success"):
         completeness.detection_gap(
