@@ -44,7 +44,8 @@ except ImportError:
             "Install with: pip install pydantic langchain-core"
         )
 from colorama import init
-from rich.console import Console
+
+from docksec.console import DockSecConsole as Console
 
 def get_custom_logger(name: str = 'Docksec', user_facing: bool = False):
     logger = logging.getLogger(name)

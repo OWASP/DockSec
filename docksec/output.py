@@ -21,13 +21,15 @@ import sys
 from typing import Dict, Iterable, List, Optional
 
 from rich.box import SQUARE
-from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from docksec.console import DockSecConsole
+
+
 # Module-level state configured once by the CLI.
 _state = {"quiet": False, "no_color": False, "json_mode": False}
-_console: Optional[Console] = None
+_console: Optional[DockSecConsole] = None
 
 # Severity display order and colors used across the summary.
 _SEVERITY_STYLES = [
@@ -51,15 +53,17 @@ def configure(quiet: bool = False, no_color: bool = False, json_mode: bool = Fal
     _state["json_mode"] = json_mode
     global _console
     stream = sys.stderr if json_mode else sys.stdout
-    _console = Console(file=stream, no_color=no_color, highlight=False)
+    _console = DockSecConsole(file=stream, no_color=no_color, highlight=False)
 
 
-def get_console() -> Console:
+def get_console() -> DockSecConsole:
     """Return the shared console, creating a default one if needed."""
     global _console
     if _console is None:
         stream = sys.stderr if _state["json_mode"] else sys.stdout
-        _console = Console(file=stream, no_color=_state["no_color"], highlight=False)
+        _console = DockSecConsole(
+            file=stream, no_color=_state["no_color"], highlight=False
+        )
     return _console
 
 
