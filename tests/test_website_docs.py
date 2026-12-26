@@ -141,7 +141,10 @@ class TestComposeRulesStayInSync(unittest.TestCase):
         )
 
     def test_website_pages_match_source_pages(self):
-        for source in self.SOURCE_DIR.glob("compose-*.md"):
+        sources = sorted(self.SOURCE_DIR.glob("compose-*.md"))
+        self.assertTrue(sources, f"No Compose rule source pages found in {self.SOURCE_DIR}")
+
+        for source in sources:
             website_page = self.RULES_DIR / source.name
 
             self.assertTrue(website_page.exists(), f"Missing {website_page}")
