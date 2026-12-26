@@ -37,6 +37,10 @@ docksec Dockerfile --scan-only --baseline .docksec-baseline.json --update-baseli
 docksec Dockerfile --scan-only --fail-on high --baseline .docksec-baseline.json
 ```
 
+Image tags, OS versions and compose line numbers are not part of the comparison,
+so tagging every build differently does not make old findings count as new. The
+image name is, so keep it the same and use one baseline file per image.
+
 ## Committing the policy instead of the flags
 
 Repeating flags across pipelines drifts. A `.docksec.yml` at the repository root
