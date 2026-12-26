@@ -292,11 +292,45 @@ class TestAiModelDockerfileRules(unittest.TestCase):
                 found = scan_ai_dockerfile_rules(f"FROM python:3.12\n{block}\n", "Dockerfile")
                 self.assertEqual(found, [])
 
+    def test_unverified_model_download_chained_commands(self):
+        from docksec.findings import RULE_UNVERIFIED_MODEL_DOWNLOAD, scan_ai_dockerfile_rules
+
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        # One pinned download plus one unverified download must still flag the unverified one.
+        mixed = (
+            "FROM python:3.12\n"
+            f"RUN curl -fsSL -o a.safetensors https://huggingface.co/org/repo/resolve/{sha}/a.safetensors "
+            "&& curl -fsSL -o b.safetensors https://huggingface.co/org/repo/resolve/main/b.safetensors\n"
+        )
+        found = scan_ai_dockerfile_rules(mixed, "Dockerfile")
+        self.assertEqual([f["VulnerabilityID"] for f in found], [RULE_UNVERIFIED_MODEL_DOWNLOAD])
+
+        # Two downloads where only one is checksum-verified must still flag the other.
+        partial_checksum = (
+            "FROM python:3.12\n"
+            "RUN curl -fsSL -o a.safetensors https://huggingface.co/org/repo/resolve/main/a.safetensors "
+            "&& curl -fsSL -o b.safetensors https://huggingface.co/org/repo/resolve/main/b.safetensors "
+            "&& echo 'deadbeef  a.safetensors' | sha256sum -c -\n"
+        )
+        found_partial = scan_ai_dockerfile_rules(partial_checksum, "Dockerfile")
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in found_partial], [RULE_UNVERIFIED_MODEL_DOWNLOAD]
+        )
+
+        # Two downloads both verified individually should pass clean.
+        both_verified = (
+            "FROM python:3.12\n"
+            f"RUN curl -fsSL -o a.safetensors https://huggingface.co/org/repo/resolve/{sha}/a.safetensors "
+            f"&& huggingface-cli download org/other --revision {sha} --local-dir /app/models\n"
+        )
+        self.assertEqual(scan_ai_dockerfile_rules(both_verified, "Dockerfile"), [])
+
     def test_model_api_credential_positive_cases(self):
         from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_ai_dockerfile_rules
 
         cases = [
             "ARG HF_TOKEN=hf_example123",
+            "ARG A=1 HF_TOKEN=hf_example123",
             "ENV HUGGING_FACE_HUB_TOKEN=hf_example123",
             'ENV OPENAI_API_KEY="sk-example123"',
             "ENV ANTHROPIC_API_KEY sk-ant-example123",
@@ -330,7 +364,7 @@ class TestAiModelDockerfileRules(unittest.TestCase):
         dockerfile = "FROM python:3.12\nENV OPENAI_API_KEY=sk-example123\n"
         ai_findings = scan_ai_dockerfile_rules(dockerfile, "Dockerfile")
         trivy = parse_trivy_config_json(
-            _trivy_result([_misconfig("DS031", "CRITICAL", line=2, title="Secret in ENV")]),
+            _trivy_result([_misconfig("DS-0031", "CRITICAL", line=2, title="Secret in ENV")]),
             "Dockerfile",
         )
         merged, dropped = deduplicate([], trivy, ai_findings)
@@ -338,6 +372,61 @@ class TestAiModelDockerfileRules(unittest.TestCase):
         self.assertIn("DS031", ids)
         self.assertNotIn(RULE_MODEL_API_CREDENTIAL, ids)
         self.assertEqual(dropped, 1)
+
+    def test_credential_rule_not_suppressed_by_non_secret_trivy_finding(self):
+        from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_ai_dockerfile_rules
+
+        dockerfile = "FROM python:3.12\nENV HF_TOKEN=hf_example123\n"
+        ai_findings = scan_ai_dockerfile_rules(dockerfile, "Dockerfile")
+        trivy = parse_trivy_config_json(
+            _trivy_result(
+                [
+                    _misconfig(
+                        "DS099",
+                        "LOW",
+                        line=2,
+                        title="Avoid setting token or secret in generic note",
+                    )
+                ]
+            ),
+            "Dockerfile",
+        )
+        merged, dropped = deduplicate([], trivy, ai_findings)
+        ids = [f["VulnerabilityID"] for f in merged]
+        self.assertIn("DS099", ids)
+        self.assertIn(RULE_MODEL_API_CREDENTIAL, ids)
+        self.assertEqual(dropped, 0)
+
+    def test_unreadable_and_non_utf8_dockerfile_records_error(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from docksec.findings import scan_dockerfile_findings
+
+        with (
+            patch("docksec.findings.run_hadolint", return_value=(True, [], None)),
+            patch("docksec.findings.run_trivy_config", return_value=(True, [], None)),
+        ):
+            _, missing_errors = scan_dockerfile_findings("nonexistent-dockerfile-for-test")
+            self.assertTrue(
+                any("Could not read Dockerfile for AI checks" in err for err in missing_errors)
+            )
+
+            with tempfile.TemporaryDirectory() as tmp:
+                bad_file = Path(tmp) / "Dockerfile"
+                bad_file.write_bytes(b"FROM python:3.12\nENV HF_TOKEN=\xff\xfe\n")
+                _, decode_errors = scan_dockerfile_findings(str(bad_file))
+                self.assertTrue(
+                    any("Could not read Dockerfile for AI checks" in err for err in decode_errors)
+                )
+
+    def test_copy_bracket_fallback_and_empty_input(self):
+        from docksec.findings import RULE_PICKLE_MODEL_FILE, scan_ai_dockerfile_rules
+
+        self.assertEqual(scan_ai_dockerfile_rules("", "Dockerfile"), [])
+        found = scan_ai_dockerfile_rules("COPY [a-z].pt /app/\n", "Dockerfile")
+        self.assertEqual([f["VulnerabilityID"] for f in found], [RULE_PICKLE_MODEL_FILE])
 
     def test_credential_rule_kept_when_trivy_ds031_is_on_different_line(self):
         from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_ai_dockerfile_rules

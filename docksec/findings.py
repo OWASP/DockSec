@@ -299,6 +299,8 @@ def _split_copy_add_paths(args: str) -> List[str]:
             if isinstance(parsed, list):
                 return [str(item) for item in parsed if isinstance(item, str)]
         except json.JSONDecodeError:
+            # Not valid JSON exec form (e.g. shell glob like [a-z].pt); fall
+            # through to shell-style tokenization.
             pass
 
     try:
@@ -365,62 +367,117 @@ def _check_pickle_model_copy(args: str, target: str, line: int) -> Optional[Dict
     )
 
 
-def _check_unverified_model_download(args: str, target: str, line: int) -> Optional[Dict]:
-    """Detect RUN instructions downloading AI models without pin or checksum."""
+def _split_shell_commands(command: str) -> List[str]:
+    """Split a RUN instruction body into chained subcommands on &&, ||, or ;."""
+    parts = re.split(r"\s*(?:&&|\|\||;)\s*", command)
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _extract_download_output_name(subcommand: str) -> Optional[str]:
+    """Extract the output filename basename from a curl/wget subcommand, if any."""
+    match = re.search(r"(?:-o|--output|-O|--output-document)(?:=|\s+)([^\s'\"|;&]+)", subcommand)
+    if match:
+        return posixpath.basename(match.group(1).strip("'\""))
+    url_match = re.search(r"https?://\S+", subcommand)
+    if url_match:
+        url_path = url_match.group(0).split("?", 1)[0]
+        name = posixpath.basename(url_path)
+        if name:
+            return name
+    return None
+
+
+def _is_subcommand_verified(
+    subcommand: str, all_subcommands: List[str], download_count: int
+) -> bool:
+    """Return True if a single model-download subcommand is pinned or checksum-verified."""
+    uses_hf_cli = bool(re.search(r"\bhuggingface-cli\s+download\b", subcommand))
+    has_hf_url = bool(_HF_HOST_RE.search(subcommand))
+
+    if uses_hf_cli:
+        if _CLI_PINNED_REVISION_RE.search(subcommand):
+            return True
+    elif has_hf_url and _HF_PINNED_REVISION_RE.search(subcommand):
+        return True
+
+    # Checksum verification: match the downloaded filename in a checksum command
+    # when multiple downloads exist, or accept any checksum command in the RUN
+    # when there is only a single download.
+    output_name = _extract_download_output_name(subcommand)
+    for other in all_subcommands:
+        if not _CHECKSUM_VERIFY_RE.search(other):
+            continue
+        if download_count == 1:
+            return True
+        if output_name and output_name in other:
+            return True
+
+    return False
+
+
+def _check_unverified_model_download(args: str, target: str, line: int) -> List[Dict]:
+    """Detect RUN subcommands downloading AI models without pin or checksum.
+
+    Evaluates each chained subcommand (separated by ``&&``, ``||``, or ``;``)
+    independently so that pinning or checksumming one download does not mask
+    an unverified download in the same ``RUN`` layer.
+    """
     # Strip leading BuildKit flags such as --mount=... or --network=...
     command = re.sub(r"^(?:--\S+\s+)+", "", args).strip()
-    if not _DOWNLOAD_CMD_RE.search(command):
-        return None
+    subcommands = _split_shell_commands(command)
 
-    uses_hf_cli = bool(re.search(r"\bhuggingface-cli\s+download\b", command))
-    has_hf_url = bool(_HF_HOST_RE.search(command))
-    has_model_url = bool(_MODEL_URL_RE.search(command))
-    if not (uses_hf_cli or has_hf_url or has_model_url):
-        return None
+    download_subcommands: List[str] = []
+    for sub in subcommands:
+        if not _DOWNLOAD_CMD_RE.search(sub):
+            continue
+        uses_hf_cli = bool(re.search(r"\bhuggingface-cli\s+download\b", sub))
+        has_hf_url = bool(_HF_HOST_RE.search(sub))
+        has_model_url = bool(_MODEL_URL_RE.search(sub))
+        if uses_hf_cli or has_hf_url or has_model_url:
+            download_subcommands.append(sub)
 
-    has_checksum = bool(_CHECKSUM_VERIFY_RE.search(command))
-    has_pinned_hf_url = has_hf_url and bool(_HF_PINNED_REVISION_RE.search(command))
-    has_pinned_cli = uses_hf_cli and bool(_CLI_PINNED_REVISION_RE.search(command))
+    if not download_subcommands:
+        return []
 
-    if has_checksum or has_pinned_hf_url or has_pinned_cli:
-        return None
-
-    return _finding(
-        rule_id=RULE_UNVERIFIED_MODEL_DOWNLOAD,
-        severity=Severity.MEDIUM.value,
-        title="Unverified AI model download at build time",
-        description=(
-            "Fetches model artifacts during docker build without a pinned "
-            "commit revision or checksum verification. A mutable upstream "
-            "reference can silently change what is baked into the image."
-        ),
-        target=target,
-        line=line,
-        remediation=(
-            "Pin the download to an immutable commit hash (--revision <sha> "
-            "or /resolve/<sha>/) and verify its SHA-256 checksum in the same RUN layer."
-        ),
-        url=f"{_RULES_DOCS_BASE}/{RULE_UNVERIFIED_MODEL_DOWNLOAD}.md",
-        source="docksec-ai",
-    )
+    findings: List[Dict] = []
+    download_count = len(download_subcommands)
+    for sub in download_subcommands:
+        if _is_subcommand_verified(sub, subcommands, download_count):
+            continue
+        findings.append(
+            _finding(
+                rule_id=RULE_UNVERIFIED_MODEL_DOWNLOAD,
+                severity=Severity.MEDIUM.value,
+                title="Unverified AI model download at build time",
+                description=(
+                    "Fetches model artifacts during docker build without a pinned "
+                    "commit revision or checksum verification. A mutable upstream "
+                    "reference can silently change what is baked into the image."
+                ),
+                target=target,
+                line=line,
+                remediation=(
+                    "Pin the download to an immutable commit hash (--revision <sha> "
+                    "or /resolve/<sha>/) and verify its SHA-256 checksum in the same RUN layer."
+                ),
+                url=f"{_RULES_DOCS_BASE}/{RULE_UNVERIFIED_MODEL_DOWNLOAD}.md",
+                source="docksec-ai",
+            )
+        )
+    return findings
 
 
 def _extract_env_arg_pairs(instruction: str, args: str) -> List[Tuple[str, str]]:
     """Extract ``(name, value)`` pairs from an ENV or ARG instruction."""
-    if instruction == "ARG":
-        if "=" not in args:
-            return []
-        name, value = args.split("=", 1)
-        return [(name.strip(), value.strip().strip("'\""))]
-
-    # ENV legacy form: ENV KEY value (no "=" in the first token)
     try:
         tokens = shlex.split(args)
     except ValueError:
         tokens = args.split()
     if not tokens:
         return []
-    if "=" not in tokens[0]:
+
+    # Legacy ENV form: ENV KEY value (no "=" in the first token)
+    if instruction == "ENV" and "=" not in tokens[0]:
         if len(tokens) < 2:
             return []
         return [(tokens[0].strip(), " ".join(tokens[1:]).strip())]
@@ -477,22 +534,23 @@ def scan_ai_dockerfile_rules(content: str, target: str) -> List[Dict]:
 
     findings: List[Dict] = []
     for line, instruction, args in _parse_dockerfile_instructions(content):
-        finding: Optional[Dict] = None
         if instruction in ("COPY", "ADD"):
             finding = _check_pickle_model_copy(args, target, line)
+            if finding is not None:
+                findings.append(finding)
         elif instruction == "RUN":
-            finding = _check_unverified_model_download(args, target, line)
+            findings.extend(_check_unverified_model_download(args, target, line))
         elif instruction in ("ENV", "ARG"):
             finding = _check_model_api_credential(instruction, args, target, line)
-        if finding is not None:
-            findings.append(finding)
+            if finding is not None:
+                findings.append(finding)
     return findings
 
 
 def _is_overlapping_secret_finding(
     ai_finding: Dict, external_findings: List[Dict]
 ) -> bool:
-    """Return True if Trivy or Hadolint already reported a secret on the same line."""
+    """Return True if Trivy already reported a known secret rule on the same line."""
     if ai_finding.get("VulnerabilityID") != RULE_MODEL_API_CREDENTIAL:
         return False
     ai_line = ai_finding.get("Line")
@@ -502,13 +560,8 @@ def _is_overlapping_secret_finding(
     for other in external_findings:
         if other.get("Line") != ai_line:
             continue
-        other_id = str(other.get("VulnerabilityID") or "")
-        other_text = f"{other.get('Title') or ''} {other.get('Description') or ''}".lower()
+        other_id = normalize_rule_id(str(other.get("VulnerabilityID") or ""))
         if other_id in _TRIVY_SECRET_RULE_IDS:
-            return True
-        if other.get("Source") == "trivy-config" and any(
-            word in other_text for word in ("secret", "credential", "api key", "token")
-        ):
             return True
     return False
 
@@ -652,9 +705,9 @@ def scan_dockerfile_findings(
 
     ai_findings: List[Dict] = []
     try:
-        with open(dockerfile_path, "r", encoding="utf-8", errors="ignore") as handle:
+        with open(dockerfile_path, "r", encoding="utf-8") as handle:
             ai_findings = scan_ai_dockerfile_rules(handle.read(), dockerfile_path)
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         errors.append(f"Could not read Dockerfile for AI checks: {exc}")
 
     findings, dropped = deduplicate(hadolint_findings, trivy_findings, ai_findings)
