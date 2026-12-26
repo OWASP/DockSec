@@ -21,6 +21,31 @@ All notable changes to DockSec are documented in this file.
   default stays CycloneDX, so existing runs do not change. Passing
   `--sbom-format` without `--sbom` exits 2. (#254)
 
+- **A new exploit chain, `chain-shared-volume-escalation`, detects escalation
+  through a shared volume.** It fires when an internet-facing service mounts a
+  volume writable and a service that is not exposed mounts the same named volume
+  or host path. The chain is HIGH when the second service runs as root and
+  mounts the volume writable, and CRITICAL when the second service is privileged
+  or mounts the Docker socket, even with a read-only mount. See the exploit
+  chains page for details and known limitations. (#331)
+
+- **`--export-vex FILE` writes the active ignore-file waivers as an OpenVEX
+  document.** Each CVE waiver becomes a `not_affected` statement for the image
+  or Dockerfile, with its reason as the impact statement and its expiry in the
+  status notes. Expired waivers are left out, and waivers whose id is not a CVE
+  are skipped with a warning. DockSec exits after writing the file, so no scan
+  runs. (#336)
+
+### Fixed
+
+- **The exploit chains documentation page was corrected and completed.** The
+  page on the documentation site now lists all four chains, uses the two-service
+  lateral-movement example with the correct rule severities, and includes real
+  output from `examples/compose/docker-compose-insecure.yml`. The duplicate
+  `docs/exploit-chains.md` was removed. (#329)
+
+## 2026.12.26
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key
