@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1.7
+# The same AI model-serving Dockerfile, hardened: BuildKit secret mount for
+# gated model downloads, safetensors format, pinned commit revision, and
+# SHA-256 verification in the same RUN layer.
+FROM python:3.12.7-slim@sha256:af4e85f1cac90dd3771e47292ea7c8a9830abfabbe4faa5c53f158854c2e819d
+
+WORKDIR /app
+
+COPY --chown=nobody:nogroup models/model.safetensors /app/models/model.safetensors
+
+RUN --mount=type=secret,id=hf_token \
+    curl -fsSL -H "Authorization: Bearer $(cat /run/secrets/hf_token)" \
+      -o /app/models/adapter.safetensors \
+      https://huggingface.co/org/repo/resolve/0123456789abcdef0123456789abcdef01234567/adapter.safetensors \
+    && echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  /app/models/adapter.safetensors" | sha256sum -c -
+
+USER nobody
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else 1)"
+
+CMD ["python", "-m", "app"]

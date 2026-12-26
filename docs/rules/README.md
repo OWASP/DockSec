@@ -29,3 +29,13 @@ findings that look minor individually form one exploitable path.
 | [`compose-privileged`](compose-privileged.md) | CRITICAL | A service sets `privileged: true`. |
 | [`compose-sensitive-host-mount`](compose-sensitive-host-mount.md) | CRITICAL | A service bind-mounts `/`, `/etc`, `/root`, `/var/run`, `/proc`, or `/sys`. |
 | [`compose-writable-root-fs`](compose-writable-root-fs.md) | LOW | A service does not set `read_only: true`. |
+
+## Dockerfile AI model-serving rules
+
+Static checks run directly by DockSec on Dockerfiles that package or serve AI models.
+
+| Rule | Severity | Catches |
+| --- | --- | --- |
+| [`dockerfile-model-api-credential`](dockerfile-model-api-credential.md) | HIGH | `ENV` or `ARG` sets `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` to a literal value. Deduplicated against Trivy secret findings (such as `DS031`) on the same line. |
+| [`dockerfile-pickle-model-file`](dockerfile-pickle-model-file.md) | MEDIUM | `COPY` or `ADD` copies `*.pt`, `*.pth`, `*.pkl`, `*.pickle`, `*.joblib`, or `*.bin` under a model directory. |
+| [`dockerfile-unverified-model-download`](dockerfile-unverified-model-download.md) | MEDIUM | `RUN` fetches from `huggingface.co`, `*.hf.co`, or model URLs via `curl`, `wget`, or `huggingface-cli` without a pinned revision or checksum. |
