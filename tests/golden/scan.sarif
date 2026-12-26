@@ -20,7 +20,15 @@
           "properties": {
             "epss": 0.48211,
             "epssPercentile": 0.98805,
-            "priority": "fix_now"
+            "kev": true,
+            "kevDateAdded": "2025-12-01",
+            "kevDueDate": "2025-12-22",
+            "kevRansomware": false,
+            "priority": "fix_now",
+            "tags": [
+              "kev",
+              "known-exploited"
+            ]
           },
           "ruleId": "CVE-2025-15467"
         },
@@ -115,7 +123,11 @@
               "id": "CVE-2025-15467",
               "name": "CVE-2025-15467",
               "properties": {
-                "security-severity": "7.5"
+                "security-severity": "7.5",
+                "tags": [
+                  "kev",
+                  "known-exploited"
+                ]
               },
               "shortDescription": {
                 "text": "openssl: denial of service"

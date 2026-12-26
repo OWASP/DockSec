@@ -63,6 +63,8 @@ FINDINGS = [
         "Description": "A DoS in OpenSSL.", "Status": "fixed", "CVSS": "7.5",
         "PrimaryURL": "https://example.invalid/CVE-2025-15467",
         "EPSS": 0.48211, "EPSSPercentile": 0.98805, "Priority": "fix_now",
+        "KEV": True, "KEVDateAdded": "2025-12-01",
+        "KEVDueDate": "2025-12-22", "KEVRansomware": False,
     },
     {
         "VulnerabilityID": "CVE-2026-31789", "Target": "db (postgres)",
@@ -185,7 +187,10 @@ class TestTerminalGolden(unittest.TestCase):
             output.section("Results")
             output.severity_table(counts)
             output.score(_Scanner.analysis_score)
-            output.priority_summary(epss_mod.counts_by_priority(FINDINGS))
+            output.priority_summary(
+                epss_mod.counts_by_priority(FINDINGS),
+                kev_count=sum(1 for f in FINDINGS if f.get("KEV")),
+            )
             output.fix_plan(build_plan(FINDINGS, dockerfile_path="Dockerfile"))
             output.coverage([
                 "Findings are matched against advisory data; exploitability and "

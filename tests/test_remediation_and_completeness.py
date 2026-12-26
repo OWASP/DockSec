@@ -199,6 +199,23 @@ class TestCompleteness(unittest.TestCase):
         )
         self.assertTrue(record.has_remediation_gap)
 
+    def test_kev_failure_is_a_remediation_gap(self):
+        record = completeness_mod.build(
+            {"json_data": [], "image_scan": {"skipped": False, "success": True}},
+            kev_enabled=True, kev_available=False, kev_candidates=5,
+        )
+        self.assertTrue(record.has_remediation_gap)
+        self.assertIn(
+            "KEV_UNAVAILABLE", [gap["code"] for gap in record.gaps]
+        )
+
+    def test_disabled_kev_is_not_a_gap(self):
+        record = completeness_mod.build(
+            {"json_data": [], "image_scan": {"skipped": False, "success": True}},
+            kev_enabled=False, kev_available=False, kev_candidates=5,
+        )
+        self.assertFalse(record.has_remediation_gap)
+
     def test_disabled_epss_is_not_a_gap(self):
         """Opting out is a choice, not a shortfall."""
         record = completeness_mod.build(

@@ -102,6 +102,8 @@ def test_csv_header_row_is_correct(tmp_path, sample_vulnerabilities, sample_scan
         "Status",
         "Target",
         "URL",
+        "KEV",
+        "KEV Due Date",
     ]
     assert header == expected
 
@@ -141,6 +143,8 @@ def test_csv_empty_input_header_only(tmp_path, sample_scan_info):
         "Status",
         "Target",
         "URL",
+        "KEV",
+        "KEV Due Date",
     ]
     assert rows[0] == expected
 
@@ -509,7 +513,7 @@ def test_markdown_report_table_includes_fixed_versions(
     with open(output_path, encoding="utf-8") as f:
         content = f.read()
     assert (
-        "| ID | Severity | Package | Installed Version | Fixed Version | Title |"
+        "| ID | Severity | KEV | Package | Installed Version | Fixed Version | Title |"
         in content
     )
     assert "CVE-2023-1234" in content
