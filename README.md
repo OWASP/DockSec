@@ -89,7 +89,7 @@ Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-re
   `.bak`.
 - **Built for CI.** `--fail-on` exit codes, baseline mode that gates only on new
   findings, waivers with a reason and an expiry, `--json`, SARIF and a
-  CycloneDX SBOM.
+  CycloneDX or SPDX SBOM.
 - **Honest output.** A deterministic 0-100 score, and coverage notes that say
   what the scan could not check.
 - **Local first.** No telemetry. Secrets are redacted before anything reaches an

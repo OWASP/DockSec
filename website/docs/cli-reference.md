@@ -37,8 +37,9 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--image-only] [--provider {openai,anthropic,google,ollama}]
                [--model MODEL] [--compact-output]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
-               [--output-dir DIR] [--json] [--sarif] [--sbom] [--offline]
-               [--fix] [--dry-run] [--force] [--no-epss]
+               [--output-dir DIR] [--json] [--sarif] [--sbom]
+               [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
+               [--dry-run] [--force] [--no-epss]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
@@ -79,8 +80,11 @@ options:
                         unless --format is also given)
   --sarif               Write a SARIF 2.1.0 report for GitHub Code Scanning
                         and other SARIF-compatible tools
-  --sbom                Write a CycloneDX SBOM (.cdx.json) of the scanned
-                        image for supply-chain tooling (requires an image)
+  --sbom                Write an SBOM of the scanned image for supply-chain
+                        tooling (requires an image; see --sbom-format)
+  --sbom-format {cyclonedx,spdx}
+                        SBOM format to write with --sbom: cyclonedx
+                        (.cdx.json, default) or spdx (.spdx.json)
   --offline             Run without network access: use the local Trivy DB (no
                         DB update) and skip AI analysis
   --fix                 Apply the safe subset of the suggested Dockerfile
@@ -182,6 +186,8 @@ Two more are independent of `--format`, because they target tooling:
 - `--sbom` writes a CycloneDX SBOM (`<image>.cdx.json`) of the scanned image,
   produced by Trivy's exporter. It needs a single image (`-i`), so compose runs
   skip it. Feed it to Dependency-Track or any SBOM consumer.
+  Add `--sbom-format spdx` to write an SPDX JSON document (`<image>.spdx.json`)
+  instead. It lists packages, not vulnerabilities.
 
 ## AI-assistant skills
 

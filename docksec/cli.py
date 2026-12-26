@@ -180,7 +180,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--output-dir', dest='output_dir', metavar='DIR', help='Directory to write reports to (default: ~/.docksec/results or DOCKSEC_RESULTS_DIR)')
     parser.add_argument('--json', dest='json_stdout', action='store_true', help='Print scan results as JSON to stdout (no report files unless --format is also given)')
     parser.add_argument('--sarif', dest='sarif', action='store_true', help='Write a SARIF 2.1.0 report for GitHub Code Scanning and other SARIF-compatible tools')
-    parser.add_argument('--sbom', dest='sbom', action='store_true', help='Write a CycloneDX SBOM (.cdx.json) of the scanned image for supply-chain tooling (requires an image)')
+    parser.add_argument('--sbom', dest='sbom', action='store_true', help='Write an SBOM of the scanned image for supply-chain tooling (requires an image; see --sbom-format)')
+    parser.add_argument('--sbom-format', dest='sbom_format',
+                        choices=['cyclonedx', 'spdx'],
+                        help='SBOM format to write with --sbom: cyclonedx '
+                             '(.cdx.json, default) or spdx (.spdx.json)')
     parser.add_argument('--offline', dest='offline', action='store_true', default=None, help='Run without network access: use the local Trivy DB (no DB update) and skip AI analysis')
     parser.add_argument('--fix', dest='fix', action='store_true', help='Apply the safe subset of the suggested Dockerfile changes, keep a .bak, and re-scan to show the delta. Refuses to run on a dirty git working tree unless --force is given.')
     parser.add_argument('--dry-run', dest='dry_run', action='store_true', help='With --fix, print the diff without writing anything')
@@ -347,6 +351,10 @@ def main() -> None:
     # Validate argument combinations
     if args.update_baseline and not args.baseline:
         output.error("--update-baseline requires --baseline FILE")
+        sys.exit(2)
+
+    if args.sbom_format and not args.sbom:
+        output.error("--sbom-format requires --sbom")
         sys.exit(2)
 
     # --fix edits a Dockerfile in place, so it needs one. Compose changes alter
@@ -671,7 +679,9 @@ def main() -> None:
                 if run_compose_analysis or not args.image:
                     output.warn("--sbom needs a single image (-i); skipping SBOM for this run.")
                 else:
-                    sbom_path = _generate_sbom_report(scanner)
+                    sbom_path = _generate_sbom_report(
+                        scanner, args.sbom_format or "cyclonedx"
+                    )
                     if sbom_path:
                         report_paths["sbom"] = sbom_path
 
@@ -919,19 +929,23 @@ def _generate_sarif_report(scanner, results):
     return generator.generate_sarif_report(results, tool_version=get_version())
 
 
-def _generate_sbom_report(scanner):
-    """Generate a CycloneDX SBOM for the scanned image and return its path.
+def _generate_sbom_report(scanner, sbom_format):
+    """Generate an SBOM for the scanned image and return its path.
 
-    The BOM is produced by Trivy via the scanner (full package inventory) and
+    The SBOM is produced by Trivy via the scanner (full package inventory) and
     written by ReportGenerator with DockSec stamped into the tool metadata.
     Returns an empty string if the image could not be inventoried.
     """
     from docksec.report_generator import ReportGenerator
 
-    sbom_json = scanner.generate_sbom()
+    sbom_json = scanner.generate_sbom(sbom_format)
     if not sbom_json:
         return ""
     generator = ReportGenerator(scanner.image_name or "docksec_report", scanner.RESULTS_DIR)
+    if sbom_format == "spdx":
+        return generator.generate_spdx_report(
+            sbom_json, tool_version=get_version()
+        )
     return generator.generate_cyclonedx_report(sbom_json, tool_version=get_version())
 
 

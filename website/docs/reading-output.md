@@ -92,4 +92,4 @@ to make CI treat any gap as fatal.
 | --- | --- |
 | `--json` | Full payload on stdout; human output goes to stderr |
 | `--sarif` | SARIF 2.1.0, including EPSS and priority per result |
-| `--sbom` | CycloneDX SBOM of the scanned image |
+| `--sbom` | CycloneDX SBOM of the scanned image; SPDX with `--sbom-format spdx` |
