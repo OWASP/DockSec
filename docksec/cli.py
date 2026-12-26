@@ -630,8 +630,11 @@ def main() -> None:
             # Signatures and provenance of the images this build trusts. Opt-in.
             # Runs before the waivers so these findings can be waived, scored and
             # gated like any other.
+            unverified_images = []
             if args.verify_images:
-                _verify_images(output, args, file_config.trust_policy, results)
+                unverified_images = _verify_images(
+                    output, args, file_config.trust_policy, results
+                )
 
             # Apply ignore-file suppressions before scoring, reports, JSON
             # output, and the --fail-on gate see the findings.
@@ -755,6 +758,11 @@ def main() -> None:
             failed_services = _failed_service_names(results.get("failed_services"))
             scan_ok = not failed_services
 
+            # The same goes for a signature check that was asked for and gave no
+            # answer: a trust policy that could not be applied must not pass.
+            if unverified_images:
+                scan_ok = False
+
             # --incomplete-policy fail: a detection gap means findings may be
             # missing, so CI can choose to treat that as a failed scan rather
             # than a clean one.
@@ -783,6 +791,12 @@ def main() -> None:
                     f"{scope} service(s) could not be scanned: "
                     f"{', '.join(failed_services)}. Results cover the compose "
                     f"file's static rules only."
+                )
+
+            if unverified_images:
+                output.error(
+                    f"{len(unverified_images)} image signature(s) could not be "
+                    f"checked: {', '.join(unverified_images)}."
                 )
 
             # --update-baseline: snapshot current findings and skip gating.
@@ -841,9 +855,9 @@ def main() -> None:
 def _verify_images(output, args, trust_policy, results):
     """Check who signed the images, and add what is wrong to the findings.
 
-    A check that could not run never fails the scan here. It is kept in
-    ``results["image_signatures"]``, from which the completeness record reports
-    it as a gap.
+    Every outcome is kept in ``results["image_signatures"]``, from which the
+    completeness record reports the checks that gave no answer. Returns the
+    images whose check was requested and failed; those make the scan incomplete.
     """
     from docksec import provenance
 
@@ -852,7 +866,7 @@ def _verify_images(output, args, trust_policy, results):
             "--verify-images covers Dockerfile base images and the -i image; "
             "it does not check the images of a compose file."
         )
-        return
+        return []
 
     output.section("Image signatures")
     checks = provenance.check_images(
@@ -870,6 +884,7 @@ def _verify_images(output, args, trust_policy, results):
 
     results["image_signatures"] = [check.to_dict() for check in checks]
     results["json_data"].extend(provenance.to_findings(checks, args.dockerfile))
+    return [check.image for check in checks if check.reason_kind == provenance.FAILED]
 
 
 def _apply_autofix(output, args, results):

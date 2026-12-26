@@ -101,13 +101,13 @@ class ScanCompleteness:
         return [gap["message"] for gap in self.gaps]
 
 
-def _unchecked_signatures(results: Dict, reason_kind: str) -> List[str]:
+def _unchecked_signatures(results: Dict, *reason_kinds: str) -> List[str]:
     """Images without a signature verdict, with the reason, as "image (reason)"."""
     return [
         f"{check.get('image')} ({check.get('reason')})"
         for check in results.get("image_signatures") or []
         if check.get("status") == "not_checked"
-        and check.get("reason_kind") == reason_kind
+        and check.get("reason_kind") in reason_kinds
     ]
 
 
@@ -211,7 +211,7 @@ def build(
     # Signature checks that were requested but could not run. A check that was
     # skipped on purpose (--offline, an image that was never pushed) is a
     # coverage note instead.
-    unverified = _unchecked_signatures(results, "failed")
+    unverified = _unchecked_signatures(results, "failed", "no_cosign")
     if unverified:
         completeness.detection_gap(
             "IMAGE_SIGNATURE_NOT_CHECKED",

@@ -164,7 +164,59 @@ class TestVerdicts(unittest.TestCase):
             with self.subTest(message=message):
                 result = check(FakeCosign((message, message)), policy=[])
                 self.assertEqual(result.status, provenance.NOT_CHECKED)
+                self.assertEqual(result.reason_kind, provenance.SKIPPED)
                 self.assertIn("signed with a key", result.reason)
+
+    def test_a_key_does_not_satisfy_a_policy(self):
+        """Anyone can sign with a key of their own. If that ended up as "not
+        checked", it would be a way around the policy."""
+        for message in (KEY_SIGNED_V2, KEY_SIGNED_V3):
+            with self.subTest(message=message):
+                result = check(FakeCosign((message, message)))
+                self.assertEqual(result.status, provenance.UNEXPECTED)
+                description = provenance.to_findings([result])[0]["Description"]
+                self.assertIn("signed by a key pair", description)
+
+    def test_a_failure_on_one_entry_does_not_hide_the_next(self):
+        class FirstEntryFails(FakeCosign):
+            first = ""
+
+            def __call__(self, arguments):
+                self.calls.append(arguments)
+                if (
+                    arguments[0] == "verify"
+                    and "--certificate-identity=new" in arguments
+                ):
+                    return True, ""
+                return False, self.first
+
+        for message in (DENIED, NO_SIGNATURE, KEY_SIGNED_V3, "Error: something new"):
+            with self.subTest(message=message):
+                fake = FirstEntryFails((None, None))
+                fake.first = message
+                result = check(
+                    fake, policy=[entry(subject="old"), entry(subject="new")]
+                )
+                self.assertEqual(result.status, provenance.VERIFIED)
+                self.assertEqual(result.signer, "new")
+
+    def test_a_failure_on_any_entry_leaves_the_image_unchecked(self):
+        """The entry that failed may be the one that would have verified."""
+
+        class SecondEntryFails(FakeCosign):
+            def __call__(self, arguments):
+                if "--certificate-identity=new" in arguments:
+                    return False, DENIED
+                if "--certificate-identity=old" in arguments:
+                    return False, WRONG_SIGNER
+                return True, ""
+
+        result = check(
+            SecondEntryFails((None, None)),
+            policy=[entry(subject="old"), entry(subject="new")],
+        )
+        self.assertEqual(result.status, provenance.NOT_CHECKED)
+        self.assertEqual(result.reason_kind, provenance.FAILED)
 
     def test_signed_image_without_a_policy_is_reported_but_not_a_finding(self):
         result = check(FakeCosign((WRONG_SIGNER, None)), policy=[])
@@ -349,6 +401,54 @@ class TestBaseImages(unittest.TestCase):
         )
         self.assertEqual([line for line, _, _ in self.images(dockerfile)], [1, 10])
 
+    def lines(self, dockerfile):
+        return [line for line, _, _ in self.images(dockerfile)]
+
+    def test_heredoc_ends_only_at_its_own_terminator(self):
+        """An indented or padded terminator is part of the body, unless ``<<-``
+        allows leading tabs."""
+        for opening, inside in (
+            ("<<EOF", "  EOF"),
+            ("<<EOF", "EOF "),
+            ("<<-EOF", " EOF"),
+        ):
+            with self.subTest(opening=opening, inside=inside):
+                dockerfile = (
+                    f"FROM a\nRUN {opening}\n{inside}\nFROM body\nEOF\nFROM b\n"
+                )
+                self.assertEqual(self.lines(dockerfile), [1, 6])
+
+    def test_what_only_looks_like_a_heredoc_hides_nothing(self):
+        for run in (
+            'RUN echo "a <<EOF b"',
+            "RUN echo 'a <<EOF'",
+            "RUN echo $((1 << 2))",
+            "RUN cat <<<EOF",
+            "RUN echo x<<EOF",
+            "LABEL a=<<EOF",
+            "CMD <<EOF",
+        ):
+            with self.subTest(run=run):
+                self.assertEqual(self.lines(f"FROM a\n{run}\nFROM b\n"), [1, 3])
+
+    def test_other_heredoc_forms(self):
+        for run, body in (
+            ("RUN python3 <<'PY' && echo ok", "FROM x\nPY"),
+            ('RUN <<"E.O-F"', "FROM x\nE.O-F"),
+            ("RUN 3<<EOF cat", "FROM x\nEOF"),
+            ("COPY <<A <<B /etc/", "FROM x\nA\nFROM y\nB"),
+            ("ONBUILD RUN <<EOF", "FROM x\nEOF"),
+        ):
+            with self.subTest(run=run):
+                dockerfile = f"FROM a\n{run}\n{body}\nFROM b\n"
+                self.assertEqual(self.lines(dockerfile), [1, dockerfile.count("\n")])
+
+    def test_undecidable_dockerfiles_are_an_error(self):
+        for dockerfile in ("FROM a\nRUN <<EOF\nFROM b\n", "ARG A=1\n", ""):
+            with self.subTest(dockerfile=dockerfile):
+                with self.assertRaises(provenance.DockerfileError):
+                    self.images(dockerfile)
+
     def test_continued_from_reports_its_first_line(self):
         self.assertEqual(
             self.images("\n# base\nFROM \\\n  alpine:3.22 \\\n  AS base\nFROM base\n"),
@@ -390,7 +490,7 @@ class TestCheckImages(unittest.TestCase):
     def test_missing_cosign_is_not_a_pass(self):
         checks, fake = self.run_checks("FROM alpine:3.22\n", cosign=None)
         self.assertEqual(fake.calls, [])
-        self.assertEqual(checks[0].reason_kind, provenance.FAILED)
+        self.assertEqual(checks[0].reason_kind, provenance.NO_COSIGN)
         self.assertIn("cosign is not installed", checks[0].reason)
         self.assertEqual(provenance.to_findings(checks), [])
 
@@ -398,6 +498,14 @@ class TestCheckImages(unittest.TestCase):
         checks, _ = self.run_checks("ARG BASE\nFROM ${BASE}\n")
         self.assertEqual(checks[0].status, provenance.NOT_CHECKED)
         self.assertEqual(checks[0].image, "${BASE}")
+
+    def test_unreadable_dockerfile_does_not_drop_the_other_checks(self):
+        path = "/nonexistent/Dockerfile"
+        for offline, kind in ((False, provenance.FAILED), (True, provenance.SKIPPED)):
+            with patch("docksec.provenance.cosign_major_version", return_value=None):
+                checks = provenance.check_images(path, "app:1", offline=offline)
+            self.assertEqual([c.image for c in checks], [path, "app:1"])
+            self.assertEqual(checks[0].reason_kind, kind)
 
     def test_reference_cannot_pass_for_a_flag(self):
         checks, fake = self.run_checks("ARG X=--key=evil.pub\nFROM $X\n")
@@ -471,6 +579,9 @@ class TestFindingsAndCompleteness(unittest.TestCase):
 
         failed, skipped = results(provenance.FAILED), results(provenance.SKIPPED)
         self.assertTrue(completeness.build(failed).has_detection_gap)
+        self.assertTrue(
+            completeness.build(results(provenance.NO_COSIGN)).has_detection_gap
+        )
         self.assertFalse(completeness.build(skipped).has_detection_gap)
         note = "Image signatures not checked: alpine:3.22 (because)."
         self.assertIn(note, completeness.coverage_notes(skipped))
@@ -480,7 +591,7 @@ class TestFindingsAndCompleteness(unittest.TestCase):
 class TestCommandLine(unittest.TestCase):
     """The real CLI, with the scanners and cosign replaced."""
 
-    def run_cli(self, *arguments, config="", fake=None):
+    def run_cli(self, *arguments, config="", fake=None, cosign=3):
         import contextlib
         import io
 
@@ -517,7 +628,7 @@ class TestCommandLine(unittest.TestCase):
                 patch(
                     "docksec.findings.scan_dockerfile_findings", return_value=([], [])
                 ),
-                patch("docksec.provenance.cosign_major_version", return_value=3),
+                patch("docksec.provenance.cosign_major_version", return_value=cosign),
                 patch("docksec.provenance._run_cosign", side_effect=fake),
                 contextlib.redirect_stdout(stdout),
                 contextlib.redirect_stderr(io.StringIO()),
@@ -580,17 +691,34 @@ class TestCommandLine(unittest.TestCase):
         self.assertEqual((code, fake.calls), (0, []))
         self.assertEqual(payload["image_signatures"][0]["status"], "not_checked")
 
-    def test_a_failed_check_only_fails_the_scan_when_asked_to(self):
-        broken = ((DENIED, DENIED), (DENIED, DENIED))
-        code, payload, _ = self.run_cli("--verify-images", fake=FakeCosign(*broken))
-        self.assertEqual(code, 0)
-        gaps = payload["scan_info"]["completeness"]["gaps"]
-        self.assertIn("IMAGE_SIGNATURE_NOT_CHECKED", [gap["code"] for gap in gaps])
+    def test_a_failed_check_is_an_incomplete_scan(self):
+        """Exit 3 also when --fail-on found nothing, or a trust policy that could
+        not be applied would let the build pass."""
+        fake = FakeCosign((DENIED, DENIED), (DENIED, DENIED))
+        for arguments in ((), ("--fail-on", "high")):
+            code, payload, _ = self.run_cli(*arguments, config=self.POLICY, fake=fake)
+            self.assertEqual(code, 3)
+            gaps = payload["scan_info"]["completeness"]["gaps"]
+            self.assertIn("IMAGE_SIGNATURE_NOT_CHECKED", [gap["code"] for gap in gaps])
 
+    def test_missing_cosign_only_fails_the_scan_when_asked_to(self):
+        code, payload, _ = self.run_cli("--verify-images", cosign=None)
+        self.assertEqual(code, 0)
+        self.assertTrue(payload["scan_info"]["completeness"]["has_detection_gap"])
         code, _, _ = self.run_cli(
-            "--verify-images", "--incomplete-policy", "fail", fake=FakeCosign(*broken)
+            "--verify-images", "--incomplete-policy", "fail", cosign=None
         )
         self.assertEqual(code, 3)
+
+    def test_json_report_file_has_the_results(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.run_cli("--verify-images", "--format", "json", "--output-dir", folder)
+            reports = [
+                n for n in os.listdir(folder) if n.endswith(".json") and n[0] != "."
+            ]
+            with open(os.path.join(folder, reports[0]), encoding="utf-8") as handle:
+                report = json.load(handle)
+        self.assertEqual(report["image_signatures"][0]["status"], "unsigned")
 
 
 if __name__ == "__main__":

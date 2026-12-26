@@ -7,8 +7,8 @@ Reported only when image verification is on: with `--verify-images`, or when `.d
 
 ## What it catches
 
-A `FROM` image, or the image passed with `-i`, whose signature or build provenance is valid but
-belongs to an identity that your trust policy does not list for that image.
+A `FROM` image, or the image passed with `-i`, that is signed, but not by an identity your trust
+policy lists for it. That includes a signature made with a key pair, which names no identity.
 
 ## Example
 

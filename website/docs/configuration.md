@@ -137,16 +137,20 @@ JSON output:
 | Status | Meaning | Finding |
 | --- | --- | --- |
 | `verified` | Signature or SLSA provenance from an expected signer | - |
-| `unexpected_signer` | Validly signed by somebody else | `image-unexpected-signer`, HIGH |
+| `unexpected_signer` | Signed by somebody else, or with a key pair | `image-unexpected-signer`, HIGH |
 | `unsigned` | No signature and no provenance | `image-unsigned`, MEDIUM |
 | `signed` | Signed, but no entry covers this image | - |
 | `not_checked` | No answer, with the reason | - |
 
-`not_checked` is never reported as unsigned or as verified. When cosign is
-missing or the registry does not answer, the scan continues and lists the image
-as a coverage gap, and `--incomplete-policy fail` turns that into exit `3`. With
-`--offline`, and for an image that was built locally and never pushed, it is a
-coverage note.
+`not_checked` is never reported as unsigned or as verified. What it does to the
+exit code depends on the reason:
+
+- **The check failed**, for example because the registry did not answer or
+  `FROM ${BASE}` has no default: the scan is incomplete and exits `3`.
+- **cosign is not installed**: the scan continues and lists a coverage gap. In CI,
+  add `--incomplete-policy fail` so that this exits `3` too.
+- **`--offline`, an image that was never pushed, or a key-pair signature on an
+  image without a policy entry**: a coverage note.
 
 Things to know:
 
@@ -154,8 +158,7 @@ Things to know:
   the build uses the image that was verified.
 - `ARG` defaults are used to resolve `FROM ${BASE}`. Values you pass with
   `docker build --build-arg` are not known to DockSec.
-- Only identity-based (keyless) signatures are verified. An image signed with a
-  key pair is `not_checked`.
+- Only identity-based (keyless) signatures are verified, not key pairs.
 - Images of a Compose file and `COPY --from=<image>` are not covered.
 - The DockSec container image does not include cosign.
 

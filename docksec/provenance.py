@@ -50,11 +50,15 @@ SIGNED = "signed"  # signed, but no policy entry covers this image
 UNSIGNED = "unsigned"  # neither a signature nor provenance
 NOT_CHECKED = "not_checked"
 
-# Why an image was not checked. SKIPPED reasons follow from how DockSec was run
-# and are reported as coverage notes. FAILED ones mean a requested check did not
-# happen, so they are detection gaps.
+# Why an image was not checked. SKIPPED follows from how DockSec was run and is a
+# coverage note. The other two are detection gaps. FAILED also makes the scan
+# exit 3, because a requested check that gave no answer is an incomplete scan.
 SKIPPED = "skipped"
+NO_COSIGN = "no_cosign"
 FAILED = "failed"
+
+KEY_PAIR = "a key pair instead of an identity"
+KEY_PAIR_REASON = "it is signed with a key pair, which DockSec does not verify"
 
 # Identities the publishers document themselves:
 #   https://github.com/GoogleContainerTools/distroless#how-do-i-verify-distroless-images
@@ -135,7 +139,8 @@ class ImageCheck:
 # Finding the base images
 # ---------------------------------------------------------------------------
 
-_HEREDOC = re.compile(r"<<-?\s*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_HEREDOC = re.compile(r"\d*<<(-?)([\"']?)([^\s<\"']+)\2")
+_HEREDOC_INSTRUCTIONS = ("RUN", "COPY", "ADD")
 _VARIABLE = re.compile(
     r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::([-+])([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))"
 )
@@ -143,11 +148,55 @@ _ESCAPE_DIRECTIVE = re.compile(r"^#\s*escape\s*=\s*([\\`])\s*$", re.IGNORECASE)
 _PARSER_DIRECTIVE = re.compile(r"^#\s*[a-zA-Z]+\s*=")
 
 
+class DockerfileError(ValueError):
+    """The Dockerfile cannot be split into instructions reliably."""
+
+
+def _words(text: str) -> List[str]:
+    """Split on whitespace outside quotes, keeping the quotes."""
+    words = []
+    current, quote = "", ""
+    escaped = False
+    for char in text:
+        if not quote and not escaped and char.isspace():
+            if current:
+                words.append(current)
+            current = ""
+            continue
+        current += char
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+    return words + [current] if current else words
+
+
+def _heredocs(instruction: str) -> List[Tuple[bool, str]]:
+    """The heredocs an instruction opens, as ``(strip_tabs, terminator)``.
+
+    Follows BuildKit: only RUN, COPY and ADD take heredocs (also behind ONBUILD),
+    and the marker is a word of its own. ``"<<EOF"`` in quotes or ``1 << 2`` is
+    not a heredoc, and treating it as one would hide the rest of the file.
+    """
+    words = _words(instruction)
+    if words and words[0].upper() == "ONBUILD":
+        words = words[1:]
+    if not words or words[0].upper() not in _HEREDOC_INSTRUCTIONS:
+        return []
+    matches = (_HEREDOC.fullmatch(word) for word in words[1:])
+    return [(bool(match.group(1)), match.group(3)) for match in matches if match]
+
+
 def _instructions(content: str) -> List[Tuple[int, str]]:
     """Split a Dockerfile into ``(line, instruction)`` pairs.
 
     Joins continuation lines and skips comments and heredoc bodies. The last
-    one matters here: a SQL heredoc has lines that start with ``FROM``.
+    one matters here: a SQL heredoc has lines that start with ``FROM``. Raises
+    DockerfileError rather than guess where an unclosed heredoc ends.
     """
     lines = content.lstrip("\ufeff").splitlines()
 
@@ -182,11 +231,16 @@ def _instructions(content: str) -> List[Tuple[int, str]]:
         instruction = " ".join(part for part in parts if part)
         result.append((start + 1, instruction))
 
-        if instruction.split(None, 1)[0].upper() in ("RUN", "COPY", "ADD"):
-            for match in _HEREDOC.finditer(instruction):
-                while index < len(lines) and lines[index].strip() != match.group(2):
-                    index += 1
+        for strip_tabs, terminator in _heredocs(instruction):
+            while index < len(lines):
+                text = lines[index].lstrip("\t") if strip_tabs else lines[index]
                 index += 1
+                if text == terminator:
+                    break
+            else:
+                raise DockerfileError(
+                    f"the heredoc <<{terminator} on line {start + 1} is never closed"
+                )
     return result
 
 
@@ -216,6 +270,7 @@ def find_base_images(content: str) -> List[Tuple[int, str, Optional[str]]]:
 
     Leaves out ``scratch`` and references to earlier build stages. ``resolved``
     is None when the reference uses a build argument that has no default.
+    Raises DockerfileError when the base images cannot be determined.
     """
     variables: Dict[str, str] = {}
     stages: Set[str] = set()
@@ -251,6 +306,8 @@ def find_base_images(content: str) -> List[Tuple[int, str, Optional[str]]]:
             # Marks that the global ARG section is over, also for a leading
             # "FROM scratch". No image reference can be an empty string.
             stages.add("")
+    if not images and not stages:
+        raise DockerfileError("it has no FROM instruction")
     return images
 
 
@@ -406,18 +463,32 @@ def _check(
     ``command`` is the cosign call without its identity flags, and ``absent``
     matches cosign's message for "there is nothing to verify".
     """
-    signer = None
+    signer = failure = None
+    absences = 0
     for entry in entries:
         ok, stderr = _run_cosign(command + _identity_flags(entry))
         if ok:
             return VERIFIED, entry.subject or entry.subject_regexp, ""
+        # Keep going whatever went wrong: a later entry may still verify.
         if absent.search(stderr):
-            return UNSIGNED, None, ""
-        if not _WRONG_IDENTITY.search(stderr):
-            return NOT_CHECKED, None, _error_line(stderr)
-        found = _FOUND_IDENTITY.search(stderr)
-        if found:
-            signer = found.group(1) or found.group(2)
+            absences += 1
+        elif _WRONG_IDENTITY.search(stderr):
+            found = _FOUND_IDENTITY.search(stderr)
+            if found:
+                signer = found.group(1) or found.group(2)
+        elif _NOT_KEYLESS.search(stderr):
+            signer = KEY_PAIR
+        else:
+            failure = _error_line(stderr)
+
+    if failure:
+        return NOT_CHECKED, None, failure
+    if entries and absences == len(entries):
+        return UNSIGNED, None, ""
+    if signer == KEY_PAIR:
+        # The policy names an identity and this is not it. Anyone can sign with
+        # a key of their own, so this must not count as "could not check".
+        return UNEXPECTED, KEY_PAIR, ""
 
     ok, stderr = _run_cosign(command + _identity_flags(None))
     if ok:
@@ -425,11 +496,7 @@ def _check(
     if absent.search(stderr):
         return UNSIGNED, None, ""
     if _NOT_KEYLESS.search(stderr):
-        return (
-            NOT_CHECKED,
-            None,
-            ("signed with a key instead of an identity, which DockSec does not verify"),
-        )
+        return NOT_CHECKED, None, KEY_PAIR_REASON
     return NOT_CHECKED, None, _error_line(stderr)
 
 
@@ -490,7 +557,7 @@ def check_image(
     result.signer = signer if result.signature == result.status else provenance_signer
     if result.status == NOT_CHECKED:
         result.reason = reason or provenance_reason
-        result.reason_kind = FAILED
+        result.reason_kind = SKIPPED if result.reason == KEY_PAIR_REASON else FAILED
     return result
 
 
@@ -542,19 +609,26 @@ def check_images(
 ) -> List[ImageCheck]:
     """Check every base image of a Dockerfile, and the scanned image."""
     targets: List[Tuple[Optional[int], str, Optional[str]]] = []
+    results = []
     if dockerfile_path:
         try:
             with open(
                 dockerfile_path, "r", encoding="utf-8", errors="replace"
             ) as handle:
                 targets.extend(find_base_images(handle.read()))
-        except OSError as exc:
-            return [_skip(dockerfile_path, None, f"could not read it: {exc}", FAILED)]
+        except (OSError, DockerfileError) as exc:
+            results.append(
+                _skip(
+                    dockerfile_path,
+                    None,
+                    f"its base images could not be read: {exc}",
+                    SKIPPED if offline else FAILED,
+                )
+            )
     if image_name:
         targets.append((None, image_name, image_name))
 
     major = None if offline else cosign_major_version()
-    results = []
     seen = set()
     for line, written, reference in targets:
         key = (reference or written, line is None)
@@ -580,7 +654,7 @@ def check_images(
                     reference,
                     line,
                     f"cosign is not installed or does not run ({COSIGN_INSTALL_URL})",
-                    FAILED,
+                    NO_COSIGN,
                 )
             )
         elif line is None:
