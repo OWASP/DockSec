@@ -959,6 +959,49 @@ class TestSbomAndOffline(unittest.TestCase):
         scanner.generate_sbom.assert_called_once()
         report_gen.generate_cyclonedx_report.assert_called_once()
 
+    def test_sbom_defaults_to_cyclonedx(self):
+        _, scanner, report_gen = self._run_image_only(extra_argv=['--sbom'])
+        scanner.generate_sbom.assert_called_once_with('cyclonedx')
+        report_gen.generate_spdx_report.assert_not_called()
+
+    def test_sbom_format_without_sbom_exits_2(self):
+        with patch('docksec.output.error') as mock_error:
+            code, scanner, _ = self._run_image_only(
+                extra_argv=['--sbom-format', 'spdx']
+            )
+        self.assertEqual(code, 2)
+        # argparse also exits 2 for unknown flags, so check the message too.
+        mock_error.assert_called_once_with("--sbom-format requires --sbom")
+        scanner.run_image_only_scan.assert_not_called()
+
+    def test_sbom_format_spdx_writes_file_and_lists_it_in_json(self):
+        """Only the scanner is mocked, so a real .spdx.json file is written."""
+        from docksec.cli import main
+
+        argv = ['docksec', '--image-only', '-i', 'test:latest', '--json',
+                '--sbom', '--sbom-format', 'spdx']
+        with tempfile.TemporaryDirectory() as results_dir, \
+             patch('sys.argv', argv), \
+             patch('docksec.docker_scanner.DockerSecurityScanner') as cls, \
+             patch('builtins.print') as mock_print:
+            scanner = cls.return_value
+            scanner.image_name = "test:latest"
+            scanner.analysis_score = 90.0
+            scanner.RESULTS_DIR = results_dir
+            scanner.run_image_only_scan.return_value = {'json_data': []}
+            scanner.get_security_score.return_value = 90.0
+            scanner.generate_all_reports.return_value = {}
+            scanner.generate_sbom.return_value = '{"spdxVersion": "SPDX-2.3"}'
+
+            main()  # returns normally: a clean scan is exit code 0
+
+            scanner.generate_sbom.assert_called_once_with('spdx')
+            payload = json.loads(mock_print.call_args.args[0])
+            sbom_path = payload['report_files']['sbom']
+            self.assertTrue(sbom_path.endswith('.spdx.json'))
+            with open(sbom_path, encoding='utf-8') as f:
+                self.assertEqual(json.load(f)['spdxVersion'], 'SPDX-2.3')
+
     def test_offline_flag_passed_to_scanner(self):
         from docksec.cli import main
         # The scanner class must be constructed with offline=True.
