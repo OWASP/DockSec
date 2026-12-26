@@ -42,6 +42,18 @@ DOCKERFILE_FIXES = {
     "DS031": ("Move the secret out of ENV; inject it at runtime or use a build secret", None),
     "DL4006": ("Set SHELL with pipefail before using a pipe in RUN", None),
     "DL3059": ("Combine consecutive RUN instructions into one layer", None),
+    "dockerfile-ai-pickle-model": (
+        "Convert pickle-based model weights to safetensors where supported",
+        None,
+    ),
+    "dockerfile-ai-unverified-model-download": (
+        "Pin the model download to a commit SHA or verify its SHA-256 checksum",
+        None,
+    ),
+    "dockerfile-ai-baked-credential": (
+        "Remove the literal AI credential from ENV/ARG; use BuildKit secrets or runtime env",
+        None,
+    ),
 }
 
 # Compose rules and the edit that resolves them.
