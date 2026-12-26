@@ -1,6 +1,6 @@
 # Examples
 
-Ten examples with documented expected findings. Each insecure file has a
+Twelve examples with documented expected findings. Each insecure file has a
 hardened counterpart, so the delta is the lesson rather than the absolute
 number.
 
@@ -23,6 +23,8 @@ docksec examples/dockerfile/Dockerfile.node-insecure --scan-only
 | `Dockerfile.java-hardened` | none | - |
 | `Dockerfile.golang-multistage` | 1 LOW | DS026 |
 | `Dockerfile.buildkit-secrets` | none | - |
+| `Dockerfile.ai-serving-insecure` | 2 HIGH, 2 MEDIUM (static AI checks; additional base image/user/healthcheck findings when Hadolint/Trivy run) | `dockerfile-ai-baked-credential`, `dockerfile-ai-pickle-model`, `dockerfile-ai-unverified-model-download` |
+| `Dockerfile.ai-serving-hardened` | none | - |
 
 Two of these are worth a second look:
 

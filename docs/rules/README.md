@@ -1,6 +1,6 @@
-# Compose rule reference
+# Rule reference
 
-Every Docker Compose rule DockSec applies, what it catches, why it matters, and when you might
+Every Docker Compose and Dockerfile AI rule DockSec applies, what it catches, why it matters, and when you might
 reasonably keep the pattern it flags.
 
 Each rule ID is stable and can be used to suppress a finding, either permanently with
@@ -29,3 +29,13 @@ findings that look minor individually form one exploitable path.
 | [`compose-privileged`](compose-privileged.md) | CRITICAL | A service sets `privileged: true`. |
 | [`compose-sensitive-host-mount`](compose-sensitive-host-mount.md) | CRITICAL | A service bind-mounts `/`, `/etc`, `/root`, `/var/run`, `/proc`, or `/sys`. |
 | [`compose-writable-root-fs`](compose-writable-root-fs.md) | LOW | A service does not set `read_only: true`. |
+
+## Dockerfile AI model serving rules
+
+Static checks applied to Dockerfiles that package or serve AI models.
+
+| Rule | Severity | Catches |
+| --- | --- | --- |
+| [`dockerfile-ai-baked-credential`](dockerfile-ai-baked-credential.md) | HIGH | `ENV` or `ARG` sets `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` to a literal value (suppressed when Trivy already flags the same line). |
+| [`dockerfile-ai-pickle-model`](dockerfile-ai-pickle-model.md) | MEDIUM | `COPY` or `ADD` copies pickle-based model files (`*.pt`, `*.pth`, `*.pkl`, `*.pickle`, `*.joblib`, or `*.bin` under a model directory) into the image. |
+| [`dockerfile-ai-unverified-model-download`](dockerfile-ai-unverified-model-download.md) | MEDIUM | `RUN` downloads models from `huggingface.co`, `*.hf.co`, or model URLs via `curl`, `wget`, or `huggingface-cli` without a pinned revision or checksum. |
