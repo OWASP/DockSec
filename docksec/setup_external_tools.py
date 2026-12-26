@@ -60,20 +60,6 @@ def check_command_exists(command):
     return shutil.which(command) is not None
 
 
-def run_command(command, shell=False):
-    """Run a command with its output going straight to the terminal.
-
-    Streaming is the point: a command captured into a pipe printed nothing for
-    minutes and looked like a hang. Returns True when the command exits zero.
-    """
-    print("  $ " + (command if shell else " ".join(command)), flush=True)
-    try:
-        return subprocess.run(command, shell=shell).returncode == 0
-    except OSError as error:
-        print(f"  error: {error}", file=sys.stderr, flush=True)
-        return False
-
-
 def tool_version(command):
     """Return the version line of a tool, or "" if it will not run."""
     result = subprocess.run(
@@ -91,7 +77,14 @@ def install_dir():
     system_bin = Path("/usr/local/bin")
     if os.access(system_bin, os.W_OK):
         return system_bin
-    user_bin = Path.home() / ".local" / "bin"
+    if get_os_type() == "windows":
+        # %LOCALAPPDATA%\Programs needs no elevation; ~/.local/bin is not a
+        # location Windows puts on PATH.
+        local = os.environ.get("LOCALAPPDATA")
+        base = Path(local) if local else Path.home() / "AppData" / "Local"
+        user_bin = base / "Programs" / "docksec" / "bin"
+    else:
+        user_bin = Path.home() / ".local" / "bin"
     user_bin.mkdir(parents=True, exist_ok=True)
     return user_bin
 
@@ -99,7 +92,7 @@ def install_dir():
 def _fetch(url):
     """Download a URL and return its bytes."""
     print(f"  downloading {url}", flush=True)
-    with urllib.request.urlopen(url) as response:
+    with urllib.request.urlopen(url, timeout=30) as response:
         return response.read()
 
 
@@ -142,6 +135,19 @@ def _unsupported(tool, machine):
     return False
 
 
+def _install(name, install, target):
+    """Run one installer, reporting a failed download instead of a traceback.
+
+    urllib.error.URLError and HTTPError are OSError subclasses, so this covers
+    a dead connection, a 404 and an unwritable directory alike.
+    """
+    try:
+        return install(target)
+    except OSError as error:
+        print(f"  error: {name} install failed: {error}", file=sys.stderr)
+        return False
+
+
 def install_hadolint(target):
     """Install Hadolint into `target` from a verified release."""
     if check_command_exists("hadolint"):
@@ -163,7 +169,8 @@ def install_hadolint(target):
     if data is None:
         return False
 
-    binary = target / "hadolint"
+    name = "hadolint.exe" if get_os_type() == "windows" else "hadolint"
+    binary = target / name
     binary.write_bytes(data)
     binary.chmod(0o755)
     print(f"Hadolint v{HADOLINT_VERSION} installed to {binary}")
@@ -222,10 +229,17 @@ def main():
     target = install_dir()
     if str(target) not in os.environ.get("PATH", "").split(os.pathsep):
         print(f"{target} is not on PATH; add it with:")
-        print(f'  export PATH="{target}:$PATH"')
+        if get_os_type() == "windows":
+            print(f'  setx PATH "%PATH%;{target}"')
+            print("  (then open a new terminal)")
+        else:
+            print(f'  export PATH="{target}:$PATH"')
 
     print("Checking and installing required tools...")
-    installed = [install_hadolint(target), install_trivy(target)]
+    installed = [
+        _install("Hadolint", install_hadolint, target),
+        _install("Trivy", install_trivy, target),
+    ]
     if not all(installed):
         print("Failed to install all required tools.", file=sys.stderr)
         return 1

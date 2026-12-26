@@ -6,9 +6,10 @@ anything, and must not depend on a release still being published.
 
 import hashlib
 import io
-import subprocess
 import tarfile
+import urllib.error
 import urllib.request
+import zipfile
 
 from docksec import setup_external_tools as installer
 
@@ -81,6 +82,25 @@ def test_install_hadolint_downloads_the_arm64_asset(monkeypatch, tmp_path):
     assert installed.stat().st_mode & 0o111
 
 
+def test_install_hadolint_names_the_windows_binary_exe(monkeypatch, tmp_path):
+    _no_tool_installed(monkeypatch, "Windows", "AMD64")
+    binary = b"MZ hadolint"
+    digest = hashlib.sha256(binary).hexdigest()
+    checksums = f"{digest} *hadolint-windows-x86_64.exe"
+    _serve(
+        monkeypatch,
+        {
+            _url("hadolint-windows-x86_64.exe"): binary,
+            _url("checksums.sha256"): checksums.encode(),
+        },
+    )
+
+    assert installer.install_hadolint(tmp_path) is True
+
+    assert (tmp_path / "hadolint.exe").read_bytes() == binary
+    assert not (tmp_path / "hadolint").exists()
+
+
 def test_checksum_mismatch_is_refused(monkeypatch, tmp_path, capsys):
     _no_tool_installed(monkeypatch, "Linux", "aarch64")
     binary = b"#!/bin/sh\ntampered\n"
@@ -146,6 +166,33 @@ def test_install_trivy_unpacks_the_archive(monkeypatch, tmp_path):
     assert (tmp_path / "trivy").read_bytes() == binary
 
 
+def test_install_trivy_unpacks_the_windows_zip(monkeypatch, tmp_path):
+    _no_tool_installed(monkeypatch, "Windows", "AMD64")
+    binary = b"MZ trivy"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("trivy.exe", binary)
+    archive_bytes = buffer.getvalue()
+    asset = f"trivy_{installer.TRIVY_VERSION}_windows-64bit.zip"
+    tag = f"v{installer.TRIVY_VERSION}"
+    checksums = f"{hashlib.sha256(archive_bytes).hexdigest()}  {asset}"
+    _serve(
+        monkeypatch,
+        {
+            _url(asset, "aquasecurity/trivy", tag): archive_bytes,
+            _url(
+                f"trivy_{installer.TRIVY_VERSION}_checksums.txt",
+                "aquasecurity/trivy",
+                tag,
+            ): checksums.encode(),
+        },
+    )
+
+    assert installer.install_trivy(tmp_path) is True
+
+    assert (tmp_path / "trivy.exe").read_bytes() == binary
+
+
 def test_unsupported_arch_installs_nothing(monkeypatch, tmp_path, capsys):
     _no_tool_installed(monkeypatch, "Linux", "ppc64le")
 
@@ -168,26 +215,19 @@ def test_installed_tool_is_not_downloaded_again(monkeypatch, tmp_path):
     assert downloads == []
 
 
-def test_run_command_streams_instead_of_capturing(monkeypatch):
-    seen = {}
-
-    def fake_run(command, **kwargs):
-        seen.update(kwargs)
-        return subprocess.CompletedProcess(command, 1)
-
-    monkeypatch.setattr(installer.subprocess, "run", fake_run)
-
-    assert installer.run_command(["apt-get", "update"], shell=False) is False
-    # No pipes: output must reach the terminal while the command runs.
-    assert "stdout" not in seen
-    assert "stderr" not in seen
-
-
 def test_install_dir_falls_back_to_the_user_bin(monkeypatch, tmp_path):
     monkeypatch.setattr(installer.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(installer.os, "access", lambda path, mode: False)
 
     assert installer.install_dir() == tmp_path / ".local" / "bin"
+
+
+def test_install_dir_uses_localappdata_on_windows(monkeypatch, tmp_path):
+    monkeypatch.setattr(installer, "get_os_type", lambda: "windows")
+    monkeypatch.setattr(installer.os, "access", lambda path, mode: False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+    assert installer.install_dir() == tmp_path / "Programs" / "docksec" / "bin"
 
 
 def test_main_exits_zero_when_both_tools_install(monkeypatch, tmp_path):
@@ -204,3 +244,25 @@ def test_main_exits_non_zero_when_a_tool_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(installer, "install_trivy", lambda target: False)
 
     assert installer.main() == 1
+
+
+def test_main_keeps_going_when_hadolint_fails(monkeypatch, tmp_path, capsys):
+    attempted = []
+
+    def failing_hadolint(target):
+        attempted.append("hadolint")
+        raise urllib.error.URLError("no route to host")
+
+    monkeypatch.setattr(installer, "install_dir", lambda: tmp_path)
+    monkeypatch.setattr(installer, "install_hadolint", failing_hadolint)
+
+    def fake_trivy(target):
+        attempted.append("trivy")
+        return True
+
+    monkeypatch.setattr(installer, "install_trivy", fake_trivy)
+
+    assert installer.main() == 1
+
+    assert attempted == ["hadolint", "trivy"]
+    assert "no route to host" in capsys.readouterr().err
