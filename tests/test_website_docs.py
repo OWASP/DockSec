@@ -168,9 +168,35 @@ class TestComposeRulesStayInSync(unittest.TestCase):
             f"{scanner_rules.keys() ^ index_rules.keys()}",
         )
 
+    def normalize_published_links(self, text):
+        link_mappings = {
+            "https://github.com/OWASP/DockSec/blob/main/docksec/compose_scanner.py":
+                "../../docksec/compose_scanner.py",
+            "index.md": "README.md",
+            "../configuration.md#disabling-rules":
+                "../../README.md#disabling-rules",
+            "../configuration.md#waivers":
+                "../../README.md#ignoring-findings-waivers",
+            "../exploit-chains.md":
+                "https://owasp.github.io/DockSec/docs/exploit-chains",
+        }
+
+        return re.sub(
+            r"(\]\()([^)]+)(\))",
+            lambda match: (
+                match.group(1)
+                + link_mappings.get(match.group(2), match.group(2))
+                + match.group(3)
+            ),
+            text,
+        )
+
     def test_website_pages_match_source_pages(self):
         sources = sorted(self.SOURCE_DIR.glob("compose-*.md"))
-        self.assertTrue(sources, f"No Compose rule source pages found in {self.SOURCE_DIR}")
+        self.assertTrue(
+            sources,
+            f"No Compose rule source pages found in {self.SOURCE_DIR}",
+        )
 
         for source in sources:
             website_page = self.RULES_DIR / source.name
@@ -187,26 +213,8 @@ class TestComposeRulesStayInSync(unittest.TestCase):
                 count=1,
                 flags=re.DOTALL,
             )
-            published = published.replace(
-                "](https://github.com/OWASP/DockSec/blob/main/docksec/compose_scanner.py)",
-                "](../../docksec/compose_scanner.py)",
-            )
-            published = published.replace(
-                "](index.md)",
-                "](README.md)",
-            )
-            published = published.replace(
-                "](../configuration.md#disabling-rules)",
-                "](../../README.md#disabling-rules)",
-            )
-            published = published.replace(
-                "](../configuration.md#waivers)",
-                "](../../README.md#ignoring-findings-waivers)",
-            )
-            published = published.replace(
-                "](../exploit-chains.md)",
-                "](https://owasp.github.io/DockSec/docs/exploit-chains)",
-            )
+
+            published = self.normalize_published_links(published)
 
             self.assertEqual(
                 original,
