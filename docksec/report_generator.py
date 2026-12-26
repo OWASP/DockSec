@@ -341,7 +341,14 @@ class ReportGenerator:
 
     @staticmethod
     def _sarif_security_severity(vuln: Dict) -> str:
-        """The numeric score GitHub ranks by, falling back to severity."""
+        """The numeric score GitHub ranks by, falling back to severity.
+
+        A denied licence is a policy finding, not a vulnerability with a
+        CVSS-equivalent severity, so it gets no security-severity rather
+        than a fabricated 7.0 from its HIGH gate severity.
+        """
+        if str(vuln.get("Source") or "") == "trivy-license":
+            return ""
         cvss = str(vuln.get("CVSS") or "").strip()
         if cvss:
             return cvss
@@ -362,6 +369,8 @@ class ReportGenerator:
         primary_url = vuln.get("PrimaryURL")
         if primary_url:
             rule["helpUri"] = primary_url
+        if str(vuln.get("Source") or "") == "trivy-license":
+            rule["properties"]["tags"] = ["license", "policy"]
         return rule
 
     @staticmethod
@@ -402,6 +411,9 @@ class ReportGenerator:
         priority = vuln.get("Priority")
         if priority:
             properties["priority"] = priority
+        if str(vuln.get("Source") or "") == "trivy-license":
+            properties["license"] = vuln.get("License")
+            properties["licensePolicy"] = vuln.get("LicensePolicy")
         if properties:
             result["properties"] = properties
 

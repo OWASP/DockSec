@@ -300,3 +300,39 @@ def test_restore_cached_licenses_does_not_share_mutation():
     scanner.last_license_findings[0]["Target"] = "web (fixture (debian 12))"
     assert cached["licenses"][0]["Packages"] == ["agpl-pkg"]
     assert cached["json_data"][0]["Target"] == "fixture (debian 12)"
+
+
+def test_denied_licenses_do_not_move_security_score():
+    from docksec.score_calculator import SecurityScoreCalculator
+
+    scanner = make_scanner()
+    denied = scanner._license_findings(scanner._extract_licenses(FIXTURE))
+    assert denied and denied[0]["Source"] == "trivy-license"
+    cve = {
+        "VulnerabilityID": "CVE-2024-0001", "Severity": "HIGH",
+        "PkgName": "pkg", "InstalledVersion": "1.0", "Source": "trivy",
+    }
+    calc = SecurityScoreCalculator()
+    base = {"dockerfile_path": "", "image_scan": {"skipped": False}}
+    # Enabling the policy / denying a licence: score identical.
+    assert calc.calculate_score({**base, "json_data": []}) == \
+        calc.calculate_score({**base, "json_data": denied})
+    assert calc.calculate_score({**base, "json_data": [cve]}) == \
+        calc.calculate_score({**base, "json_data": [cve, *denied]})
+    breakdown = calc.get_score_breakdown({**base, "json_data": denied})
+    assert breakdown["vulnerabilities"] == 100.0
+
+
+def test_sarif_license_finding_is_not_cve_shaped():
+    scanner = make_scanner()
+    finding = scanner._license_findings(scanner._extract_licenses(FIXTURE))[0]
+    rule = ReportGenerator._sarif_rule("DOCKSEC-LICENSE-DENIED", finding)
+    # No fabricated CVSS-equivalent security-severity for a policy finding.
+    assert rule["properties"]["security-severity"] == ""
+    assert rule["properties"]["tags"] == ["license", "policy"]
+    result = ReportGenerator._sarif_result(
+        "DOCKSEC-LICENSE-DENIED", finding, "fixture:latest"
+    )
+    assert result["level"] == "error"  # HIGH gate severity still surfaces
+    assert result["properties"]["license"] == "AGPL-3.0-only"
+    assert result["properties"]["licensePolicy"] == "deny"

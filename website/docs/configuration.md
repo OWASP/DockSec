@@ -105,6 +105,12 @@ including case and `-only` / `-or-later` suffixes, so list each variant your
 policy covers. The summary is included in JSON, Markdown and HTML reports and
 in `--json` output. The default scan is unchanged when licence scanning is off.
 
+Denied findings are a compliance signal, not vulnerabilities: they do not
+move the security score, so enabling the policy or changing the deny list
+never changes the score for the same image. They still gate via `--fail-on`
+and appear in reports and SARIF (tagged `license`/`policy`, with no
+CVSS-equivalent security severity).
+
 Denied findings honour `--severity` like every other finding: they are HIGH, so
 `--severity CRITICAL` keeps them out of the findings (the licence summary still
 reports them). `--fail-on` widens the scan severity to cover its threshold, so
