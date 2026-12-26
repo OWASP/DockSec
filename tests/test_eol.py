@@ -157,6 +157,26 @@ class TestSeverity(_DockerfileTestCase):
 
         self.assertEqual([f["Severity"] for f in findings], ["HIGH"])
 
+    def test_an_unresolved_final_stage_does_not_downgrade_other_images(self):
+        # The shipped image is unknown, so no image can be called a build stage.
+        cases = (
+            "FROM python:3.8-slim AS build\nFROM ${BASE} AS runtime\nFROM runtime\n",
+            "FROM python:3.8-slim AS build\nFROM ${BASE}\n",
+        )
+        for content in cases:
+            with self.subTest(content=content):
+                findings, _ = self.scan(content)
+
+                self.assertEqual([f["Severity"] for f in findings], ["HIGH"])
+                self.assertNotIn("build stage", findings[0]["Description"])
+
+    def test_a_scratch_final_stage_still_downgrades_build_stages(self):
+        findings, _ = self.scan(
+            "FROM python:3.8-slim AS build\nFROM scratch AS runtime\nFROM runtime\n"
+        )
+
+        self.assertEqual([f["Severity"] for f in findings], ["MEDIUM"])
+
     def test_the_nearest_supported_release_skips_releases_that_are_also_eol(self):
         findings, _ = self.scan("FROM node:18-alpine\n")
 
@@ -266,9 +286,11 @@ class TestDockerfileParsing(unittest.TestCase):
             "FROM python:${VARIANT}\n"
         )
 
+        # The last stage's image is an unset ARG, so the shipped image is
+        # unknown and neither resolved image is downgraded as a build stage.
         self.assertEqual(
             [(image.reference, image.line, image.final) for image in images],
-            [("python:3.8-slim", 4, False), ("debian:bookworm", 6, False)],
+            [("python:3.8-slim", 4, True), ("debian:bookworm", 6, True)],
         )
         self.assertEqual(unresolved, 1)
 

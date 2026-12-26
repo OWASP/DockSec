@@ -199,13 +199,16 @@ def parse_base_images(text: str) -> Tuple[List[BaseImage], int]:
     ``ARG`` defaults declared before the first ``FROM`` are substituted. A
     ``FROM`` that names an earlier stage, or ``scratch``, pulls no image and is
     left out. The image the last stage is built on, directly or through earlier
-    stages, is the final one.
+    stages, is the final one. When that stage's image is an unresolved ARG, the
+    shipped image is unknown, so every image is treated as final rather than
+    downgrading one that may ship.
     """
     args: Dict[str, str] = {}
     stage_names: Dict[str, int] = {}
     # One entry per FROM: the image it pulls (None when it pulls none, or when
     # an ARG is unresolved), the stage it builds on, and its line.
     stages: List[Tuple[Optional[str], Optional[int], int]] = []
+    unresolved_stages = set()
     unresolved = 0
 
     for line, instruction in _logical_lines(text):
@@ -225,6 +228,7 @@ def parse_base_images(text: str) -> Tuple[List[BaseImage], int]:
         reference = _substitute(tokens[0], args)
         if reference is None:
             unresolved += 1
+            unresolved_stages.add(len(stages))
             stages.append((None, None, line))
         elif reference.lower() in stage_names:
             stages.append((None, stage_names[reference.lower()], line))
@@ -241,9 +245,10 @@ def parse_base_images(text: str) -> Tuple[List[BaseImage], int]:
         if builds_on is None:
             break
         final = builds_on
+    unknown_final = final in unresolved_stages
 
     images = [
-        BaseImage(reference, line, final=index == final)
+        BaseImage(reference, line, final=unknown_final or index == final)
         for index, (reference, _, line) in enumerate(stages)
         if reference
     ]
