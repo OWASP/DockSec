@@ -29,3 +29,11 @@ findings that look minor individually form one exploitable path.
 | [`compose-privileged`](compose-privileged.md) | CRITICAL | A service sets `privileged: true`. |
 | [`compose-sensitive-host-mount`](compose-sensitive-host-mount.md) | CRITICAL | A service bind-mounts `/`, `/etc`, `/root`, `/var/run`, `/proc`, or `/sys`. |
 | [`compose-writable-root-fs`](compose-writable-root-fs.md) | LOW | A service does not set `read_only: true`. |
+
+## Dockerfile rules
+
+Hadolint and Trivy report most Dockerfile issues under their own IDs. These are DockSec's own:
+
+| Rule | Severity | Catches |
+| --- | --- | --- |
+| [`DOCKSEC-EOL-BASE`](docksec-eol-base.md) | HIGH | A base image runs a release past its end of life (MEDIUM within 90 days of it). |

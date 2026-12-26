@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.2.1",
+  "result": {
+    "name": "ubuntu",
+    "releases": [
+      {
+        "name": "26.04",
+        "codename": "Resolute Raccoon",
+        "label": "26.04 'Resolute Raccoon' (LTS)",
+        "isEol": false,
+        "eolFrom": "2031-05-29",
+        "isMaintained": true
+      },
+      {
+        "name": "25.10",
+        "codename": "Questing Quokka",
+        "label": "25.10 'Questing Quokka'",
+        "isEol": true,
+        "eolFrom": "2026-07-09",
+        "isMaintained": false
+      },
+      {
+        "name": "24.04",
+        "codename": "Noble Numbat",
+        "label": "24.04 'Noble Numbat' (LTS)",
+        "isEol": false,
+        "eolFrom": "2029-05-31",
+        "isMaintained": true
+      },
+      {
+        "name": "22.04",
+        "codename": "Jammy Jellyfish",
+        "label": "22.04 'Jammy Jellyfish' (LTS)",
+        "isEol": false,
+        "eolFrom": "2027-06-01",
+        "isMaintained": true
+      },
+      {
+        "name": "20.04",
+        "codename": "Focal Fossa",
+        "label": "20.04 'Focal Fossa' (LTS)",
+        "isEol": true,
+        "eolFrom": "2025-05-31",
+        "isMaintained": true
+      },
+      {
+        "name": "18.04",
+        "codename": "Bionic Beaver",
+        "label": "18.04 'Bionic Beaver' (LTS)",
+        "isEol": true,
+        "eolFrom": "2023-05-31",
+        "isMaintained": true
+      }
+    ]
+  }
+}

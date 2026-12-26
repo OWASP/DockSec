@@ -39,7 +39,7 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
                [--output-dir DIR] [--json] [--sarif] [--sbom]
                [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
-               [--dry-run] [--force] [--no-epss]
+               [--dry-run] [--force] [--no-eol] [--no-epss]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
@@ -94,6 +94,9 @@ options:
   --dry-run             With --fix, print the diff without writing anything
   --force               With --fix, apply changes even when the git working
                         tree has uncommitted changes to the target file
+  --no-eol              Skip the end-of-life check of Dockerfile base images
+                        against endoflife.date (only product names such as
+                        "python" are ever sent; implied by --offline)
   --no-epss             Skip the EPSS exploitation-likelihood lookup and rank
                         findings by severity alone (only CVE IDs are ever
                         sent; implied by --offline)

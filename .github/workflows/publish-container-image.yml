@@ -179,7 +179,7 @@ jobs:
             -e INPUT_OUTPUT_DIR=/github/workspace/results \
             docksec:verify
 
-          test -n "$(find verify-workspace/results -name '*.json' -print -quit)" \
+          test -n "$(find verify-workspace/results -name '*.json' ! -name '.*' -print -quit)" \
             || { echo "::error::image produced no report; refusing to publish"; exit 1; }
           echo "Image verified."
 
