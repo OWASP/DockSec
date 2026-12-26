@@ -2,7 +2,7 @@
   "$defs": {
     "LicensesConfig": {
       "additionalProperties": false,
-      "description": "Opt-in licence reporting and policy.\n\nIdentifiers are SPDX expressions matched exactly as written, including\ncase and any ``-only`` / ``-or-later`` suffix. A non-empty deny or warn\nlist enables licence scanning unless ``enabled`` is explicitly false.",
+      "description": "Opt-in licence reporting and policy.\n\nIdentifiers are SPDX expressions matched exactly as written, including\ncase and any ``-only`` / ``-or-later`` suffix. A non-empty deny or warn\nlist enables licence scanning unless ``enabled`` is explicitly false.\n``enabled: false`` only governs config-enabled scanning: an explicit\n``--licenses`` flag overrides it (CLI > .docksec.yml) and still applies\nthe deny/warn lists below.",
       "properties": {
         "enabled": {
           "anyOf": [
@@ -14,7 +14,7 @@
             }
           ],
           "default": null,
-          "description": "Run Trivy's licence scanner for image scans.",
+          "description": "Run Trivy's licence scanner for image scans. false disables config-enabled scanning; an explicit --licenses flag overrides it.",
           "title": "Enabled"
         },
         "deny": {

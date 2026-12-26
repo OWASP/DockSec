@@ -98,7 +98,12 @@ reason and an expiry date and so stay auditable.
 ### Licence policy
 
 Licence scanning is opt-in: pass `--licenses`, set `licenses.enabled: true`, or
-list a deny/warn policy. Denied licences become `DOCKSEC-LICENSE-DENIED`
+list a deny/warn policy. `licenses.enabled: false` switches off
+config-enabled scanning (a committed deny/warn list alone then does nothing),
+but an explicit `--licenses` flag overrides it - CLI flags win over
+`.docksec.yml` here as everywhere else - and still applies the committed
+deny/warn lists, with the explicit-run semantics below (no image exits `3`,
+separate cache key). Denied licences become `DOCKSEC-LICENSE-DENIED`
 findings at HIGH severity and take part in `--fail-on`; warned licences appear
 in the licence summary only. Identifiers are SPDX identifiers matched exactly,
 including case and `-only` / `-or-later` suffixes, so list each variant your

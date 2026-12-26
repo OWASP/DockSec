@@ -180,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--output-dir', dest='output_dir', metavar='DIR', help='Directory to write reports to (default: ~/.docksec/results or DOCKSEC_RESULTS_DIR)')
     parser.add_argument('--json', dest='json_stdout', action='store_true', help='Print scan results as JSON to stdout (no report files unless --format is also given)')
     parser.add_argument('--sarif', dest='sarif', action='store_true', help='Write a SARIF 2.1.0 report for GitHub Code Scanning and other SARIF-compatible tools')
-    parser.add_argument('--licenses', dest='licenses', action='store_true', default=None, help='Report image package licences with Trivy and apply the licenses deny/warn policy from .docksec.yml (requires an image; a policy enabled only in .docksec.yml is skipped with a note when no image is scanned)')
+    parser.add_argument('--licenses', dest='licenses', action='store_true', default=None, help='Report image package licences with Trivy and apply the licenses deny/warn policy from .docksec.yml; overrides licenses.enabled: false in .docksec.yml (requires an image; a policy enabled only in .docksec.yml is skipped with a note when no image is scanned)')
     parser.add_argument('--sbom', dest='sbom', action='store_true', help='Write an SBOM of the scanned image for supply-chain tooling (requires an image; see --sbom-format)')
     parser.add_argument('--sbom-format', dest='sbom_format',
                         choices=['cyclonedx', 'spdx'],
@@ -259,6 +259,13 @@ def main() -> None:
     # and the file wins over the built-in default. Applied before anything reads
     # the resolved settings below.
     file_config, config_path = _load_project_config(args, output)
+    # Precedence: an explicit --licenses flag wins over the config file,
+    # including licenses.enabled: false (CLI > .docksec.yml, as everywhere
+    # else). The deny/warn lists still come from the config either way, and
+    # licenses_explicit keeps the explicit semantics downstream: no image
+    # exits 3 and the cache key records the explicit origin. Without the
+    # flag, licenses.enabled: false keeps licence scanning off even when a
+    # deny/warn policy is committed.
     licenses_enabled = bool(args.licenses) or file_config.licenses.is_enabled
     licenses_explicit = bool(args.licenses)
     license_deny = file_config.licenses.deny

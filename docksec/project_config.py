@@ -93,13 +93,16 @@ class LicensesConfig(BaseModel):
     Identifiers are SPDX expressions matched exactly as written, including
     case and any ``-only`` / ``-or-later`` suffix. A non-empty deny or warn
     list enables licence scanning unless ``enabled`` is explicitly false.
+    ``enabled: false`` only governs config-enabled scanning: an explicit
+    ``--licenses`` flag overrides it (CLI > .docksec.yml) and still applies
+    the deny/warn lists below.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool | None = Field(
         default=None,
-        description="Run Trivy's licence scanner for image scans.",
+        description="Run Trivy's licence scanner for image scans. false disables config-enabled scanning; an explicit --licenses flag overrides it.",
     )
     deny: list[str] = Field(
         default_factory=list,

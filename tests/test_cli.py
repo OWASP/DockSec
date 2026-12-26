@@ -626,6 +626,50 @@ class TestFailOnGate(unittest.TestCase):
                 main()
         self.assertEqual(ctx.exception.code, 3)
 
+    def test_licenses_flag_overrides_config_enabled_false(self):
+        """--licenses wins over licenses.enabled: false (CLI > config).
+
+        The committed deny/warn lists still apply, and the run keeps the
+        explicit semantics (licenses_explicit). Without the flag, the same
+        config keeps licence scanning off.
+        """
+        from docksec.cli import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = os.path.join(tmp, '.docksec.yml')
+            with open(config_path, 'w') as handle:
+                handle.write(
+                    'licenses:\n'
+                    '  enabled: false\n'
+                    '  deny: [AGPL-3.0-only]\n'
+                    '  warn: [GPL-3.0-only]\n'
+                )
+            for extra_args, expected_enabled, expected_explicit in (
+                (['--licenses'], True, True),
+                ([], False, False),
+            ):
+                argv = ['docksec', '--image-only', '-i', 'test:latest',
+                        '--config', config_path] + extra_args
+                with patch('sys.argv', argv), \
+                     patch('docksec.docker_scanner.DockerSecurityScanner') as cls:
+                    scanner = Mock()
+                    cls.return_value = scanner
+                    scanner.run_image_only_scan.return_value = {
+                        'json_data': [], 'dockerfile_scan': {'skipped': True},
+                        'image_scan': {'skipped': False, 'success': True},
+                        'scan_mode': 'image_only', 'licenses': [],
+                        'license_scan': {'success': True},
+                    }
+                    scanner.get_security_score.return_value = 80.0
+                    scanner.generate_all_reports.return_value = {'json': 'x'}
+                    scanner.RESULTS_DIR = '/tmp'
+                    main()
+                kwargs = cls.call_args.kwargs
+                self.assertEqual(kwargs['licenses_enabled'], expected_enabled)
+                self.assertEqual(kwargs['licenses_explicit'], expected_explicit)
+                self.assertEqual(kwargs['license_deny'], ['AGPL-3.0-only'])
+                self.assertEqual(kwargs['license_warn'], ['GPL-3.0-only'])
+
 
 class TestJsonOutput(unittest.TestCase):
     """Test cases for --json stdout output."""
