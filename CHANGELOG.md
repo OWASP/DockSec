@@ -33,6 +33,11 @@ All notable changes to DockSec are documented in this file.
   as `--provider` and the comma-separated `--format`, files and subcommands. See
   the CLI reference for how to install it. (#290)
 
+- **Shell completion for bash, zsh and fish.** `docksec completion bash|zsh|fish`
+  prints a script generated from the CLI parser. It completes flags, values such
+  as `--provider` and the comma-separated `--format`, files and subcommands. See
+  the CLI reference for how to install it. (#290)
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key

@@ -311,6 +311,168 @@ class TestExposedHostMount(unittest.TestCase):
         self.assertIn("/sys", host_mounts[0]["title"])
 
 
+class TestSharedVolumeEscalation(unittest.TestCase):
+    """An exposed service writes into a volume a more privileged one mounts."""
+
+    def _found(self, services):
+        return [
+            c for c in chains.detect(_stack(services))
+            if c["chain_id"] == "chain-shared-volume-escalation"
+        ]
+
+    def test_root_service_sharing_a_named_volume_is_high(self):
+        found = self._found({
+            "web": {"image": "nginx", "ports": ["80:80"],
+                    "volumes": ["uploads:/var/www/uploads"]},
+            "worker": {"image": "worker", "volumes": ["uploads:/data"]},
+        })
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "HIGH")
+        self.assertEqual(found[0]["services"], ["web", "worker"])
+        self.assertIn("compose-no-non-root-user", found[0]["finding_ids"])
+        self.assertIn("read-only", found[0]["fix"])
+
+    def test_explicit_root_user_is_high(self):
+        for user in ("root", "0", "0:0"):
+            with self.subTest(user=user):
+                found = self._found({
+                    "web": {"image": "nginx", "ports": ["80:80"],
+                            "volumes": ["uploads:/var/www/uploads"]},
+                    "worker": {"image": "worker", "user": user,
+                               "volumes": ["uploads:/data"]},
+                })
+                self.assertEqual(len(found), 1)
+                self.assertEqual(found[0]["severity"], "HIGH")
+
+    def test_long_syntax_is_parsed(self):
+        found = self._found({
+            "web": {"image": "nginx", "ports": ["80:80"], "volumes": [
+                {"type": "volume", "source": "uploads", "target": "/uploads"},
+            ]},
+            "worker": {"image": "worker", "volumes": [
+                {"type": "volume", "source": "uploads", "target": "/data",
+                 "read_only": False},
+            ]},
+        })
+        self.assertEqual(len(found), 1)
+
+    def test_same_host_path_is_shared(self):
+        """A trailing slash, or one side in long syntax, is still the same path."""
+        found = self._found({
+            "web": {"image": "nginx", "ports": ["80:80"],
+                    "volumes": ["./scripts/:/srv/scripts:rw"]},
+            "runner": {"image": "runner", "volumes": [
+                {"type": "bind", "source": "./scripts", "target": "/scripts"},
+            ]},
+        })
+        self.assertEqual(len(found), 1)
+        self.assertIn("'./scripts'", found[0]["title"])
+
+    def test_privileged_reader_is_critical_even_read_only(self):
+        found = self._found({
+            "web": {"image": "nginx", "ports": ["80:80"],
+                    "volumes": ["workspace:/workspace"]},
+            "runner": {"image": "runner", "user": "1000", "privileged": True,
+                       "volumes": ["workspace:/workspace:ro"]},
+        })
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "CRITICAL")
+        self.assertIn("compose-privileged", found[0]["finding_ids"])
+        self.assertIn("Stop sharing", found[0]["fix"])
+
+    def test_socket_mounting_reader_is_critical(self):
+        found = self._found({
+            "web": {"image": "nginx", "ports": ["80:80"],
+                    "volumes": ["workspace:/workspace"]},
+            "runner": {"image": "runner", "volumes": [
+                "/var/run/docker.sock:/var/run/docker.sock",
+                {"type": "volume", "source": "workspace", "target": "/w",
+                 "read_only": True},
+            ]},
+        })
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "CRITICAL")
+        self.assertIn("compose-docker-socket-mount", found[0]["finding_ids"])
+
+    def test_exposed_service_mounting_read_only_is_not_a_chain(self):
+        for volume in ("uploads:/uploads:ro", {
+            "type": "volume", "source": "uploads", "target": "/uploads",
+            "read_only": True,
+        }):
+            with self.subTest(volume=volume):
+                self.assertEqual(self._found({
+                    "web": {"image": "nginx", "ports": ["80:80"],
+                            "volumes": [volume]},
+                    "worker": {"image": "worker", "privileged": True,
+                               "volumes": ["uploads:/data"]},
+                }), [])
+
+    def test_read_only_unprivileged_reader_is_not_a_chain(self):
+        for volume in ("uploads:/data:ro", {
+            "type": "volume", "source": "uploads", "target": "/data",
+            "read_only": True,
+        }):
+            with self.subTest(volume=volume):
+                self.assertEqual(self._found({
+                    "web": {"image": "nginx", "ports": ["80:80"],
+                            "volumes": ["uploads:/uploads"]},
+                    "worker": {"image": "worker", "volumes": [volume]},
+                }), [])
+
+    def test_different_volumes_are_not_a_chain(self):
+        self.assertEqual(self._found({
+            "web": {"image": "nginx", "ports": ["80:80"],
+                    "volumes": ["uploads:/data", "/data"]},
+            "worker": {"image": "worker", "privileged": True,
+                       "volumes": ["scripts:/data", "/data"]},
+        }), [])
+
+    def test_non_root_writer_is_not_a_chain(self):
+        self.assertEqual(self._found({
+            "web": {"image": "nginx", "ports": ["80:80"],
+                    "volumes": ["uploads:/uploads"]},
+            "worker": {"image": "worker", "user": "1000",
+                       "volumes": ["uploads:/data"]},
+        }), [])
+
+    def test_two_exposed_services_are_not_a_chain(self):
+        self.assertEqual(self._found({
+            "web": {"image": "nginx", "ports": ["80:80"],
+                    "volumes": ["uploads:/uploads"]},
+            "api": {"image": "api", "ports": ["8080:8080"],
+                    "volumes": ["uploads:/data"]},
+        }), [])
+
+    def test_exposed_escape_path_takes_precedence(self):
+        """An exposed service that can escape by itself is the stronger
+        chain-2; reporting the volume path as well would be noise."""
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"], "privileged": True,
+                    "volumes": ["uploads:/uploads"]},
+            "worker": {"image": "worker", "volumes": ["uploads:/data"]},
+        }))
+        self.assertEqual(
+            [c["chain_id"] for c in found], ["chain-exposed-escape-path"]
+        )
+
+    def test_exposed_host_mount_takes_precedence_for_that_path(self):
+        """A sensitive host path the exposed service mounts is already
+        chain-exposed-host-mount; other shared volumes are still reported."""
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"],
+                    "volumes": ["/etc/:/host_etc", "uploads:/uploads"]},
+            "worker": {"image": "worker",
+                       "volumes": ["/etc:/host_etc", "uploads:/data"]},
+        }))
+        self.assertEqual(
+            sorted(c["chain_id"] for c in found),
+            ["chain-exposed-host-mount", "chain-shared-volume-escalation"],
+        )
+        shared = [c for c in found if c["chain_id"] == "chain-shared-volume-escalation"]
+        self.assertIn("'uploads'", shared[0]["title"])
+        self.assertNotIn("/etc", shared[0]["title"])
+
+
 class TestChainQuality(unittest.TestCase):
     def test_chains_are_ordered_most_severe_first(self):
         found = chains.detect(_stack({
