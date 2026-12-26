@@ -779,3 +779,31 @@ def test_cyclonedx_report_handles_1_4_tools_list(tmp_path):
 def test_cyclonedx_report_rejects_invalid_json(tmp_path):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
     assert rg.generate_cyclonedx_report("not json {", tool_version="1.0") == ""
+
+
+# ---------- SPDX SBOM TESTS ----------
+
+
+def test_spdx_report_writes_file_and_credits_docksec(tmp_path):
+    rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
+    trivy_sbom = {
+        "spdxVersion": "SPDX-2.3",
+        "creationInfo": {
+            "creators": ["Organization: aquasecurity", "Tool: trivy-0.77.0"],
+            "created": "2026-01-01T00:00:00Z",
+        },
+        "packages": [{"name": "openssl", "versionInfo": "1.1.1"}],
+    }
+    path = rg.generate_spdx_report(json.dumps(trivy_sbom), "9.9.9")
+    assert path.endswith(".spdx.json")
+    with open(path, encoding="utf-8") as f:
+        written = json.load(f)
+    # DockSec is the only addition; the rest of Trivy's document is untouched.
+    trivy_sbom["creationInfo"]["creators"].append("Tool: DockSec-9.9.9")
+    assert written == trivy_sbom
+
+
+def test_spdx_report_rejects_invalid_json(tmp_path):
+    rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
+    assert rg.generate_spdx_report("not json {", tool_version="1.0") == ""
+    assert os.listdir(tmp_path) == []

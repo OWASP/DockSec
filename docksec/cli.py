@@ -180,7 +180,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--output-dir', dest='output_dir', metavar='DIR', help='Directory to write reports to (default: ~/.docksec/results or DOCKSEC_RESULTS_DIR)')
     parser.add_argument('--json', dest='json_stdout', action='store_true', help='Print scan results as JSON to stdout (no report files unless --format is also given)')
     parser.add_argument('--sarif', dest='sarif', action='store_true', help='Write a SARIF 2.1.0 report for GitHub Code Scanning and other SARIF-compatible tools')
-    parser.add_argument('--sbom', dest='sbom', action='store_true', help='Write a CycloneDX SBOM (.cdx.json) of the scanned image for supply-chain tooling (requires an image)')
+    parser.add_argument('--sbom', dest='sbom', action='store_true', help='Write an SBOM of the scanned image for supply-chain tooling (requires an image; see --sbom-format)')
+    parser.add_argument('--sbom-format', dest='sbom_format',
+                        choices=['cyclonedx', 'spdx'],
+                        help='SBOM format to write with --sbom: cyclonedx '
+                             '(.cdx.json, default) or spdx (.spdx.json)')
     parser.add_argument('--offline', dest='offline', action='store_true', default=None, help='Run without network access: use the local Trivy DB (no DB update) and skip AI analysis')
     parser.add_argument('--fix', dest='fix', action='store_true', help='Apply the safe subset of the suggested Dockerfile changes, keep a .bak, and re-scan to show the delta. Refuses to run on a dirty git working tree unless --force is given.')
     parser.add_argument('--dry-run', dest='dry_run', action='store_true', help='With --fix, print the diff without writing anything')
@@ -191,6 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--no-redact', dest='no_redact', action='store_true', default=None, help='Do not mask secret-looking values before sending file content to the AI provider')
     parser.add_argument('--no-cache', dest='no_cache', action='store_true', default=None, help='Bypass the scan results cache and force a fresh scan')
     parser.add_argument('--ignore-file', dest='ignore_file', metavar='FILE', help='Path to an ignore file listing findings to suppress (default: .docksec-ignore.yml in the current directory, if present)')
+    parser.add_argument('--export-vex', dest='export_vex', metavar='FILE', help='Write the active ignore-file waivers as an OpenVEX document to FILE and exit (needs --ignore-file or a .docksec-ignore.yml, plus -i IMAGE or a Dockerfile to record as the product)')
     parser.add_argument('--baseline', dest='baseline', metavar='FILE', help='Path to a baseline file; with --fail-on, only findings not present in the baseline trigger the gate')
     parser.add_argument('--update-baseline', dest='update_baseline', action='store_true', help='Write the current scan findings to --baseline instead of gating against it')
     parser.add_argument('--config', dest='config_file', metavar='FILE', help='Path to a DockSec config file (default: nearest .docksec.yml, searching up to the repository root)')
@@ -256,6 +261,45 @@ def main() -> None:
     # the resolved settings below.
     file_config, config_path = _load_project_config(args, output)
     disabled_rules = [rule.strip() for rule in file_config.rules.disabled if rule.strip()]
+
+    # --export-vex turns the ignore-file waivers into an OpenVEX document and
+    # exits: there is nothing to scan, only the triage decisions to translate.
+    # It runs after the config load so an ignore_file set in .docksec.yml is
+    # the same file the scan would apply.
+    if args.export_vex:
+        import json as _json
+        from docksec import vex
+        from docksec.ignore import (IgnoreFileError, find_default_ignore_file,
+                                    load_ignore_file)
+        ignore_path = args.ignore_file or find_default_ignore_file()
+        if not ignore_path:
+            output.error("--export-vex needs an ignore file: pass "
+                         "--ignore-file FILE or add .docksec-ignore.yml")
+            sys.exit(2)
+        products = vex.product_identifiers(args.image, args.dockerfile)
+        if not products:
+            output.error("--export-vex needs a product: pass -i IMAGE or a "
+                         "Dockerfile path")
+            sys.exit(2)
+        try:
+            entries, ignore_warnings = load_ignore_file(ignore_path, strict=True)
+            document, vex_warnings = vex.build_vex_document(entries, products)
+        except IgnoreFileError as exc:
+            output.error(str(exc))
+            sys.exit(2)
+        for warning in ignore_warnings + vex_warnings:
+            output.warn(warning)
+        try:
+            with open(args.export_vex, 'w', encoding='utf-8') as handle:
+                _json.dump(document, handle, indent=2)
+                handle.write("\n")
+        except OSError as exc:
+            output.error(f"Cannot write OpenVEX document to "
+                         f"'{args.export_vex}': {exc}")
+            sys.exit(2)
+        output.success(f"Wrote {len(document['statements'])} VEX statement(s) "
+                       f"from {ignore_path} to {args.export_vex}")
+        return
 
     # Set provider and model from CLI args if provided (overrides env vars)
     if args.provider:
@@ -348,6 +392,10 @@ def main() -> None:
     # Validate argument combinations
     if args.update_baseline and not args.baseline:
         output.error("--update-baseline requires --baseline FILE")
+        sys.exit(2)
+
+    if args.sbom_format and not args.sbom:
+        output.error("--sbom-format requires --sbom")
         sys.exit(2)
 
     # --fix edits a Dockerfile in place, so it needs one. Compose changes alter
@@ -691,7 +739,9 @@ def main() -> None:
                 if run_compose_analysis or not args.image:
                     output.warn("--sbom needs a single image (-i); skipping SBOM for this run.")
                 else:
-                    sbom_path = _generate_sbom_report(scanner)
+                    sbom_path = _generate_sbom_report(
+                        scanner, args.sbom_format or "cyclonedx"
+                    )
                     if sbom_path:
                         report_paths["sbom"] = sbom_path
 
@@ -939,19 +989,23 @@ def _generate_sarif_report(scanner, results):
     return generator.generate_sarif_report(results, tool_version=get_version())
 
 
-def _generate_sbom_report(scanner):
-    """Generate a CycloneDX SBOM for the scanned image and return its path.
+def _generate_sbom_report(scanner, sbom_format):
+    """Generate an SBOM for the scanned image and return its path.
 
-    The BOM is produced by Trivy via the scanner (full package inventory) and
+    The SBOM is produced by Trivy via the scanner (full package inventory) and
     written by ReportGenerator with DockSec stamped into the tool metadata.
     Returns an empty string if the image could not be inventoried.
     """
     from docksec.report_generator import ReportGenerator
 
-    sbom_json = scanner.generate_sbom()
+    sbom_json = scanner.generate_sbom(sbom_format)
     if not sbom_json:
         return ""
     generator = ReportGenerator(scanner.image_name or "docksec_report", scanner.RESULTS_DIR)
+    if sbom_format == "spdx":
+        return generator.generate_spdx_report(
+            sbom_json, tool_version=get_version()
+        )
     return generator.generate_cyclonedx_report(sbom_json, tool_version=get_version())
 
 
