@@ -318,6 +318,7 @@ class TestAIDockerfileChecks(unittest.TestCase):
             "ENV HF_TOKEN=hf_exampletoken123456",
             "ENV HUGGING_FACE_HUB_TOKEN hf_exampletoken123456",
             'ARG OPENAI_API_KEY="sk-example123456"',
+            "ARG BASE_TAG=3.12 HF_TOKEN=hf_exampletoken123456",
             "ENV ANTHROPIC_API_KEY=sk-ant-example123456",
         ]
         for line in cases:
