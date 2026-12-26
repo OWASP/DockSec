@@ -91,6 +91,9 @@ def load_ignore_file(path: str, strict: bool = False) -> Tuple[List[Dict], List[
 
 
 def _parse_date(value) -> Optional[date]:
+    # datetime is a subclass of date, so reject timestamps first.
+    if isinstance(value, datetime):
+        return None
     if isinstance(value, date):
         return value
     try:
