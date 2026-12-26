@@ -236,13 +236,13 @@ class DockerSecurityScanner:
         
         # Print compact single-line summary
         total = sum(severity_counts.values())
-        severity_order = [Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW]
+        severity_order = list(Severity)
         summary_parts = []
         
         for severity in severity_order:
             count = severity_counts.get(severity, 0)
             if count > 0:
-                summary_parts.append(f"{severity}: {count}")
+                summary_parts.append(f"{severity.value}: {count}")
         
         ui.detail(f"  Vulnerabilities: {' | '.join(summary_parts)} | Total: {total}")
         

@@ -235,6 +235,25 @@ def test_html_no_unfilled_placeholders(
     assert "}}" not in content
 
 
+def test_html_shows_an_unrated_box_only_when_needed(tmp_path):
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    for severity, shown in (("UNKNOWN", True), ("LOW", False)):
+        path = rg.generate_html_report(make_results([{"Severity": severity}]))
+        with open(path, encoding="utf-8") as f:
+            assert ('severity-label">Unrated' in f.read()) is shown
+
+
+def test_reports_mention_unrated_findings_that_are_not_listed(tmp_path):
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    gap = {"code": "NO_SEVERITY_RATING", "message": "29 finding(s) have no rating"}
+    results = {**make_results([]), "completeness": {"gaps": [gap]}}
+    paths = rg.generate_all_reports(results, formats=["json", "html", "markdown"])
+    for path in paths.values():
+        if path:
+            with open(path, encoding="utf-8") as f:
+                assert "29 finding(s) have no rating" in f.read(), path
+
+
 def test_html_special_characters_are_escaped(tmp_path):
     vuln = {
         "VulnerabilityID": "CVE-2023-9999",

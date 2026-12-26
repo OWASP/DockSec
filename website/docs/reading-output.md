@@ -39,11 +39,36 @@ Priority
 | --- | --- |
 | `Fix Now` | High impact **and** top-decile exploitation likelihood |
 | `Fix Soon` | High impact, but not currently being exploited widely |
-| `Monitor` | Lower impact, but exploitation is common |
+| `Monitor` | Lower impact or not rated yet, but exploitation is common |
 | `Low Priority` | Lower impact, exploitation uncommon |
 
 A finding with no EPSS data is left untiered rather than assigned an optimistic
 one - missing data is not evidence of low risk.
+
+## Unrated findings
+
+Some vulnerabilities have no severity rating yet, usually because they are new.
+Trivy reports them as `UNKNOWN`. DockSec always asks for them, whatever
+`--severity` is set to. The severity table counts them as Unrated, and the
+Coverage block and the HTML, PDF, JSON and Markdown reports say how many there
+are.
+
+| Unrated finding | Default | With `UNKNOWN` in `--severity` |
+| --- | --- | --- |
+| High EPSS score | Listed as `Monitor` | Listed as `Monitor` |
+| Low EPSS score | Counted | Listed as `Low Priority` |
+| No EPSS score | Counted | Listed without a tier |
+
+With `--no-epss` or `--offline` there are no EPSS scores, so by default every
+unrated finding is only counted. To list them all:
+
+```bash
+docksec --image-only -i myapp:latest --severity CRITICAL,HIGH,UNKNOWN
+```
+
+Unrated findings do not change the score and never trip `--fail-on`, because
+there is no severity to compare. `--update-baseline` leaves them out, so one
+that gets a severity later still counts as new.
 
 ## Exploit chains
 
@@ -84,7 +109,7 @@ Coverage
 ```
 
 A scan with a detection gap exits `3`, not `0`. Use `--incomplete-policy fail`
-to make CI treat any gap as fatal.
+to make CI treat any detection gap as fatal.
 
 ## Machine-readable output
 
