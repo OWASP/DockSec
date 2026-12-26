@@ -216,8 +216,18 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
             "priority": finding.get("Priority"),
             "finding_count": 0,
             "ids": [],
+            "kev": False,
+            "kev_due_date": None,
         })
         entry["finding_count"] += 1
+        if finding.get("KEV"):
+            entry["kev"] = True
+            due_date = finding.get("KEVDueDate")
+            # The earliest CISA due date is the binding one for the package.
+            if due_date and (
+                not entry["kev_due_date"] or due_date < entry["kev_due_date"]
+            ):
+                entry["kev_due_date"] = due_date
         vuln_id = finding.get("VulnerabilityID")
         finding_priority = finding.get("Priority")
         more_urgent = priority_rank(finding_priority) > priority_rank(entry["priority"])

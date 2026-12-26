@@ -122,6 +122,11 @@ def _format_vulnerabilities(vulnerabilities: List[Dict]) -> str:
             parts.append(f"priority={vuln['Priority']}")
         if vuln.get("EPSSPercentile") is not None:
             parts.append(f"epss_percentile={vuln['EPSSPercentile']:.2f}")
+        if vuln.get("KEV"):
+            kev_part = "kev=known_exploited"
+            if vuln.get("KEVDueDate"):
+                kev_part += f" kev_due={vuln['KEVDueDate']}"
+            parts.append(kev_part)
         if vuln.get("Title"):
             parts.append(f"title={vuln['Title']}")
         lines.append("  ".join(parts))

@@ -42,6 +42,8 @@ def _results():
                 "Title": "Log4Shell", "Description": "d", "Status": "fixed",
                 "CVSS": 10.0, "PrimaryURL": "https://example.test",
                 "EPSS": 0.97, "EPSSPercentile": 0.99, "Priority": "fix_now",
+                "KEV": True, "KEVDateAdded": "2021-12-10",
+                "KEVDueDate": "2021-12-24", "KEVRansomware": True,
             },
             {
                 "VulnerabilityID": "DS002", "Target": "Dockerfile",
@@ -135,6 +137,20 @@ class TestSarifContract(unittest.TestCase):
         results = self._sarif()["runs"][0]["results"]
         cve = next(r for r in results if r["ruleId"] == "CVE-2021-44228")
         self.assertIsNone(cve["locations"][0]["physicalLocation"].get("region"))
+
+    def test_kev_reaches_sarif_as_property_and_tag(self):
+        run = self._sarif()["runs"][0]
+        cve = next(
+            r for r in run["results"] if r["ruleId"] == "CVE-2021-44228"
+        )
+        self.assertTrue(cve["properties"]["kev"])
+        self.assertEqual(cve["properties"]["kevDueDate"], "2021-12-24")
+        self.assertIn("kev", cve["properties"]["tags"])
+        rule = next(
+            r for r in run["tool"]["driver"]["rules"]
+            if r["id"] == "CVE-2021-44228"
+        )
+        self.assertIn("kev", rule["properties"]["tags"])
 
     def test_rules_are_declared_for_every_result(self):
         run = self._sarif()["runs"][0]

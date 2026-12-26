@@ -190,6 +190,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--dry-run', dest='dry_run', action='store_true', help='With --fix, print the diff without writing anything')
     parser.add_argument('--force', dest='force', action='store_true', help='With --fix, apply changes even when the git working tree has uncommitted changes to the target file')
     parser.add_argument('--no-epss', dest='no_epss', action='store_true', default=None, help='Skip the EPSS exploitation-likelihood lookup and rank findings by severity alone (only CVE IDs are ever sent; implied by --offline)')
+    parser.add_argument('--no-kev', dest='no_kev', action='store_true', default=None, help='Skip the CISA KEV known-exploited lookup (only the public feed is downloaded, nothing about the scan is sent; --offline uses the cached feed only)')
     parser.add_argument('--incomplete-policy', dest='incomplete_policy', choices=['warn', 'fail'], default='warn', help="What to do when a scanner could not run: 'warn' reports the gap and continues (default), 'fail' exits 3 so CI cannot pass on an incomplete scan")
     parser.add_argument('--no-redact', dest='no_redact', action='store_true', default=None, help='Do not mask secret-looking values before sending file content to the AI provider')
     parser.add_argument('--no-cache', dest='no_cache', action='store_true', default=None, help='Bypass the scan results cache and force a fresh scan')
@@ -625,6 +626,25 @@ def main() -> None:
                 )
             results["epss_enabled"] = epss_enabled
 
+            # CISA KEV, after EPSS so a known-exploited CVE is forced to
+            # Fix Now whatever its EPSS tier, and still after waivers and
+            # before scoring. Only the public feed is downloaded; nothing
+            # about the scan is sent. --no-kev disables it, --offline
+            # restricts it to the cached feed, and --no-epss does not imply
+            # it: confirmed exploitation is a separate signal from the
+            # EPSS prediction, so each has its own switch.
+            kev_enabled = not args.no_kev
+            kev_available = True
+            if kev_enabled and epss_candidates:
+                from docksec import kev as kev_mod
+                _kev_count, kev_available = kev_mod.annotate(
+                    results["json_data"],
+                    cache_dir=scanner.RESULTS_DIR,
+                    enabled=True,
+                    offline=bool(args.offline),
+                )
+            results["kev_enabled"] = kev_enabled
+
             # Record what this scan could not determine, before anything
             # renders it.
             from docksec import completeness as completeness_mod
@@ -634,6 +654,9 @@ def main() -> None:
                 epss_enabled=epss_enabled,
                 epss_annotated=epss_annotated,
                 epss_candidates=epss_candidates,
+                kev_enabled=kev_enabled,
+                kev_available=kev_available,
+                kev_candidates=epss_candidates,
             )
             results["completeness"] = scan_completeness.to_dict()
 
@@ -1016,7 +1039,10 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
     output.section("Results")
     output.severity_table(counts)
     output.score(getattr(scanner, "analysis_score", None))
-    output.priority_summary(epss_mod.counts_by_priority(vulnerabilities))
+    output.priority_summary(
+        epss_mod.counts_by_priority(vulnerabilities),
+        kev_count=sum(1 for v in vulnerabilities if v.get("KEV")),
+    )
 
     # Rule-detected chains render here so they appear with or without AI. When
     # the AI pass ran it has already shown its own (richer) chain analysis, so
