@@ -146,7 +146,7 @@ jobs:
 
       - name: Assert the scan produced a usable report
         run: |
-          report="$(find smoke-workspace/results -name '*.json' -print -quit)"
+          report="$(find smoke-workspace/results -name '*.json' ! -name '.*' -print -quit)"
           if [ -z "$report" ]; then
             echo "::error::no JSON report was written; the scan did not complete"
             ls -R smoke-workspace || true
