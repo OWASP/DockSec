@@ -37,14 +37,11 @@ docksec Dockerfile --scan-only --baseline .docksec-baseline.json --update-baseli
 docksec Dockerfile --scan-only --fail-on high --baseline .docksec-baseline.json
 ```
 
-Image tags, OS versions and compose line numbers are not part of the comparison,
-so tagging every build differently does not make old findings count as new. The
-image name is, so keep it the same and use one baseline file per image.
-
-This also applies to a base image upgrade, for example from Debian 11 to 12. A
-CVE that the baseline already has for the same package stays accepted, and any
-other CVE counts as new. Reports still list the accepted ones. To gate on all of
-them after an upgrade, run once without `--baseline`.
+Image tags and compose line numbers are not part of the comparison, so tagging
+every build differently does not make old findings count as new. The image name
+and the OS version are. Use one baseline file per image, and after a base image
+update (Debian 12.8 to 12.9, or 11 to 12) review the findings and save the
+baseline again.
 
 ## Committing the policy instead of the flags
 
