@@ -8,6 +8,7 @@ They are deliberately cheap and offline - no build, no network - so they run in
 the normal suite rather than only in the website workflow.
 """
 
+import ast
 import re
 import unittest
 from pathlib import Path
@@ -73,6 +74,114 @@ class TestWebsiteIsolation(unittest.TestCase):
         gitignore = (WEBSITE / ".gitignore").read_text()
         for path in ("/build", "/.docusaurus", "/node_modules"):
             self.assertIn(path, gitignore, f"{path} is not gitignored")
+
+
+@unittest.skipUnless(WEBSITE.exists(), "website/ is not present")
+class TestComposeRulesStayInSync(unittest.TestCase):
+    """The published Compose rules must match the scanner."""
+
+    RULES_DIR = WEBSITE_DOCS / "rules"
+    SOURCE_DIR = ROOT / "docs" / "rules"
+
+    def get_scanner_rules(self):
+        scanner = ROOT / "docksec" / "compose_scanner.py"
+        tree = ast.parse(scanner.read_text())
+        rules = {}
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+
+            if not isinstance(node.func, ast.Attribute):
+                continue
+
+            if node.func.attr != "_add_finding" or len(node.args) < 2:
+                continue
+
+            rule_id, severity = node.args[:2]
+
+            if (
+                isinstance(rule_id, ast.Constant)
+                and isinstance(rule_id.value, str)
+                and isinstance(severity, ast.Attribute)
+            ):
+                rules[rule_id.value] = severity.attr
+
+        return rules
+
+    def get_index_rules(self):
+        index = (self.RULES_DIR / "index.md").read_text()
+        pattern = (
+            r"^\|\s*\[(compose-[a-z0-9-]+)\]\([^)]+\)"
+            r"\s*\|\s*(CRITICAL|HIGH|MEDIUM|LOW)\s*\|"
+        )
+        return dict(re.findall(pattern, index, re.MULTILINE))
+
+    def test_every_scanner_rule_has_a_website_page(self):
+        scanner_rules = set(self.get_scanner_rules())
+        rule_files = self.RULES_DIR.glob("compose-*.md")
+        website_rules = {path.stem for path in rule_files}
+
+        self.assertEqual(
+            scanner_rules,
+            website_rules,
+            f"Missing pages: {scanner_rules - website_rules}; "
+            f"extra pages: {website_rules - scanner_rules}",
+        )
+
+    def test_index_contains_every_rule_with_correct_severity(self):
+        scanner_rules = self.get_scanner_rules()
+        index_rules = self.get_index_rules()
+
+        self.assertEqual(
+            scanner_rules,
+            index_rules,
+            f"Missing or incorrect index entries: "
+            f"{scanner_rules.keys() ^ index_rules.keys()}",
+        )
+
+    def test_website_pages_match_source_pages(self):
+        for source in self.SOURCE_DIR.glob("compose-*.md"):
+            website_page = self.RULES_DIR / source.name
+
+            self.assertTrue(website_page.exists(), f"Missing {website_page}")
+
+            original = source.read_text()
+            published = website_page.read_text()
+
+            published = re.sub(
+                r"\A---\n.*?\n---\n\n",
+                "",
+                published,
+                count=1,
+                flags=re.DOTALL,
+            )
+            published = published.replace(
+                "](https://github.com/OWASP/DockSec/blob/main/docksec/compose_scanner.py)",
+                "](../../docksec/compose_scanner.py)",
+            )
+            published = published.replace(
+                "](index.md)",
+                "](README.md)",
+            )
+            published = published.replace(
+                "](../configuration.md#disabling-rules)",
+                "](../../README.md#disabling-rules)",
+            )
+            published = published.replace(
+                "](../configuration.md#waivers)",
+                "](../../README.md#ignoring-findings-waivers)",
+            )
+            published = published.replace(
+                "](../exploit-chains.md)",
+                "](https://owasp.github.io/DockSec/docs/exploit-chains)",
+            )
+
+            self.assertEqual(
+                original,
+                published,
+                f"{source.name} differs from its published copy",
+            )
 
 
 if __name__ == "__main__":

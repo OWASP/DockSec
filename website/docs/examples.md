@@ -63,6 +63,7 @@ configuration is correct, and the remaining findings are in upstream packages
 with no fix available. A scanner that showed zero here would be hiding
 something. See the [python:3.12-slim case study](/docs/case-studies/python-slim).
 
+See the [Compose rule reference](rules/index.md).
 ## Config file
 
 [`.docksec.yml`](https://github.com/OWASP/DockSec/blob/main/examples/.docksec.yml) is an annotated repo-level config showing every

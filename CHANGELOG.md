@@ -21,6 +21,10 @@ All notable changes to DockSec are documented in this file.
   default stays CycloneDX, so existing runs do not change. Passing
   `--sbom-format` without `--sbom` exits 2. (#254)
 
+- **Added Docker Compose security rules to the website.** All 17 rules now
+  have their own pages, with details on what they check, why they matter,
+  examples of risky configurations, and how to fix them. (#314)
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key
