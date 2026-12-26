@@ -39,10 +39,13 @@ def save_baseline(path: str, results: Dict) -> None:
     would let it through once it gets a severity.
     """
     vulnerabilities = results.get("json_data", [])
-    fingerprints = sorted({
-        fingerprint(v) for v in vulnerabilities
-        if Severity.rank(v.get("Severity")) > 0
-    })
+    fingerprints = sorted(
+        {
+            fingerprint(v)
+            for v in vulnerabilities
+            if Severity.rank(v.get("Severity")) > 0
+        }
+    )
     with open(path, "w") as f:
         json.dump({"fingerprints": fingerprints}, f, indent=2)
 

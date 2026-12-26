@@ -556,7 +556,9 @@
                 <p><strong>Unrated:</strong> {{ unrated_note }}</p>
                 {% endif %}
                 {% if not vulnerabilities %}
+                {% if not unrated_note %}
                 <div class="no-issues">No vulnerabilities found</div>
+                {% endif %}
                 {% if suppressed_count %}
                 <p><strong>Waived:</strong> {{ suppressed_count }} triaged finding(s) suppressed via ignore file {{ ignore_file }}</p>
                 {% endif %}

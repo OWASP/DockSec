@@ -169,20 +169,19 @@ def _filter_unrated(results, list_all):
         return (Severity.rank(finding.get("Severity")) == 0
                 and finding.get("PkgName") != "dockerfile")
 
-    def is_listed(finding):
-        return (list_all or not is_unrated(finding)
-                or epss_mod.priority_rank(finding.get("Priority"))
-                > epss_mod.priority_rank(epss_mod.LOW_PRIORITY))
-
     findings = results.get("json_data") or []
-    listed = [f for f in findings if is_listed(f)]
-    results["unrated_count"] = sum(map(is_unrated, findings))
-    results["unrated_listed"] = sum(map(is_unrated, listed))
-    results["unrated_unscored"] = sum(
-        1 for f in findings if is_unrated(f) and f.get("EPSS") is None)
-    # Rated ones first: SARIF describes a CVE by its first finding, and the
-    # reports only show the first rows.
-    results["json_data"] = sorted(listed, key=is_unrated)
+    unrated = [f for f in findings if is_unrated(f)]
+    low = epss_mod.priority_rank(epss_mod.LOW_PRIORITY)
+    listed = [
+        f for f in unrated
+        if list_all or epss_mod.priority_rank(f.get("Priority")) > low
+    ]
+    results["unrated_count"] = len(unrated)
+    results["unrated_listed"] = len(listed)
+    results["unrated_unscored"] = sum(f.get("EPSS") is None for f in unrated)
+    if unrated:
+        # SARIF uses the first finding for each CVE. Put rated ones first.
+        findings[:] = [f for f in findings if not is_unrated(f)] + listed
 
 
 def build_parser() -> argparse.ArgumentParser:

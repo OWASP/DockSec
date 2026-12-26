@@ -670,20 +670,22 @@ class ReportGenerator:
             # Vulnerability summary
             pdf.add_section_header("Vulnerability Summary")
             vulnerabilities = results.get("json_data", [])
+            unrated_note = self._unrated_note(results)
 
-            if not vulnerabilities:
-                pdf.set_font("helvetica", "", 10)
-                pdf.cell(0, 7, "No vulnerabilities found.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            else:
+            pdf.set_font("helvetica", "", 10)
+            if not vulnerabilities and not unrated_note:
+                pdf.cell(
+                    0, 7, "No vulnerabilities found.",
+                    new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+                )
+            elif vulnerabilities:
                 severity_counts = self._count_by_severity(vulnerabilities)
 
-                pdf.set_font("helvetica", "", 10)
                 pdf.cell(0, 7, f"Total vulnerabilities: {len(vulnerabilities)}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
                 for severity, count in severity_counts.items():
                     pdf.cell(0, 7, f"{severity}: {count}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
-            unrated_note = self._unrated_note(results)
             if unrated_note:
                 pdf.multi_cell(0, 7, f"Unrated: {unrated_note}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
@@ -848,16 +850,20 @@ class ReportGenerator:
                 count = severity_counts.get(severity, 0)
                 if count:
                     lines.append(f"| {severity} | {count} |")
-            if not any(severity_counts.values()):
-                lines.append("| No vulnerabilities found | 0 |")
-            lines.append("")
             unrated_note = self._unrated_note(results)
+            empty = (
+                "No vulnerabilities listed" if unrated_note
+                else "No vulnerabilities found"
+            )
+            if not any(severity_counts.values()):
+                lines.append(f"| {empty} | 0 |")
+            lines.append("")
             if unrated_note:
                 lines.extend([f"> **Unrated:** {unrated_note}", ""])
 
             lines.extend(["## Vulnerabilities", ""])
             if not vulnerabilities:
-                lines.append("No vulnerabilities found.")
+                lines.append(f"{empty}.")
                 suppressed = results.get("suppressed_count")
                 if suppressed:
                     ignore_file = self._escape_markdown(

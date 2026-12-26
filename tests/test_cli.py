@@ -690,6 +690,47 @@ class TestUnratedFindings(unittest.TestCase):
         _, payload, _ = self._scan([self.RATED])
         self.assertEqual(self._unrated_note(payload), "")
 
+    def test_filter_keeps_the_findings_list_and_rated_order(self):
+        from docksec.cli import _filter_unrated
+
+        rated = [self.RATED, {**self.RATED, "Severity": "CRITICAL"}]
+        for original in (rated, [self.NO_SCORE, *rated, self.UNLIKELY]):
+            with self.subTest(original=original):
+                findings = original.copy()
+                results = {"json_data": findings}
+                _filter_unrated(results, list_all=False)
+                self.assertIs(results["json_data"], findings)
+                self.assertEqual(findings, rated)
+
+    def test_cached_image_retains_raw_findings_across_scans(self):
+        from docksec.cli import _filter_unrated
+        from docksec.docker_scanner import (
+            DockerSecurityScanner,
+            ScanResultsCache,
+        )
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = True
+        scanner._cache_image_id = Mock(return_value="sha256:abc")
+        scanner.scan_image = Mock(return_value=(True, ""))
+        raw = [self.RATED, self.NO_SCORE]
+        scanner.scan_image_json = Mock(
+            return_value=(True, [dict(f) for f in raw])
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            scanner.cache = ScanResultsCache(folder)
+            for list_all in (False, False, True):
+                results = scanner.run_image_only_scan("HIGH,UNKNOWN")
+                self.assertEqual(results["json_data"], raw)
+                self.assertNotIn("unrated_count", results)
+                results["json_data"][0]["Target"] = "service"
+                _filter_unrated(results, list_all)
+                self.assertEqual(results["unrated_count"], 1)
+                self.assertEqual(results["unrated_listed"], int(list_all))
+            scanner.scan_image_json.assert_called_once()
+
     def test_do_not_trip_the_gate(self):
         code, _, _ = self._scan([self.LIKELY], '--fail-on', 'low', '--incomplete-policy', 'fail')
         self.assertEqual(code, 0)
@@ -763,6 +804,15 @@ class TestUnratedFindings(unittest.TestCase):
                    "unrated_listed": 1, "tool_versions": {}}
         _render_scan_summary(output, Mock(), Mock(), results, {}, False, False)
         self.assertEqual(output.severity_table.call_args.args[0]["UNKNOWN"], 3)
+
+    def test_table_counts_unlisted_findings_when_unknown_key_is_absent(self):
+        from docksec.cli import _render_scan_summary
+
+        output = Mock()
+        output.count_by_severity.return_value = {}
+        results = {"json_data": [], "unrated_count": 2, "tool_versions": {}}
+        _render_scan_summary(output, Mock(), Mock(), results, {}, False, False)
+        output.severity_table.assert_called_once_with({"UNKNOWN": 2})
 
     def test_quick_take_total_includes_a_listed_unrated_finding(self):
         from docksec.cli import _quick_take_lines
