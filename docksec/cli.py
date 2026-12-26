@@ -731,9 +731,9 @@ def main() -> None:
                     if sbom_path:
                         report_paths["sbom"] = sbom_path
                     if args.sbom_check:
-                        sbom_check = _check_sbom(output, sbom_path)
-                        if sbom_check:
-                            results["sbom_check"] = sbom_check
+                        sbom_report = _check_sbom(output, sbom_path)
+                        if sbom_report:
+                            results["sbom_check"] = sbom_report
 
             # Run advanced scan if available and image is provided (skip for compose
             # and for --json, since Docker Scout output is not part of the payload

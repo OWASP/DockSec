@@ -404,9 +404,17 @@ def _evaluate(element: _Element, sbom: _Sbom) -> Dict[str, Any]:
 
 
 def check(document: Any) -> Dict[str, Any]:
-    """Return the result of every element, per standard, for a parsed SBOM.
+    """Check a parsed SBOM against the NTIA and CISA minimum elements.
 
-    Raises ValueError if the document is not CycloneDX.
+    Args:
+        document: The parsed CycloneDX JSON.
+
+    Returns:
+        The number of components checked and the result of every element, per
+        standard.
+
+    Raises:
+        ValueError: If the document is not CycloneDX.
     """
     if not isinstance(document, dict) or document.get("bomFormat") != "CycloneDX":
         raise ValueError("not a CycloneDX JSON document")
@@ -431,5 +439,11 @@ def check(document: Any) -> Dict[str, Any]:
 
 
 def check_file(path: str) -> Dict[str, Any]:
+    """Check the CycloneDX JSON file at ``path``.
+
+    Raises:
+        ValueError: If the file is not CycloneDX JSON.
+        OSError: If the file cannot be read.
+    """
     with open(path, encoding="utf-8") as handle:
         return check(json.load(handle))
