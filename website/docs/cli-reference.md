@@ -107,6 +107,10 @@ options:
   --ignore-file FILE    Path to an ignore file listing findings to suppress
                         (default: .docksec-ignore.yml in the current
                         directory, if present)
+  --export-vex FILE     Write the active ignore-file waivers as an OpenVEX
+                        document to FILE and exit (needs --ignore-file or a
+                        .docksec-ignore.yml, plus -i IMAGE or a Dockerfile to
+                        record as the product)
   --baseline FILE       Path to a baseline file; with --fail-on, only findings
                         not present in the baseline trigger the gate
   --update-baseline     Write the current scan findings to --baseline instead
