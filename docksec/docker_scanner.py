@@ -1140,9 +1140,8 @@ class DockerSecurityScanner:
                     # Default scan, unchanged from before licence support:
                     # empty Trivy stdout is a clean scan with no findings.
                     return True, []
-                # Licence scan still runs below and fails closed on its
-                # own empty/failed output; the vulnerability result is
-                # the same empty list the default path returns.
+                # Same vulnerability verdict as the licences-off path above
+                # (no findings); only continue so the licence scan runs.
                 filtered_results = []
             else:
                 response = json.loads(result.stdout)

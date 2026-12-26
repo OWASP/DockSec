@@ -1,8 +1,10 @@
 import json
+import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from docksec.baseline import fingerprint
 from docksec.cli import _findings_at_or_above, build_parser
 from docksec.docker_scanner import DockerSecurityScanner
 from docksec.project_config import DocksecFileConfig
@@ -575,3 +577,21 @@ def test_cache_key_no_separator_collision():
     a = scanner._license_cache_extra()
     scanner.license_deny = ("A", "B")
     assert a != scanner._license_cache_extra()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_empty_vuln_output_judged_the_same_with_licences_on(enabled):
+    scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+    scanner.image_name = "img"
+    scanner.offline = False
+    scanner.licenses_enabled = enabled
+    empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+    with patch("docksec.docker_scanner.subprocess.run", return_value=empty):
+        assert scanner.scan_image_json() == (True, [])
+
+
+def test_licence_change_is_a_new_baseline_finding():
+    old = {"VulnerabilityID": "DOCKSEC-LICENSE-DENIED", "Target": "t",
+           "PkgName": "p", "License": "GPL-2.0-only"}
+    new = dict(old, License="AGPL-3.0-only")
+    assert fingerprint(old) != fingerprint(new)

@@ -132,6 +132,9 @@ Denied findings honour `--severity` like every other finding: they are HIGH, so
 reports them). `--fail-on` widens the scan severity to cover its threshold, so
 `--severity CRITICAL --fail-on HIGH` still includes and gates on them.
 
+A baseline identifies a denied licence by target, package and licence name. If
+the licence on an accepted package changes, it counts as a new finding.
+
 Licences come from image packages, so a run with no image cannot enforce the
 policy. A policy enabled only in `.docksec.yml` is skipped with a note on
 Dockerfile-only runs (including Dockerfile-only compose services) and the run
