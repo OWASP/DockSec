@@ -38,7 +38,6 @@ the [CHANGELOG](CHANGELOG.md).
 - **Exploit chains beyond Compose.** Chains spanning a Dockerfile and a compose file,
   and eventually Kubernetes manifests - the differentiator there would be cross-resource
   chain analysis, not the detection itself.
-- **SPDX SBOM export** alongside the existing CycloneDX support.
 
 ## Recently shipped
 

@@ -16,6 +16,11 @@ All notable changes to DockSec are documented in this file.
   as `--provider` and the comma-separated `--format`, files and subcommands. See
   the CLI reference for how to install it. (#290)
 
+- **`--sbom-format {cyclonedx,spdx}` chooses the format `--sbom` writes.** `spdx`
+  writes an SPDX JSON document (`<image>.spdx.json`), also produced by Trivy. The
+  default stays CycloneDX, so existing runs do not change. Passing
+  `--sbom-format` without `--sbom` exits 2. (#254)
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key
