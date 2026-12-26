@@ -148,7 +148,8 @@ def test_license_failure_recorded_in_completeness():
         "json_data": [],
     })
     assert record.has_detection_gap
-    assert record.gaps[0]["code"] == "LICENSE_SCAN_FAILED"
+    # Distinct signal: a licence failure is not an image-scan failure.
+    assert [gap["code"] for gap in record.gaps] == ["LICENSE_SCAN_FAILED"]
 
 
 def test_license_cache_key_includes_policy():
@@ -173,10 +174,14 @@ def test_failed_license_scan_not_cached_and_no_stale():
         scanner.last_license_findings = []
         scanner.last_license_scan_failed = True
         scanner.last_license_error = "boom"
-        return False, []
+        # Vulnerability scan succeeded; only the licence scan failed.
+        return True, []
     scanner.scan_image_json = fake_json
     results = scanner.run_image_only_scan()
-    assert results["license_scan"] == {"success": False, "error": "boom"}
+    assert results["license_scan"] == {
+        "success": False, "skipped": False, "error": "boom", "note": None,
+    }
+    assert results["image_scan"]["success"] is True
     assert results["licenses"] == []
     scanner.cache.set.assert_not_called()
 
@@ -187,3 +192,94 @@ def test_cached_licenses_restore_without_stale():
     scanner._restore_cached_licenses({"licenses": [{"Name": "MIT"}], "json_data": []})
     assert scanner.last_licenses == [{"Name": "MIT"}]
     assert not scanner.last_license_scan_failed
+
+
+def test_cache_hit_reapplies_fail_on_gate():
+    scanner = make_scanner()
+    scanner.dockerfile_path = None
+    scanner.use_cache = True
+    scanner.cache = MagicMock()
+    scanner.cache.get.return_value = None
+    scanner._cache_image_id = lambda: "img"
+    scanner.scan_image = lambda severity: (True, "")
+
+    def fake_json(severity):
+        entries = scanner._extract_licenses(FIXTURE)
+        scanner.last_licenses = scanner._summarize_licenses(entries)
+        scanner.last_license_findings = scanner._license_findings(entries)
+        scanner.last_license_scan_failed = False
+        scanner.last_license_error = None
+        return True, []
+
+    scanner.scan_image_json = fake_json
+    first = scanner.run_image_only_scan()
+    assert _findings_at_or_above(first, "HIGH")
+    cached_results = scanner.cache.set.call_args.args[1]
+
+    # Second run is a cache hit: no rescanning, but the denied finding is
+    # still in json_data so --fail-on HIGH gates exactly as on a fresh scan.
+    hit = make_scanner()
+    hit.dockerfile_path = None
+    hit.use_cache = True
+    hit.cache = MagicMock()
+    hit.cache.get.return_value = {"results": cached_results, "timestamp": "t"}
+    hit._cache_image_id = lambda: "img"
+    hit.scan_image = MagicMock(side_effect=AssertionError("rescanned"))
+    hit.scan_image_json = MagicMock(side_effect=AssertionError("rescanned"))
+    second = hit.run_image_only_scan()
+    triggering = _findings_at_or_above(second, "HIGH")
+    assert [f["VulnerabilityID"] for f in triggering] == ["DOCKSEC-LICENSE-DENIED"]
+    assert second["license_scan"]["success"] is True
+
+
+def test_license_findings_honour_severity_filter():
+    scanner = make_scanner()
+    completed = MagicMock(stdout=json.dumps(FIXTURE), stderr="", returncode=0)
+    with patch("docksec.docker_scanner.subprocess.run", return_value=completed):
+        assert scanner._scan_licenses("CRITICAL")
+    # Summary still reports the denied licence; the HIGH finding is filtered
+    # out like any other finding outside --severity.
+    assert scanner.last_licenses[0]["Policy"] == "deny"
+    assert scanner.last_license_findings == []
+    with patch("docksec.docker_scanner.subprocess.run", return_value=completed):
+        assert scanner._scan_licenses("CRITICAL,HIGH")
+    assert len(scanner.last_license_findings) == 1
+    # When included (the CLI widens severity to cover --fail-on), the gate
+    # interaction is preserved.
+    assert _findings_at_or_above(
+        {"json_data": scanner.last_license_findings}, "HIGH"
+    ) == scanner.last_license_findings
+
+
+def test_scan_image_json_licence_failure_keeps_vuln_success():
+    scanner = make_scanner()
+    completed = MagicMock(stdout='{"Results": []}', stderr="", returncode=0)
+
+    def fail_licenses(severity):
+        scanner.last_license_scan_failed = True
+        scanner.last_license_error = "boom"
+        return False
+
+    scanner._scan_licenses = fail_licenses
+    with patch("docksec.docker_scanner.subprocess.run", return_value=completed):
+        success, data = scanner.scan_image_json("CRITICAL,HIGH")
+    assert success is True
+    assert data == []
+    assert scanner.last_license_scan_failed
+
+
+def test_no_image_config_policy_skips_explicit_fails():
+    for explicit, success, skipped in [(False, True, True), (True, False, False)]:
+        scanner = make_scanner()
+        scanner.dockerfile_path = None
+        scanner.image_name = None
+        scanner.use_cache = False
+        scanner.licenses_explicit = explicit
+        results = scanner.run_full_scan()
+        assert results["license_scan"]["success"] is success
+        assert results["license_scan"]["skipped"] is skipped
+        if skipped:
+            assert "no image was scanned" in results["license_scan"]["note"]
+            assert results["license_scan"]["error"] is None
+        else:
+            assert "--licenses requires an image" in results["license_scan"]["error"]

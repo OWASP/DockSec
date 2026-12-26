@@ -180,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--output-dir', dest='output_dir', metavar='DIR', help='Directory to write reports to (default: ~/.docksec/results or DOCKSEC_RESULTS_DIR)')
     parser.add_argument('--json', dest='json_stdout', action='store_true', help='Print scan results as JSON to stdout (no report files unless --format is also given)')
     parser.add_argument('--sarif', dest='sarif', action='store_true', help='Write a SARIF 2.1.0 report for GitHub Code Scanning and other SARIF-compatible tools')
-    parser.add_argument('--licenses', dest='licenses', action='store_true', default=None, help='Report image package licences with Trivy and apply the licenses deny/warn policy from .docksec.yml')
+    parser.add_argument('--licenses', dest='licenses', action='store_true', default=None, help='Report image package licences with Trivy and apply the licenses deny/warn policy from .docksec.yml (requires an image; a policy enabled only in .docksec.yml is skipped with a note when no image is scanned)')
     parser.add_argument('--sbom', dest='sbom', action='store_true', help='Write an SBOM of the scanned image for supply-chain tooling (requires an image; see --sbom-format)')
     parser.add_argument('--sbom-format', dest='sbom_format',
                         choices=['cyclonedx', 'spdx'],
@@ -260,6 +260,7 @@ def main() -> None:
     # the resolved settings below.
     file_config, config_path = _load_project_config(args, output)
     licenses_enabled = bool(args.licenses) or file_config.licenses.is_enabled
+    licenses_explicit = bool(args.licenses)
     license_deny = file_config.licenses.deny
     license_warn = file_config.licenses.warn
     disabled_rules = [rule.strip() for rule in file_config.rules.disabled if rule.strip()]
@@ -559,12 +560,13 @@ def main() -> None:
                     licenses_enabled=licenses_enabled,
                     license_deny=license_deny,
                     license_warn=license_warn,
+                    licenses_explicit=licenses_explicit,
                 )
                 output.info(f"Scanning Compose file: {args.compose}")
                 results = orchestrator.run_full_scan(severity)
 
                 # We need a scanner instance just for scoring and reporting
-                scanner = DockerSecurityScanner(None, None, results_dir=output_dir, scan_only=not run_ai, offline=args.offline, licenses_enabled=licenses_enabled, license_deny=license_deny, license_warn=license_warn)
+                scanner = DockerSecurityScanner(None, None, results_dir=output_dir, scan_only=not run_ai, offline=args.offline, licenses_enabled=licenses_enabled, license_deny=license_deny, license_warn=license_warn, licenses_explicit=licenses_explicit)
                 scanner.image_name = "Multiple Services"
                 scanner.dockerfile_path = args.compose
             else:
@@ -579,6 +581,7 @@ def main() -> None:
                     licenses_enabled=licenses_enabled,
                     license_deny=license_deny,
                     license_warn=license_warn,
+                    licenses_explicit=licenses_explicit,
                 )
 
                 # Run appropriate scan based on mode
@@ -1119,6 +1122,12 @@ def _quick_take_lines(results, counts, run_ai):
         lines.append(
             f"{len(licenses)} licence(s) reported"
             f" ({len(denied)} denied, {len(warned)} warned)"
+        )
+    license_scan = results.get("license_scan") or {}
+    if license_scan.get("skipped"):
+        lines.append(
+            "Licence scan skipped: no image was scanned "
+            "(config licence policy applies to image scans)"
         )
 
     suppressed = results.get("suppressed_count")

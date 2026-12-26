@@ -307,4 +307,39 @@ def test_compose_licenses_aggregate_and_failure(valid_compose_file, mocker):
     assert results['licenses'][0]['Service'] == 'web'
     assert results['license_scan']['success'] is False
     assert 'db: boom' in results['license_scan']['error']
-    assert {'service': 'db', 'reason': 'Licence scan failed'} in results['failed_services']
+    # db failed both scans but is recorded once, with both reasons.
+    db_entries = [e for e in results['failed_services'] if e['service'] == 'db']
+    assert len(db_entries) == 1
+    assert 'Image scan failed' in db_entries[0]['reason']
+    assert 'Licence scan failed' in db_entries[0]['reason']
+
+
+def test_compose_dockerfile_only_licence_skip_vs_explicit(tmp_path, mocker):
+    (tmp_path / "Dockerfile").write_text("FROM scratch\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n  app:\n    build: .\n    user: '1000:1000'\n"
+        "    read_only: true\n    security_opt: ['no-new-privileges:true']\n"
+    )
+    mock_scanner = mocker.patch('docksec.compose_scanner.DockerSecurityScanner')
+    mock_scanner.return_value.scan_dockerfile.return_value = (True, "ok")
+
+    # Config-enabled policy: Dockerfile-only service skips with a note.
+    results = ComposeOrchestrator(
+        str(compose), scan_only=True, licenses_enabled=True,
+        license_deny=['AGPL-3.0-only'],
+    ).run_full_scan()
+    assert results['license_scan']['success'] is True
+    assert results['license_scan']['skipped'] is True
+    assert results['license_scan']['skipped_services'] == ['app']
+    assert 'no image was scanned' in results['license_scan']['note']
+    assert results['failed_services'] == []
+
+    # Explicit --licenses: the same service fails, recorded once.
+    results = ComposeOrchestrator(
+        str(compose), scan_only=True, licenses_enabled=True,
+        license_deny=['AGPL-3.0-only'], licenses_explicit=True,
+    ).run_full_scan()
+    assert results['license_scan']['success'] is False
+    assert [e['service'] for e in results['failed_services']] == ['app']
+    assert 'Licence scan failed' in results['failed_services'][0]['reason']

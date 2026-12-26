@@ -11,7 +11,9 @@ All notable changes to DockSec are documented in this file.
   Denied SPDX identifiers become `DOCKSEC-LICENSE-DENIED` findings that take
   part in `--fail-on`; warned identifiers are reported in the licence summary
   in JSON, Markdown, HTML and `--json` output. Matching is exact, including
-  case and `-only` / `-or-later` suffixes. (#285)
+  case and `-only` / `-or-later` suffixes. Denied findings are HIGH and honour
+  `--severity`; a config-only policy is skipped with a note when no image is
+  scanned, while explicit `--licenses` with no image exits 3. (#285)
 
 - **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
   Trivy, Hadolint, Docker, the AI provider, the results directory and the

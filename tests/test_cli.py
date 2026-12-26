@@ -613,7 +613,9 @@ class TestFailOnGate(unittest.TestCase):
             cls.return_value = scanner
             scanner.run_image_only_scan.return_value = {
                 'json_data': [], 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False, 'success': False},
+                # Vulnerability scan succeeded; licence failure alone
+                # must still exit 3 (distinct signal).
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only', 'licenses': [],
                 'license_scan': {'success': False, 'error': 'boom'},
             }

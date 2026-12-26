@@ -105,6 +105,20 @@ including case and `-only` / `-or-later` suffixes, so list each variant your
 policy covers. The summary is included in JSON, Markdown and HTML reports and
 in `--json` output. The default scan is unchanged when licence scanning is off.
 
+Denied findings honour `--severity` like every other finding: they are HIGH, so
+`--severity CRITICAL` keeps them out of the findings (the licence summary still
+reports them). `--fail-on` widens the scan severity to cover its threshold, so
+`--severity CRITICAL --fail-on HIGH` still includes and gates on them.
+
+Licences come from image packages, so a run with no image cannot enforce the
+policy. A policy enabled only in `.docksec.yml` is skipped with a note on
+Dockerfile-only runs (including Dockerfile-only compose services) and the run
+still succeeds. Passing `--licenses` explicitly with no image is a failure and
+exits `3`, because the requested check could not run. A licence scan that
+fails is reported separately from the vulnerability scan (`license_scan` in
+`--json`, a `LICENSE_SCAN_FAILED` completeness gap) and also exits `3`; it does
+not mark the image vulnerability scan as failed.
+
 ## Waivers
 
 `--ignore-file FILE` suppresses individual findings a team has triaged and

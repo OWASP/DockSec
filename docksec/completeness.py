@@ -120,6 +120,13 @@ def coverage_notes(results: Dict, ai_ran: bool = False) -> List[str]:
             "No image was scanned, so operating-system and language package "
             "vulnerabilities were not checked. Pass -i <image> to include them."
         )
+    license_scan = results.get("license_scan") or {}
+    if license_scan.get("skipped"):
+        note = license_scan.get("note")
+        notes.append(
+            "Licence scanning was skipped"
+            + (f": {note}" if note else " because no image was scanned.")
+        )
     if scan_mode == "image_only":
         notes.append(
             "Image-only scan: the Dockerfile was not analyzed for "
