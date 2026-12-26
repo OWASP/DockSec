@@ -13,6 +13,9 @@ SAME_FINDING = [
     ("openssl", "localhost:5000/api:1 (debian 12.8)", "localhost:5000/api@sha256:ab12 (debian 12.8)"),
     ("openssl", "api:1 (debian trixie/sid)", "api:2 (debian 13.1)"),
     ("glibc", "api:1 (amazon 2023.6 (Amazon Linux))", "api:2 (amazon 2023.7 (Amazon Linux))"),
+    ("openssl", "api:1 (debian 11.11)", "api:1 (debian 12.8)"),
+    ("openssl", "api:1 (newos 1.0)", "api:2 (newos 1.1)"),
+    ("openssl", "web (api:1 (newos 1.0))", "web (api@sha256:ab12 (newos 1.1))"),
     ("openssl", "web (nginx:1.27 (debian 12.8))", "web (nginx:1.28 (debian 12.9))"),
     ("openssl", "web (nginx (debian 12.8))", "web (nginx:1.28 (debian 12.8))"),
     ("openssl", "web (debian:12 (debian 12.8))", "web (debian (debian 12.9))"),
@@ -139,8 +142,25 @@ class TestNewFindings(unittest.TestCase):
         )
 
     def test_new_findings_ignores_entries_it_cannot_read(self):
-        v1 = {"VulnerabilityID": "CVE-1", "Target": "a", "PkgName": "pkg1"}
-        self.assertEqual(baseline.new_findings({"json_data": [v1]}, ["", "CVE-1", 7]), [v1])
+        findings = [
+            {"VulnerabilityID": "CVE-1", "Target": "a", "PkgName": "pkg1"},
+            {"VulnerabilityID": "CVE-1", "PkgName": "pkg1"},
+            {"VulnerabilityID": "CVE-1"},
+        ]
+        broken = ["", "|", "CVE-1", "CVE-1|", "CVE-1|pkg1", "CVE-1|a", 7, None]
+        self.assertEqual(baseline.new_findings({"json_data": findings}, broken), findings)
+
+    def test_base_image_upgrade_reports_only_findings_not_in_the_baseline(self):
+        saved = ["CVE-1|api:1 (debian 11.11)|openssl"]
+        known = {"VulnerabilityID": "CVE-1", "Target": "api:2 (debian 12.8)", "PkgName": "openssl"}
+        other_cve = {**known, "VulnerabilityID": "CVE-2"}
+        other_package = {**known, "PkgName": "libssl3"}
+        other_os = {**known, "Target": "api:2 (ubuntu 24.04)"}
+        findings = [known, other_cve, other_package, other_os]
+        self.assertEqual(
+            baseline.new_findings({"json_data": findings}, saved),
+            [other_cve, other_package, other_os],
+        )
 
     def test_new_findings_handles_no_findings(self):
         self.assertEqual(baseline.new_findings({"json_data": []}, []), [])

@@ -11,33 +11,44 @@ form is compared as it is.
 
 import json
 import re
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-# An image reference: the name is captured, the tag and digest are not. A bare
-# "sha256:..." ID has no name, so it is left alone.
-_IMAGE = r"((?!sha256:)(?:[^\s()/]+/)*[^\s()/:@]+)(?::[^\s()/@]+)?(?:@[^\s()]+)?"
-# The OS families Trivy can report. They are listed because a file path with a
-# space, "web (my app/tool)", has the same form as an image and its OS.
-_OS_FAMILIES = (
-    "activestate|alma|alpine|amazon|azurelinux|bottlerocket|cbl-mariner|centos|"
-    "centos-stream|chainguard|coreos|debian|echo|fedora|minimos|opensuse|"
-    "opensuse-leap|opensuse-tumbleweed|oracle|photon|redhat|rocky|slem|sles|"
-    "ubuntu|wolfi"
+# What Trivy names the OS packages of an image: "myapp:42 (alpine 3.22.8)". A bare
+# "sha256:..." ID has no name to keep, so it does not match.
+_IMAGE_TARGET = re.compile(
+    r"(?P<name>(?!sha256:)(?:[^\s()/]+/)*[^\s()/:@]+)"
+    r"(?P<tag>(?::[^\s()/@]+)?(?:@[^\s()]+)?)"
+    r" \((?P<os>[^\s()]+) (?!\().*\)"
 )
-_OS = rf"\(({_OS_FAMILIES}) (?!\().*\)"
-# Trivy names the OS packages of an image "myapp:42 (alpine 3.22.8)".
-_IMAGE_TARGET = re.compile(f"{_IMAGE} {_OS}")
 # A compose scan puts the service in front: "web (myapp:42 (alpine 3.22.8))".
-_SERVICE_IMAGE_TARGET = re.compile(rf"(\S+) \({_IMAGE} {_OS}\)")
+_SERVICE_TARGET = re.compile(r"(\S+) \((.+)\)")
 # A compose rule ends with its line: "compose.yml:web:3".
 _COMPOSE_RULE_TARGET = re.compile(r"([^:]+:.+):\d+")
+# The OS families Trivy reports. Only needed for an image without a tag, because
+# "web (my tool)", a file in the service "web", has the same form.
+_OS_FAMILIES = frozenset((
+    "activestate", "alma", "alpine", "amazon", "azurelinux", "bottlerocket",
+    "cbl-mariner", "centos", "centos-stream", "chainguard", "coreos", "debian",
+    "echo", "fedora", "minimos", "opensuse", "opensuse-leap",
+    "opensuse-tumbleweed", "oracle", "photon", "redhat", "rocky", "slem", "sles",
+    "ubuntu", "wolfi",
+))
+
+
+def _stable_image(target: str) -> Optional[str]:
+    """Return "myapp (alpine)" for "myapp:42 (alpine 3.22.8)", or None if target
+    is not an image and its OS."""
+    match = _IMAGE_TARGET.fullmatch(target)
+    if match and (match["tag"] or match["os"] in _OS_FAMILIES):
+        return f"{match['name']} ({match['os']})"
+    return None
 
 
 def _fingerprint(vuln_id: str, target: str, pkg: str) -> str:
-    if match := _SERVICE_IMAGE_TARGET.fullmatch(target):
-        target = f"{match[1]} ({match[2]} ({match[3]}))"
-    elif match := _IMAGE_TARGET.fullmatch(target):
-        target = f"{match[1]} ({match[2]})"
+    if image := _stable_image(target):
+        target = image
+    elif (match := _SERVICE_TARGET.fullmatch(target)) and (image := _stable_image(match[2])):
+        target = f"{match[1]} ({image})"
     elif pkg == "docker-compose" and (match := _COMPOSE_RULE_TARGET.fullmatch(target)):
         target = match[1]
     return f"{vuln_id}|{target}|{pkg}"
@@ -55,10 +66,10 @@ def fingerprint(vuln: Dict) -> str:
 
 def _upgrade(saved: str) -> str:
     """Bring a saved fingerprint to the current form. Older versions stored the
-    full Target, and those baselines are committed to people's repositories."""
-    vuln_id, _, rest = str(saved).partition("|")
-    target, _, pkg = rest.rpartition("|")
-    return _fingerprint(vuln_id, target, pkg)
+    full Target, and those baselines are committed to people's repositories.
+    An entry that is not a fingerprint is returned as it is."""
+    parts = re.fullmatch(r"([^|]*)\|(.*)\|([^|]*)", str(saved))
+    return _fingerprint(*parts.groups()) if parts else saved
 
 
 def load_baseline(path: str) -> List[str]:

@@ -41,6 +41,11 @@ Image tags, OS versions and compose line numbers are not part of the comparison,
 so tagging every build differently does not make old findings count as new. The
 image name is, so keep it the same and use one baseline file per image.
 
+This also applies to a base image upgrade, for example from Debian 11 to 12. A
+CVE that the baseline already has for the same package stays accepted, and any
+other CVE counts as new. Reports still list the accepted ones. To gate on all of
+them after an upgrade, run once without `--baseline`.
+
 ## Committing the policy instead of the flags
 
 Repeating flags across pipelines drifts. A `.docksec.yml` at the repository root

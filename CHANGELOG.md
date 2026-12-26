@@ -57,7 +57,9 @@ All notable changes to DockSec are documented in this file.
 - **`--baseline` no longer reports old findings as new when only the image tag,
   the OS version or a compose line number changed.** The image name, the OS
   family and the service still count, so a finding in another image or service
-  stays new. Baseline files saved by older versions keep working. (#340)
+  stays new. A CVE accepted for a package also stays accepted after a base image
+  upgrade, for example from Debian 11 to 12. Baseline files saved by older
+  versions keep working. (#340)
 
 - **`docksec --compose` now honours `--offline` for every service.** Per-service
   scans ignored `--offline`, so Trivy updated its database and images missing
