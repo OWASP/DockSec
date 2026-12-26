@@ -393,6 +393,16 @@ def main() -> None:
         output.error("--update-baseline requires --baseline FILE")
         sys.exit(2)
 
+    # Read the baseline before the scan, so that an invalid file fails at once.
+    baseline_fingerprints = []
+    if args.baseline and args.fail_on and not args.update_baseline:
+        from docksec import baseline as baseline_mod
+        try:
+            baseline_fingerprints = baseline_mod.load_baseline(args.baseline)
+        except (OSError, ValueError) as exc:
+            output.error(str(exc))
+            sys.exit(2)
+
     if args.sbom_format and not args.sbom:
         output.error("--sbom-format requires --sbom")
         sys.exit(2)
@@ -785,7 +795,6 @@ def main() -> None:
                 triggering = _findings_at_or_above(results, args.fail_on)
                 if args.baseline:
                     from docksec import baseline as baseline_mod
-                    baseline_fingerprints = baseline_mod.load_baseline(args.baseline)
                     new_ids = {baseline_mod.fingerprint(v) for v in baseline_mod.new_findings(results, baseline_fingerprints)}
                     triggering = [v for v in triggering if baseline_mod.fingerprint(v) in new_ids]
                 if triggering:

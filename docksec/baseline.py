@@ -50,12 +50,13 @@ def fingerprint(vuln: Dict) -> str:
 def _upgrade(saved: str) -> str:
     """Bring a version 1 fingerprint to the current form. An entry that is not a
     fingerprint is returned as it is."""
-    parts = re.fullmatch(r"([^|]*)\|(.*)\|([^|]*)", str(saved))
+    parts = re.fullmatch(r"([^|]*)\|(.*)\|([^|]*)", saved)
     return _fingerprint(*parts.groups()) if parts else saved
 
 
 def load_baseline(path: str) -> List[str]:
-    """Load a baseline file's fingerprints. Returns [] if the file doesn't exist.
+    """Load a baseline file's fingerprints. Returns [] if the file doesn't exist
+    and raises ValueError if it is not a baseline file.
 
     A version 1 file is brought to the current form, because those files are
     committed to people's repositories.
@@ -65,9 +66,24 @@ def load_baseline(path: str) -> List[str]:
             data = json.load(f)
     except FileNotFoundError:
         return []
-    saved = list(data.get("fingerprints", []))
-    if "version" in data:
+    except ValueError as exc:
+        raise ValueError(f"Baseline file {path} is not valid JSON: {exc}") from exc
+
+    saved = data.get("fingerprints", []) if isinstance(data, dict) else None
+    if not isinstance(saved, list) or not all(isinstance(entry, str) for entry in saved):
+        raise ValueError(
+            f"Baseline file {path} must be a JSON object with a \"fingerprints\" list "
+            f"of strings. Save it again with --update-baseline."
+        )
+    version = data.get("version", 1)
+    if version not in (1, _FORMAT_VERSION):
+        raise ValueError(
+            f"Baseline file {path} has version {version!r}, which this DockSec version "
+            f"cannot read."
+        )
+    if version == _FORMAT_VERSION:
         return saved
+
     upgraded = [_upgrade(entry) for entry in saved]
     changed = sum(old != new for old, new in zip(saved, upgraded))
     if changed:

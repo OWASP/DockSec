@@ -138,9 +138,39 @@ class TestLoadSaveBaseline(unittest.TestCase):
         self.assertEqual(loaded, [entry])
 
     def test_load_leaves_entries_it_cannot_read(self):
-        broken = ["", "|", "CVE-1", "CVE-1|", "CVE-1|pkg1", 7, None]
+        broken = ["", "|", "CVE-1", "CVE-1|", "CVE-1|pkg1"]
         loaded, _ = self._load({"fingerprints": broken})
         self.assertEqual(loaded, broken)
+
+    def test_older_entry_accepts_another_tag_but_not_another_finding(self):
+        saved, _ = self._load({"fingerprints": ["CVE-1|api:1 (debian 12.8)|openssl"]})
+        known = {"VulnerabilityID": "CVE-1", "Target": "api:2 (debian 12.8)", "PkgName": "openssl"}
+        new = [
+            {**known, "VulnerabilityID": "CVE-2"},
+            {**known, "PkgName": "libssl3"},
+            {**known, "Target": "api:2 (debian 12.9)"},
+            {**known, "Target": "web:2 (debian 12.8)"},
+        ]
+        self.assertEqual(baseline.new_findings({"json_data": [known] + new}, saved), new)
+
+    def test_load_rejects_a_file_that_is_not_a_baseline(self):
+        for data in (
+            [], None, "a|b|c", {"fingerprints": 5}, {"fingerprints": "a|b|c"},
+            {"fingerprints": {"a|b|c": 1}}, {"fingerprints": [["a"]]},
+            {"fingerprints": [7]}, {"fingerprints": None},
+            {"version": 3, "fingerprints": []}, {"version": None, "fingerprints": []},
+        ):
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, "Baseline file"):
+                self._load(data)
+
+    def test_load_rejects_invalid_json(self):
+        for content in (b"", b'{"fingerprints": ["CVE-1|a', b"\xff\xfe\x00"):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "baseline.json")
+                with open(path, "wb") as f:
+                    f.write(content)
+                with self.assertRaisesRegex(ValueError, "not valid JSON"):
+                    baseline.load_baseline(path)
 
 
 class TestNewFindings(unittest.TestCase):

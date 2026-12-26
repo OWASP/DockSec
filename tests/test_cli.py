@@ -806,7 +806,7 @@ class TestBaselineGate(unittest.TestCase):
         argv = ['docksec', '--image-only', '-i', 'test:latest'] + (extra_argv or [])
         with patch('sys.argv', argv), \
              patch('docksec.docker_scanner.DockerSecurityScanner') as cls:
-            scanner = Mock()
+            scanner = self.scanner = Mock()
             cls.return_value = scanner
             scanner.run_image_only_scan.return_value = {
                 'json_data': [
@@ -861,6 +861,29 @@ class TestBaselineGate(unittest.TestCase):
             ["CRITICAL"], ['--baseline', self.baseline_path, '--fail-on', 'critical']
         )
         self.assertEqual(code, 1)
+
+    def test_invalid_baseline_exits_2_without_scanning(self):
+        for content in ('[]', '{"fingerprints": 5}', '{"fingerprints": ['):
+            with self.subTest(content=content):
+                with open(self.baseline_path, 'w') as f:
+                    f.write(content)
+                with patch('docksec.output.error') as error:
+                    code = self._run_image_only_with(
+                        ["CRITICAL"], ['--baseline', self.baseline_path, '--fail-on', 'critical']
+                    )
+                self.assertEqual(code, 2)
+                self.assertIn(self.baseline_path, error.call_args[0][0])
+                self.scanner.run_image_only_scan.assert_not_called()
+
+    def test_update_baseline_replaces_an_invalid_file(self):
+        with open(self.baseline_path, 'w') as f:
+            f.write('[]')
+        code = self._run_image_only_with(
+            ["CRITICAL"], ['--baseline', self.baseline_path, '--update-baseline', '--fail-on', 'critical']
+        )
+        self.assertEqual(code, 0)
+        with open(self.baseline_path) as f:
+            self.assertEqual(len(json.load(f)['fingerprints']), 1)
 
     def test_fail_on_without_baseline_gates_normally(self):
         code = self._run_image_only_with(["CRITICAL"], ['--fail-on', 'critical'])
