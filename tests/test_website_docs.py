@@ -88,6 +88,7 @@ class TestComposeRulesStayInSync(unittest.TestCase):
         tree = ast.parse(scanner.read_text())
         rules = {}
         unparsed_calls = []
+        conflicting_rules = []
 
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -106,13 +107,22 @@ class TestComposeRulesStayInSync(unittest.TestCase):
             rule_id, severity = node.args[:2]
 
             if (
-                isinstance(rule_id, ast.Constant)
-                and isinstance(rule_id.value, str)
-                and isinstance(severity, ast.Attribute)
+                not isinstance(rule_id, ast.Constant)
+                or not isinstance(rule_id.value, str)
+                or not isinstance(severity, ast.Attribute)
             ):
-                rules[rule_id.value] = severity.attr
-            else:
                 unparsed_calls.append(ast.unparse(node))
+                continue
+
+            rule_id = rule_id.value
+            severity = severity.attr
+
+            if rule_id in rules and rules[rule_id] != severity:
+                conflicting_rules.append(
+                    f"{rule_id}: {rules[rule_id]} vs {severity}"
+                )
+            else:
+                rules[rule_id] = severity
 
         self.assertEqual(
             unparsed_calls,
@@ -120,9 +130,9 @@ class TestComposeRulesStayInSync(unittest.TestCase):
             "Could not extract some scanner rules",
         )
         self.assertEqual(
-            len(rules),
-            17,
-            f"Expected 17 Compose rules, found {len(rules)}",
+            conflicting_rules,
+            [],
+            f"Conflicting severities for duplicate rule IDs: {conflicting_rules}",
         )
 
         return rules
