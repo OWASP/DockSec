@@ -176,6 +176,26 @@ class TestFindingShapeParity(unittest.TestCase):
             missing = REQUIRED_FINDING_KEYS - set(finding)
             self.assertFalse(missing, f"compose finding is missing {missing}")
 
+    def test_license_findings_match_the_image_finding_shape(self):
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "fixture:latest"
+        scanner.license_deny = ("AGPL-3.0-only",)
+        scanner.license_warn = ()
+        entries = scanner._extract_licenses({"Results": [{
+            "Target": "fixture",
+            "Licenses": [{"Name": "AGPL-3.0-only", "PkgName": "pkg",
+                          "PkgVersion": "1.2.3"}],
+        }]})
+        finding = scanner._license_findings(entries)[0]
+        missing = REQUIRED_FINDING_KEYS - set(finding)
+        self.assertFalse(missing, f"licence finding is missing {missing}")
+        self.assertEqual(finding["PkgName"], "pkg")
+        self.assertEqual(finding["InstalledVersion"], "1.2.3")
+        self.assertTrue(finding["Remediation"])
+        self.assertEqual(finding["Source"], "trivy-license")
+
     def test_baseline_fingerprint_works_across_finding_types(self):
         """Ratchet mode keys on a fingerprint built from three fields; a finding
         type missing any of them would silently never match its baseline."""

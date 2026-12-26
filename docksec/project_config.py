@@ -33,6 +33,9 @@ File format::
     offline: false
     ignore_file: .docksec-ignore.yml
     baseline: .docksec-baseline.json
+    licenses:
+      deny: [AGPL-3.0-only, AGPL-3.0-or-later]
+      warn: [GPL-3.0-only]
     rules:
       disabled:
         - compose-missing-healthcheck
@@ -46,7 +49,14 @@ wrong severity while the team believes their committed policy is in force.
 
 import os
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from docksec.enums import LLMProvider, Severity
 
@@ -75,6 +85,60 @@ class RulesConfig(BaseModel):
         default_factory=list,
         description="Rule IDs to disable entirely (compose rule IDs or vulnerability IDs).",
     )
+
+
+class LicensesConfig(BaseModel):
+    """Opt-in licence reporting and policy.
+
+    Identifiers are SPDX expressions matched exactly as written, including
+    case and any ``-only`` / ``-or-later`` suffix. A non-empty deny or warn
+    list enables licence scanning unless ``enabled`` is explicitly false.
+    ``enabled: false`` only governs config-enabled scanning: an explicit
+    ``--licenses`` flag overrides it (CLI > .docksec.yml) and still applies
+    the deny/warn lists below.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = Field(
+        default=None,
+        description="Run Trivy's licence scanner for image scans. false disables config-enabled scanning; an explicit --licenses flag overrides it.",
+    )
+    deny: list[str] = Field(
+        default_factory=list,
+        description="Exact SPDX identifiers that become findings and take part in the fail-on gate.",
+    )
+    warn: list[str] = Field(
+        default_factory=list,
+        description="Exact SPDX identifiers reported in the licence summary only.",
+    )
+
+    @field_validator("deny", "warn")
+    @classmethod
+    def _clean_identifiers(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            identifier = str(item).strip()
+            if not identifier:
+                raise ValueError("licence identifiers must not be empty")
+            if identifier not in cleaned:
+                cleaned.append(identifier)
+        return cleaned
+
+    @model_validator(mode="after")
+    def _check_overlap(self) -> "LicensesConfig":
+        overlap = sorted(set(self.deny) & set(self.warn))
+        if overlap:
+            raise ValueError(
+                "licences cannot be both denied and warned: " + ", ".join(overlap)
+            )
+        return self
+
+    @property
+    def is_enabled(self) -> bool:
+        if self.enabled is not None:
+            return self.enabled
+        return bool(self.deny or self.warn)
 
 
 class DocksecFileConfig(BaseModel):
@@ -135,6 +199,10 @@ class DocksecFileConfig(BaseModel):
     rules: RulesConfig = Field(
         default_factory=RulesConfig,
         description="Per-rule controls.",
+    )
+    licenses: LicensesConfig = Field(
+        default_factory=LicensesConfig,
+        description="Opt-in licence reporting and deny/warn policy.",
     )
 
     @field_validator("severity")

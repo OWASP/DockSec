@@ -1,5 +1,42 @@
 {
   "$defs": {
+    "LicensesConfig": {
+      "additionalProperties": false,
+      "description": "Opt-in licence reporting and policy.\n\nIdentifiers are SPDX expressions matched exactly as written, including\ncase and any ``-only`` / ``-or-later`` suffix. A non-empty deny or warn\nlist enables licence scanning unless ``enabled`` is explicitly false.\n``enabled: false`` only governs config-enabled scanning: an explicit\n``--licenses`` flag overrides it (CLI > .docksec.yml) and still applies\nthe deny/warn lists below.",
+      "properties": {
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Run Trivy's licence scanner for image scans. false disables config-enabled scanning; an explicit --licenses flag overrides it.",
+          "title": "Enabled"
+        },
+        "deny": {
+          "description": "Exact SPDX identifiers that become findings and take part in the fail-on gate.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Deny",
+          "type": "array"
+        },
+        "warn": {
+          "description": "Exact SPDX identifiers reported in the licence summary only.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Warn",
+          "type": "array"
+        }
+      },
+      "title": "LicensesConfig",
+      "type": "object"
+    },
     "RulesConfig": {
       "additionalProperties": false,
       "description": "Per-rule controls.\n\n``disabled`` lists rule IDs (compose rule IDs such as\n``compose-missing-healthcheck``, or vulnerability IDs) that should be\ndropped from the results before scoring, reporting, and the --fail-on gate.\nThis is the blunt, permanent instrument; ``.docksec-ignore.yml`` remains the\nright tool for auditable, per-finding waivers with a reason and an expiry.",
@@ -169,6 +206,10 @@
     "rules": {
       "$ref": "#/$defs/RulesConfig",
       "description": "Per-rule controls."
+    },
+    "licenses": {
+      "$ref": "#/$defs/LicensesConfig",
+      "description": "Opt-in licence reporting and deny/warn policy."
     }
   },
   "title": "DockSec configuration",

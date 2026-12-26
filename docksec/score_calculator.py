@@ -22,7 +22,9 @@ logger = get_custom_logger(__name__)
 #
 #   1: original additive model (through 2026.8.19)
 #   2: severity-weighted with ceilings; unmeasured axes excluded; compose
-#      misconfigurations scored on the configuration axis
+#      misconfigurations scored on the configuration axis. Denied-licence
+#      findings (Source 'trivy-license') are excluded from the
+#      vulnerability axis: a policy change is not a security regression.
 SCORE_VERSION = 2
 
 
@@ -74,7 +76,14 @@ class SecurityScoreCalculator:
         }
 
         dockerfile_content = self._read_dockerfile(results.get('dockerfile_path', ''))
-        vulnerabilities = results.get('json_data', [])
+        # Denied-licence findings are a compliance/policy signal, not a
+        # vulnerability: enabling the licence policy (or changing the deny
+        # list) must not move the security score. They still gate via
+        # --fail-on and appear in reports; they are excluded only here.
+        vulnerabilities = [
+            v for v in results.get('json_data', [])
+            if str(v.get('Source') or '') != 'trivy-license'
+        ]
         image_scan_skipped = results.get('image_scan', {}).get('skipped', False)
         dockerfile_measured = self._dockerfile_was_scanned(results)
 
@@ -87,7 +96,12 @@ class SecurityScoreCalculator:
             breakdown['dockerfile'] = None
 
         # Vulnerability axis. Scored whenever findings exist, or when an image
-        # scan ran and legitimately found nothing.
+        # scan ran and legitimately found nothing. A skipped image scan is
+        # unmeasured even when the only findings are denied licences: licence
+        # findings say nothing about vulnerabilities, so they must not turn
+        # an unmeasured axis into a measured-clean 100. (This restores the
+        # pre-licence behaviour for skipped scans, so SCORE_VERSION is
+        # unchanged.)
         if vulnerabilities:
             breakdown['vulnerabilities'] = self._calculate_vulnerability_score(vulnerabilities)
         elif image_scan_skipped:

@@ -60,3 +60,12 @@ output_dir: ./security-reports
 #   disabled:
 #     - compose-missing-healthcheck
 #     - compose-no-resource-limits
+
+# Opt-in licence reporting and policy. Denied licences become findings and
+# take part in fail_on; warned licences are reported only. SPDX identifiers
+# are matched exactly, including case and -only/-or-later suffixes.
+# enabled: false switches off config-enabled scanning, but an explicit
+# --licenses flag overrides it and still applies the lists below.
+# licenses:
+#   deny: [AGPL-3.0-only, AGPL-3.0-or-later]
+#   warn: [GPL-3.0-only]

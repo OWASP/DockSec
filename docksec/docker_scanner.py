@@ -1,3 +1,4 @@
+import copy
 import os
 import json
 import subprocess
@@ -256,7 +257,7 @@ class DockerSecurityScanner:
                     title = title[:57] + "..."
                 ui.detail(f"    - [{vuln.get('Severity')}] {vuln.get('VulnerabilityID', 'N/A')}: {title}")
     
-    def __init__(self, dockerfile_path: Optional[str], image_name: Optional[str], results_dir: str = RESULTS_DIR, scan_only: bool = False, offline: bool = False):
+    def __init__(self, dockerfile_path: Optional[str], image_name: Optional[str], results_dir: str = RESULTS_DIR, scan_only: bool = False, offline: bool = False, licenses_enabled: bool = False, license_deny=None, license_warn=None, licenses_explicit: bool = False):
         """
         Initialize the Docker Security Scanner with a Dockerfile path and/or image name.
         Verifies that required tools are installed and the specified files exist.
@@ -290,6 +291,21 @@ class DockerSecurityScanner:
         # is used (uses the already-downloaded Trivy vuln DB). Threaded into the
         # image scan calls and SBOM generation below.
         self.offline = offline
+        self.licenses_enabled = licenses_enabled
+        # True only when the user passed --licenses themselves, as opposed
+        # to a committed .docksec.yml policy. The distinction decides the
+        # no-image behaviour: a config policy simply does not apply to a
+        # Dockerfile-only run (skip with a note), while an explicit request
+        # that cannot be honoured is a failure (exit 3).
+        self.licenses_explicit = licenses_explicit
+        self.license_deny = tuple(license_deny or ())
+        self.license_warn = tuple(license_warn or ())
+        self.last_licenses: List[Dict] = []
+        self.last_license_findings: List[Dict] = []
+        self.last_license_scan_failed: bool = False
+        self.last_license_error: Optional[str] = None
+        self.last_license_scan_skipped: bool = False
+        self.last_license_note: Optional[str] = None
         self.analysis_score = None  # Initialize to avoid AttributeError when accessed before calculation
         
         # Scoring is deterministic. It used to ask a model to "Score Docker
@@ -437,11 +453,13 @@ class DockerSecurityScanner:
         # Check cache first (keyed by image digest so rebuilt tags miss)
         cache_id = self._cache_image_id() if self.use_cache else None
         if self.use_cache:
-            cached = self.cache.get(cache_id, severity)
-            if cached:
+            cached = self.cache.get(cache_id, severity, extra=self._license_cache_extra())
+            if cached and self._cached_licenses_replayable(cached.get('results', {})):
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
                 ui.detail("Tip: use --no-cache (or DOCKSEC_USE_CACHE=false) to bypass the cache")
-                return cached.get('results', {})
+                cached_results = cached.get('results', {})
+                self._restore_cached_licenses(cached_results)
+                return cached_results
 
         logger.info(f"Starting image-only scan for {self.image_name}")
         
@@ -469,12 +487,17 @@ class DockerSecurityScanner:
 
         # Get JSON data for vulnerabilities
         json_success, json_data = self.scan_image_json(severity)
-        if json_success:
-            results['json_data'] = json_data
+        if json_data is not None:
+            results['json_data'] = list(json_data) + [dict(f) for f in getattr(self, "last_license_findings", [])]
+        self._record_license_result(results)
+        if not json_success:
+            results['image_scan']['success'] = False
 
-        # Cache results
-        if self.use_cache:
-            self.cache.set(cache_id, results, severity)
+        # Cache results. A failed or skipped licence scan is never cached:
+        # serving it later would report an unenforced policy as a clean
+        # result (and, for explicit --licenses, hide a must-fail run).
+        if self.use_cache and json_success and self._licenses_cacheable():
+            self.cache.set(cache_id, results, severity, extra=self._license_cache_extra())
 
         # Print final summary
         if not json_data:
@@ -655,6 +678,252 @@ class DockerSecurityScanner:
         
         return filtered_vulnerabilities
     
+    def _license_policy(self, name: str) -> str:
+        # Exact SPDX matching: case and -only/-or-later suffixes matter.
+        if name in getattr(self, "license_deny", ()):
+            return "deny"
+        if name in getattr(self, "license_warn", ()):
+            return "warn"
+        return "allow"
+
+    def _extract_licenses(self, scan_results: Dict) -> List[Dict]:
+        entries = []
+        for result in scan_results.get("Results", []) or []:
+            target = result.get("Target", "")
+            for item in result.get("Licenses", []) or []:
+                name = str(item.get("Name") or "").strip()
+                if not name:
+                    continue
+                entries.append({
+                    "Name": name,
+                    "Policy": self._license_policy(name),
+                    "Category": item.get("Category"),
+                    "Severity": item.get("Severity"),
+                    "PkgName": item.get("PkgName"),
+                    "InstalledVersion": item.get("PkgVersion") or item.get("InstalledVersion"),
+                    "FilePath": item.get("FilePath"),
+                    "Target": target,
+                    "Confidence": item.get("Confidence"),
+                    "Link": item.get("Link"),
+                })
+        return entries
+
+    @staticmethod
+    def _summarize_licenses(entries: List[Dict]) -> List[Dict]:
+        grouped: Dict[tuple, Dict] = {}
+        for entry in entries:
+            key = (entry["Name"], entry["Policy"])
+            summary = grouped.setdefault(key, {
+                "Name": entry["Name"],
+                "Policy": entry["Policy"],
+                "Count": 0,
+                "Packages": [],
+                "Categories": [],
+                "Targets": [],
+            })
+            summary["Count"] += 1
+            for field, target in (("PkgName", "Packages"), ("Category", "Categories"), ("Target", "Targets")):
+                value = entry.get(field)
+                if value and value not in summary[target]:
+                    summary[target].append(value)
+        for summary in grouped.values():
+            for field in ("Packages", "Categories", "Targets"):
+                summary[field].sort()
+        return sorted(grouped.values(), key=lambda item: (item["Name"], item["Policy"]))
+
+    def _license_findings(self, entries: List[Dict]) -> List[Dict]:
+        findings = []
+        for entry in entries:
+            if entry["Policy"] != "deny":
+                continue
+            pkg = entry.get("PkgName") or "unknown package"
+            findings.append({
+                "VulnerabilityID": "DOCKSEC-LICENSE-DENIED",
+                "Target": entry.get("FilePath") or entry.get("Target") or self.image_name,
+                "PkgName": entry.get("PkgName") or "unknown",
+                "InstalledVersion": entry.get("InstalledVersion") or "N/A",
+                "FixedVersion": None,
+                "Severity": Severity.HIGH.value,
+                "Title": f"Denied licence {entry['Name']} in {pkg}",
+                "Description": (
+                    f"Package {pkg} uses licence {entry['Name']}, which is "
+                    "denied by the DockSec licence policy."
+                ),
+                "Status": "affected",
+                "CVSS": None,
+                "PrimaryURL": entry.get("Link") or "",
+                "Remediation": (
+                    f"Replace {pkg} with a package under an allowed licence, "
+                    f"remove it, or update the licences policy in .docksec.yml "
+                    f"if {entry['Name']} is acceptable."
+                ),
+                "Line": None,
+                "Source": "trivy-license",
+                "License": entry["Name"],
+                "LicensePolicy": "deny",
+            })
+        return findings
+
+    def _license_scan_failed(self, message: str) -> bool:
+        self.last_licenses = []
+        self.last_license_findings = []
+        self.last_license_scan_failed = True
+        self.last_license_error = message
+        self.last_license_scan_skipped = False
+        self.last_license_note = None
+        ui.error(f"Trivy licence scan failed: {message}")
+        return False
+
+    def _license_no_image(self) -> None:
+        """Record the licence outcome when no image was scanned.
+
+        A policy enabled only by .docksec.yml applies to image scans, so a
+        Dockerfile-only run skips it with a note and still succeeds. An
+        explicit --licenses request cannot be honoured without an image,
+        so it fails (the CLI exits 3) rather than silently passing a gate
+        the user asked for.
+        """
+        self.last_licenses = []
+        self.last_license_findings = []
+        if getattr(self, "licenses_explicit", False):
+            self._license_scan_failed(
+                "no image was scanned (--licenses requires an image)"
+            )
+            return
+        self.last_license_scan_failed = False
+        self.last_license_error = None
+        self.last_license_scan_skipped = True
+        self.last_license_note = (
+            "skipped: no image was scanned (the licence policy in "
+            ".docksec.yml applies to image scans)"
+        )
+        ui.info(f"Licence scan {self.last_license_note}")
+
+    def _record_license_result(self, results: Dict) -> None:
+        if not getattr(self, "licenses_enabled", False):
+            return
+        results['licenses'] = copy.deepcopy(list(getattr(self, "last_licenses", [])))
+        # Distinct from image_scan: 'success' here is only about whether
+        # the licence policy was enforced, never about the vulnerability
+        # scan (and vice versa).
+        results['license_scan'] = {
+            'success': not getattr(self, "last_license_scan_failed", False),
+            'skipped': bool(getattr(self, "last_license_scan_skipped", False)),
+            'error': getattr(self, "last_license_error", None),
+            'note': getattr(self, "last_license_note", None),
+        }
+
+    def _restore_cached_licenses(self, results: Dict) -> None:
+        # Never let a previous scan on this instance leak into a cache hit.
+        # Copy, never alias: the cached results object is shared, so
+        # mutating restored state (or findings tagged from it) must not
+        # rewrite the cache entry for the next run.
+        self.last_licenses = copy.deepcopy(list(results.get('licenses') or []))
+        self.last_license_findings = [
+            dict(f) for f in results.get('json_data') or []
+            if f.get('VulnerabilityID') == 'DOCKSEC-LICENSE-DENIED'
+        ]
+        license_scan = results.get('license_scan') or {}
+        self.last_license_scan_failed = license_scan.get('success') is False
+        self.last_license_error = license_scan.get('error')
+        self.last_license_scan_skipped = bool(license_scan.get('skipped'))
+        self.last_license_note = license_scan.get('note')
+
+    def _scan_licenses(self, severity: str = "CRITICAL,HIGH") -> bool:
+        self.last_licenses = []
+        self.last_license_findings = []
+        self.last_license_scan_failed = False
+        self.last_license_error = None
+        self.last_license_scan_skipped = False
+        self.last_license_note = None
+        if not getattr(self, "licenses_enabled", False):
+            return True
+        cmd = [
+            "trivy", "image", "-f", "json", "--scanners", "license",
+            "--no-progress", "--skip-version-check",
+        ]
+        if getattr(self, "offline", False):
+            cmd += ["--offline-scan", "--skip-db-update"]
+        cmd.append(self.image_name)
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8",
+                timeout=600, shell=False,
+            )
+        except subprocess.TimeoutExpired:
+            return self._license_scan_failed("timed out after 600 seconds")
+        except (OSError, subprocess.SubprocessError) as exc:
+            return self._license_scan_failed(str(exc))
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip()[:200] or f"exit {result.returncode}"
+            return self._license_scan_failed(detail)
+        if not (result.stdout or "").strip():
+            return self._license_scan_failed("Trivy produced no licence output")
+        try:
+            payload = json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            return self._license_scan_failed(f"could not parse Trivy licence output: {exc}")
+        if not isinstance(payload, dict):
+            return self._license_scan_failed("Trivy licence output was not a JSON object")
+        entries = self._extract_licenses(payload)
+        # The summary always reports every licence found; the denied
+        # findings are HIGH, so they honour --severity like every other
+        # finding: --severity CRITICAL excludes them from json_data (and
+        # therefore from --fail-on). The CLI widens the scan severity to
+        # cover --fail-on, so --severity CRITICAL --fail-on HIGH still
+        # includes them and gates.
+        self.last_licenses = self._summarize_licenses(entries)
+        severities = {s.strip().upper() for s in severity.split(',') if s.strip()}
+        self.last_license_findings = (
+            self._license_findings(entries)
+            if Severity.HIGH.value in severities else []
+        )
+        return True
+
+    def _license_cache_extra(self) -> str:
+        # The origin matters, not just the policy: a config-enabled run may
+        # legitimately skip licence scanning (no image) and succeed, while
+        # an explicit --licenses run must fail in that case. Keying them
+        # alike would let one replay the other's outcome.
+        if not getattr(self, "licenses_enabled", False) and not getattr(
+            self, "licenses_explicit", False
+        ):
+            return ""
+        origin = "explicit" if getattr(self, "licenses_explicit", False) else "config"
+        return (
+            f"licenses:{origin}:"
+            + ",".join(getattr(self, "license_deny", ()))
+            + "|"
+            + ",".join(getattr(self, "license_warn", ()))
+        )
+
+    def _cached_licenses_replayable(self, results: Dict) -> bool:
+        """Whether a cache hit may stand in for this run's licence scan.
+
+        A skipped or failed licence scan is never replayed: it did not
+        enforce the policy, so serving it would report an unenforced (or,
+        for explicit --licenses, a must-fail) run as a clean success.
+        Entries with no licence outcome at all predate the policy key and
+        likewise cannot prove the policy ran.
+        """
+        if not getattr(self, "licenses_enabled", False) and not getattr(
+            self, "licenses_explicit", False
+        ):
+            return True
+        license_scan = results.get('license_scan')
+        if not isinstance(license_scan, dict):
+            return False
+        return (
+            license_scan.get('success') is not False
+            and not license_scan.get('skipped')
+        )
+
+    def _licenses_cacheable(self) -> bool:
+        """Whether this run's licence outcome may be written to the cache."""
+        return not getattr(self, "last_license_scan_failed", False) and not getattr(
+            self, "last_license_scan_skipped", False
+        )
+
     def scan_image_json(self, severity: str = "CRITICAL,HIGH") -> Tuple[bool, Optional[List[Dict]]]:
         """
         Scan Docker image using Trivy and return the results as structured data (compact).
@@ -720,10 +989,15 @@ class DockerSecurityScanner:
                 return False, None
             
             if not result.stdout:
-                return True, []
-
-            response = json.loads(result.stdout)
-            filtered_results = self._filter_scan_results(response)
+                filtered_results = []
+            else:
+                response = json.loads(result.stdout)
+                filtered_results = self._filter_scan_results(response)
+            # The licence outcome is recorded separately (license_scan);
+            # it must not flip the vulnerability scan's success signal,
+            # or a licence failure is misreported as IMAGE_SCAN_FAILED.
+            # Callers check last_license_scan_failed and the CLI exits 3.
+            self._scan_licenses(severity)
             
             # Print compact summary
             self._print_compact_vulnerability_summary(filtered_results)
@@ -926,11 +1200,13 @@ class DockerSecurityScanner:
         if self.image_name and self.use_cache:
             cache_id = self._cache_image_id()
             dockerfile_fp = self._dockerfile_fingerprint()
-            cached = self.cache.get(cache_id, severity, extra=dockerfile_fp)
-            if cached:
+            cached = self.cache.get(cache_id, severity, extra=f"{dockerfile_fp}|{self._license_cache_extra()}")
+            if cached and self._cached_licenses_replayable(cached.get('results', {})):
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
                 ui.detail("Tip: use --no-cache (or DOCKSEC_USE_CACHE=false) to bypass the cache")
-                return cached.get('results', {})
+                cached_results = cached.get('results', {})
+                self._restore_cached_licenses(cached_results)
+                return cached_results
 
         scan_status = True
         results = {
@@ -990,12 +1266,25 @@ class DockerSecurityScanner:
             # above has already put its findings in json_data, and overwriting
             # would silently discard every one of them on a full scan.
             json_success, json_data = self.scan_image_json(severity)
-            if json_success:
+            if json_data is not None:
                 results['json_data'].extend(json_data)
+                results['json_data'].extend(dict(f) for f in getattr(self, "last_license_findings", []))
+            self._record_license_result(results)
+            if not json_success:
+                scan_status = False
+                results['image_scan']['success'] = False
+            if getattr(self, "last_license_scan_failed", False):
+                scan_status = False
 
-            # Cache results
-            if self.use_cache:
-                self.cache.set(cache_id, results, severity, extra=dockerfile_fp)
+            # Cache results, but never a failed/skipped licence scan.
+            if self.use_cache and json_success and self._licenses_cacheable():
+                self.cache.set(cache_id, results, severity, extra=f"{dockerfile_fp}|{self._license_cache_extra()}")
+
+        if getattr(self, "licenses_enabled", False) and not self.image_name:
+            self._license_no_image()
+            self._record_license_result(results)
+            if self.last_license_scan_failed:
+                scan_status = False
 
         # Print final summary
         target_name = self.image_name if self.image_name else self.dockerfile_path

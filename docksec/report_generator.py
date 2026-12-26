@@ -121,6 +121,9 @@ class ReportGenerator:
             "severity_counts": self._count_by_severity(json_results),
         }
         
+        if "licenses" in results:
+            report_data["licenses"] = results["licenses"]
+
         # Add AI findings if available
         if "ai_findings" in results:
             report_data["ai_analysis"] = results["ai_findings"]
@@ -338,7 +341,14 @@ class ReportGenerator:
 
     @staticmethod
     def _sarif_security_severity(vuln: Dict) -> str:
-        """The numeric score GitHub ranks by, falling back to severity."""
+        """The numeric score GitHub ranks by, falling back to severity.
+
+        A denied licence is a policy finding, not a vulnerability with a
+        CVSS-equivalent severity, so it gets no security-severity rather
+        than a fabricated 7.0 from its HIGH gate severity.
+        """
+        if str(vuln.get("Source") or "") == "trivy-license":
+            return ""
         cvss = str(vuln.get("CVSS") or "").strip()
         if cvss:
             return cvss
@@ -359,6 +369,8 @@ class ReportGenerator:
         primary_url = vuln.get("PrimaryURL")
         if primary_url:
             rule["helpUri"] = primary_url
+        if str(vuln.get("Source") or "") == "trivy-license":
+            rule["properties"]["tags"] = ["license", "policy"]
         return rule
 
     @staticmethod
@@ -399,6 +411,9 @@ class ReportGenerator:
         priority = vuln.get("Priority")
         if priority:
             properties["priority"] = priority
+        if str(vuln.get("Source") or "") == "trivy-license":
+            properties["license"] = vuln.get("License")
+            properties["licensePolicy"] = vuln.get("LicensePolicy")
         if properties:
             result["properties"] = properties
 
@@ -819,6 +834,7 @@ class ReportGenerator:
                 severity_counts=severity_counts,
                 suppressed_count=results.get("suppressed_count"),
                 ignore_file=results.get("ignore_file"),
+                licenses=results.get("licenses"),
             )
 
             # Save the HTML file
@@ -945,6 +961,22 @@ class ReportGenerator:
                             "See JSON/CSV for the complete list.",
                         ]
                     )
+
+            licenses = results.get("licenses")
+            if licenses is not None:
+                lines.extend(["", "## Licences", ""])
+                if not licenses:
+                    lines.append("No licences reported.")
+                else:
+                    lines.append("| Licence | Policy | Count | Packages |")
+                    lines.append("|---------|--------|-------|----------|")
+                    for item in licenses:
+                        lines.append(
+                            f"| {self._escape_markdown(item.get('Name'))} "
+                            f"| {self._escape_markdown(item.get('Policy'))} "
+                            f"| {item.get('Count', 0)} "
+                            f"| {self._escape_markdown(', '.join(item.get('Packages') or []))} |"
+                        )
 
             with open(output_file, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
