@@ -135,13 +135,13 @@ def _is_root_user(config: Dict) -> bool:
 
 
 def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
-    """Return ``(host_source, read_only)`` for a host bind mount, else ``None``."""
+    """Return ``(source, read_only)`` for a named volume or host bind mount, else ``None``."""
     if isinstance(entry, dict):
         vol_type = str(entry.get("type") or "").strip().lower()
-        if vol_type and vol_type != "bind":
+        if vol_type and vol_type not in ("bind", "volume"):
             return None
         source = str(entry.get("source") or "").strip()
-        if not source.startswith("/"):
+        if not source:
             return None
         return source, bool(entry.get("read_only"))
 
@@ -150,7 +150,7 @@ def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
         return None
     parts = text.split(":")
     source = parts[0].strip()
-    if not source.startswith("/"):
+    if not source:
         return None
     read_only = False
     if len(parts) >= 3:
@@ -191,8 +191,23 @@ def _sensitive_host_mounts(config: Dict) -> List[Dict]:
         if not parsed:
             continue
         source, read_only = parsed
-        if _is_sensitive_host_path(source):
+        if source.startswith("/") and _is_sensitive_host_path(source):
             mounts.append({"path": _normalize_posix_path(source), "read_only": read_only})
+    return mounts
+
+
+def _service_mounts(config: Dict) -> Dict[str, bool]:
+    """Named volumes and host paths a service mounts, mapped to writable."""
+    volumes = config.get("volumes")
+    mounts: Dict[str, bool] = {}
+    for entry in volumes if isinstance(volumes, list) else []:
+        parsed = _parse_volume(entry)
+        if not parsed:
+            continue
+        source, read_only = parsed
+        # './data/' and './data' are the same host path.
+        key = _normalize_posix_path(source) if source.startswith("/") else source.rstrip("/")
+        mounts[key] = mounts.get(key, False) or not read_only
     return mounts
 
 
@@ -224,7 +239,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
         return []
 
     # Build a view of each service once; the rules below are queries over it.
-    view = {}
+    view: Dict[str, Dict] = {}
     for name, config in services.items():
         if not isinstance(config, dict):
             continue
@@ -252,6 +267,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             ),
             "sensitive_host_mounts": _sensitive_host_mounts(config),
             "root_user": _is_root_user(config),
+            "mounts": _service_mounts(config),
         }
 
     chains: List[Dict] = []
@@ -401,6 +417,73 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 f"Put '{target_name}' on its own network that '{entry_name}' does not "
                 f"join, or move {target['credentials'][0]} to a Docker secret so a "
                 f"compromise of '{entry_name}' does not hand over the password.",
+            ))
+
+    # Chain 5: escalation through a shared volume. An internet-facing service
+    # writes into a volume that a more privileged service, not itself exposed,
+    # also mounts.
+    for entry_name, entry in view.items():
+        if not entry["internet_facing"]:
+            continue
+        # Already covered by chain 2 when the exposed service can escape on its
+        # own: that is the shorter path to the host, so only it is reported.
+        if entry["privileged"] or entry["socket_mounted"]:
+            continue
+        # A sensitive host path is already reported for the exposed service by
+        # chain 4: it reaches the host through that mount without a second
+        # service. Other volumes the pair shares are still reported here.
+        reported = {m["path"] for m in entry["sensitive_host_mounts"]}
+        exposure_finding = (
+            "compose-host-network"
+            if entry["config"].get("network_mode") == "host" and not entry["config"].get("ports")
+            else "compose-port-bound-all-interfaces"
+        )
+        for target_name, target in view.items():
+            if target_name == entry_name or target["internet_facing"]:
+                continue
+            shared = [
+                volume for volume, writable in entry["mounts"].items()
+                if writable and volume in target["mounts"] and volume not in reported
+            ]
+            escapes = target["privileged"] or target["socket_mounted"]
+            if not escapes:
+                # A root service is only a step up when it can change what is
+                # in the volume; one that can escape is, even reading it.
+                if not target["root_user"]:
+                    continue
+                shared = [v for v in shared if target["mounts"][v]]
+            if not shared:
+                continue
+            volumes = ", ".join(f"'{v}'" for v in shared)
+            if target["socket_mounted"]:
+                mechanism, finding = "mounts the Docker socket", "compose-docker-socket-mount"
+            elif target["privileged"]:
+                mechanism, finding = "runs privileged", "compose-privileged"
+            else:
+                mechanism, finding = "runs as root", "compose-no-non-root-user"
+            # Chain 3 can fire on the same pair. It is a different path (a
+            # credential over the network, not a file in a volume) with a
+            # different fix, so both are reported.
+            chains.append(_chain(
+                "chain-shared-volume-escalation",
+                f"'{entry_name}' is internet-facing and writes to {volumes}, "
+                f"which '{target_name}' also mounts",
+                Severity.CRITICAL.value if escapes else Severity.HIGH.value,
+                [entry_name, target_name],
+                [exposure_finding, finding],
+                f"'{entry_name}' accepts connections from outside the host and "
+                f"mounts {volumes} writable. '{target_name}' is not exposed, but it "
+                f"mounts the same volume and {mechanism}. A file that a compromised "
+                f"'{entry_name}' writes there is read or executed by "
+                f"'{target_name}' with more privilege"
+                + (
+                    ", and from there the host is one step away."
+                    if escapes else ", as root in a second container."
+                ),
+                f"Stop sharing {volumes} between '{entry_name}' and '{target_name}'."
+                if escapes else
+                f"Mount {volumes} read-only in '{target_name}' (':ro'), or stop "
+                f"sharing it with '{entry_name}'.",
             ))
 
     chains.sort(key=lambda c: -Severity.rank(c["severity"]))
