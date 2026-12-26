@@ -7,15 +7,23 @@ secret-carrying Dockerfile.
 
 import json
 import unittest
+from pathlib import Path
 
 from docksec.findings import (
+    AI_BAKED_CREDENTIAL_RULE,
+    AI_PICKLE_MODEL_RULE,
+    AI_UNVERIFIED_DOWNLOAD_RULE,
     HADOLINT_SEVERITY,
     HADOLINT_TRIVY_COLLISIONS,
+    check_ai_dockerfile_content,
     deduplicate,
+    deduplicate_ai_findings,
     parse_hadolint_json,
     parse_trivy_config_json,
+    scan_ai_dockerfile_findings,
     summarize,
 )
+from docksec.remediation import build_plan
 
 
 def _hadolint(code, level="warning", line=1, message="msg"):
@@ -217,6 +225,405 @@ class TestSummary(unittest.TestCase):
         self.assertIn("3 Dockerfile issue(s)", text)
         self.assertIn("CRITICAL: 1", text)
         self.assertIn("HIGH: 2", text)
+
+
+class TestAIDockerfileChecks(unittest.TestCase):
+    """Tests for static AI model serving Dockerfile checks."""
+
+    _HF_BASE = "https://huggingface.co"
+    _HF_CDN = "https://cdn-lfs.hf.co"
+    _STORAGE_BASE = "https://storage.example.com"
+    _EXAMPLE_BASE = "https://example.com"
+
+    def test_pickle_model_copy_and_add_positive_cases(self):
+        cases = [
+            "COPY ./weights/model.pt /app/models/model.pt",
+            "COPY ./weights/model.pth /app/models/",
+            "COPY ./artifacts/classifier.pkl /app/model.pkl",
+            "COPY ./artifacts/pipeline.pickle /app/",
+            "COPY ./artifacts/scaler.joblib /app/",
+            "ADD ./models/pytorch_model.bin /app/models/pytorch_model.bin",
+            "COPY --chown=app:app ./checkpoints/adapter_model.bin /srv/weights/",
+            'COPY ["weights/model.pt", "/app/models/model.pt"]',
+        ]
+        for line in cases:
+            with self.subTest(line=line):
+                dockerfile = f"FROM python:3.12-slim\n{line}\n"
+                findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+                rule_ids = [f["VulnerabilityID"] for f in findings]
+                self.assertIn(AI_PICKLE_MODEL_RULE, rule_ids)
+                match = [f for f in findings if f["VulnerabilityID"] == AI_PICKLE_MODEL_RULE][0]
+                self.assertEqual(match["Severity"], "MEDIUM")
+                self.assertEqual(match["Line"], 2)
+                self.assertIn("safetensors", match["Description"].lower())
+
+    def test_pickle_model_copy_negative_cases(self):
+        cases = [
+            "COPY ./models/model.safetensors /app/models/model.safetensors",
+            "COPY ./models/model.onnx /app/models/model.onnx",
+            "COPY ./models/model.gguf /app/models/model.gguf",
+            "COPY ./tools/helper.bin /usr/local/bin/helper.bin",
+            "COPY ./requirements.txt /app/requirements.txt",
+        ]
+        for line in cases:
+            with self.subTest(line=line):
+                dockerfile = f"FROM python:3.12-slim\n{line}\n"
+                findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+                rule_ids = [f["VulnerabilityID"] for f in findings]
+                self.assertNotIn(AI_PICKLE_MODEL_RULE, rule_ids)
+
+    def test_unverified_model_download_positive_cases(self):
+        cases = [
+            f"RUN curl -fsSL {self._HF_BASE}/org/model/resolve/main/model.safetensors -o /models/model.safetensors",
+            f"RUN wget -q {self._HF_CDN}/repos/abc/model.safetensors -O /models/model.safetensors",
+            "RUN huggingface-cli download org/model --local-dir /models",
+            "RUN hf download org/model --revision main --local-dir /models",
+            f"RUN curl -fsSL {self._STORAGE_BASE}/weights/llama.gguf -o /models/llama.gguf",
+        ]
+        for line in cases:
+            with self.subTest(line=line):
+                dockerfile = f"FROM python:3.12-slim\n{line}\n"
+                findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+                rule_ids = [f["VulnerabilityID"] for f in findings]
+                self.assertIn(AI_UNVERIFIED_DOWNLOAD_RULE, rule_ids)
+                match = [f for f in findings if f["VulnerabilityID"] == AI_UNVERIFIED_DOWNLOAD_RULE][0]
+                self.assertEqual(match["Severity"], "MEDIUM")
+                self.assertEqual(match["Line"], 2)
+
+    def test_unverified_model_download_negative_cases(self):
+        pinned_sha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+        cases = [
+            f"RUN curl -fsSL {self._HF_BASE}/org/model/resolve/{pinned_sha}/model.safetensors -o /models/model.safetensors",
+            f"RUN huggingface-cli download org/model --revision {pinned_sha} --local-dir /models",
+            f"RUN hf download org/model --revision={pinned_sha} --local-dir /models",
+            (
+                f"RUN curl -fsSL {self._HF_BASE}/org/model/resolve/main/model.safetensors "
+                "-o /models/model.safetensors && echo '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  /models/model.safetensors' | sha256sum -c -"
+            ),
+            (
+                f"RUN wget -q {self._STORAGE_BASE}/weights/llama.gguf -O /models/llama.gguf "
+                "&& sha256sum --check /models/SHA256SUMS"
+            ),
+            f"RUN curl -fsSL {self._EXAMPLE_BASE}/install.sh -o /tmp/install.sh",
+        ]
+        for line in cases:
+            with self.subTest(line=line):
+                dockerfile = f"FROM python:3.12-slim\n{line}\n"
+                findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+                rule_ids = [f["VulnerabilityID"] for f in findings]
+                self.assertNotIn(AI_UNVERIFIED_DOWNLOAD_RULE, rule_ids)
+
+    def test_baked_ai_credential_positive_cases(self):
+        cases = [
+            "ENV HF_TOKEN=hf_exampletoken123456",
+            "ENV HUGGING_FACE_HUB_TOKEN hf_exampletoken123456",
+            'ARG OPENAI_API_KEY="sk-example123456"',
+            "ENV ANTHROPIC_API_KEY=sk-ant-example123456",
+        ]
+        for line in cases:
+            with self.subTest(line=line):
+                dockerfile = f"FROM python:3.12-slim\n{line}\n"
+                findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+                rule_ids = [f["VulnerabilityID"] for f in findings]
+                self.assertIn(AI_BAKED_CREDENTIAL_RULE, rule_ids)
+                match = [f for f in findings if f["VulnerabilityID"] == AI_BAKED_CREDENTIAL_RULE][0]
+                self.assertEqual(match["Severity"], "HIGH")
+                self.assertEqual(match["Line"], 2)
+
+    def test_baked_ai_credential_negative_cases(self):
+        cases = [
+            "ARG HF_TOKEN",
+            "ARG OPENAI_API_KEY=",
+            'ENV HF_TOKEN=""',
+            "ENV OPENAI_API_KEY=$OPENAI_API_KEY",
+            "ENV ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}",
+            "ENV MODEL_NAME=meta-llama/Llama-3",
+        ]
+        for line in cases:
+            with self.subTest(line=line):
+                dockerfile = f"FROM python:3.12-slim\n{line}\n"
+                findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+                rule_ids = [f["VulnerabilityID"] for f in findings]
+                self.assertNotIn(AI_BAKED_CREDENTIAL_RULE, rule_ids)
+
+    def test_baked_credential_deduplicated_against_trivy_ds031(self):
+        dockerfile = "FROM python:3.12-slim\nENV HF_TOKEN=hf_exampletoken123456\n"
+        ai_findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+        trivy_findings = parse_trivy_config_json(
+            _trivy_result([_misconfig("DS031", "HIGH", line=2)]),
+            "Dockerfile",
+        )
+        merged, dropped = deduplicate_ai_findings(ai_findings, trivy_findings)
+        self.assertEqual(dropped, 1)
+        self.assertEqual([f["VulnerabilityID"] for f in merged], ["DS031"])
+
+        # Different line must not be dropped.
+        trivy_other_line = parse_trivy_config_json(
+            _trivy_result([_misconfig("DS031", "HIGH", line=9)]),
+            "Dockerfile",
+        )
+        merged2, dropped2 = deduplicate_ai_findings(ai_findings, trivy_other_line)
+        self.assertEqual(dropped2, 0)
+        self.assertEqual(
+            sorted(f["VulnerabilityID"] for f in merged2),
+            sorted(["DS031", AI_BAKED_CREDENTIAL_RULE]),
+        )
+
+    def test_ai_findings_match_shared_shape_remediation_docs_and_examples(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        for rule_id in (
+            AI_PICKLE_MODEL_RULE,
+            AI_UNVERIFIED_DOWNLOAD_RULE,
+            AI_BAKED_CREDENTIAL_RULE,
+        ):
+            doc_path = repo_root / "docs" / "rules" / f"{rule_id}.md"
+            self.assertTrue(doc_path.is_file(), f"Missing rule doc: {doc_path}")
+
+        insecure_path = repo_root / "examples" / "dockerfile" / "Dockerfile.ai-serving-insecure"
+        hardened_path = repo_root / "examples" / "dockerfile" / "Dockerfile.ai-serving-hardened"
+        self.assertTrue(insecure_path.is_file())
+        self.assertTrue(hardened_path.is_file())
+
+        insecure_findings = scan_ai_dockerfile_findings(str(insecure_path))
+        found_ids = {f["VulnerabilityID"] for f in insecure_findings}
+        self.assertEqual(
+            found_ids,
+            {
+                AI_PICKLE_MODEL_RULE,
+                AI_UNVERIFIED_DOWNLOAD_RULE,
+                AI_BAKED_CREDENTIAL_RULE,
+            },
+        )
+        for finding in insecure_findings:
+            self.assertEqual(finding["Source"], "docksec-ai-rules")
+            self.assertIn("docs/rules/", finding["PrimaryURL"])
+            self.assertIsInstance(finding["Line"], int)
+
+        plan = build_plan(insecure_findings)
+        self.assertEqual(len(plan.dockerfile_edits), 3)
+
+        hardened_findings = scan_ai_dockerfile_findings(str(hardened_path))
+        self.assertEqual(hardened_findings, [])
+
+    def test_heredoc_continuations_and_escape_directive(self):
+        # Heredoc body must be checked as RUN, not parsed as top-level ENV.
+        dockerfile = (
+            "FROM python:3.12-slim\n"
+            "RUN <<EOF\n"
+            "ENV HF_TOKEN=hf_not_a_dockerfile_env\n"
+            f"curl -fsSL {self._HF_BASE}/org/model/resolve/main/model.safetensors -o /models/m.safetensors\n"
+            "EOF\n"
+        )
+        findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+        rule_ids = [f["VulnerabilityID"] for f in findings]
+        self.assertEqual(rule_ids, [AI_UNVERIFIED_DOWNLOAD_RULE])
+        self.assertEqual(findings[0]["Line"], 2)
+
+        # Blank and comment lines inside backslash continuation must not break COPY.
+        cont_df = (
+            "FROM python:3.12-slim\n"
+            "COPY \\\n"
+            "\n"
+            "# model weights\n"
+            "./models/model.pt /app/models/\n"
+        )
+        cont_findings = check_ai_dockerfile_content(cont_df, "Dockerfile")
+        self.assertEqual([f["VulnerabilityID"] for f in cont_findings], [AI_PICKLE_MODEL_RULE])
+        self.assertEqual(cont_findings[0]["Line"], 2)
+
+        # Backtick escape parser directive.
+        esc_df = (
+            "# escape=`\n"
+            "FROM python:3.12-slim\n"
+            "COPY `\n"
+            "./models/model.pt /app/models/\n"
+        )
+        esc_findings = check_ai_dockerfile_content(esc_df, "Dockerfile")
+        self.assertEqual([f["VulnerabilityID"] for f in esc_findings], [AI_PICKLE_MODEL_RULE])
+        self.assertEqual(esc_findings[0]["Line"], 3)
+
+    def test_edge_cases_bin_substrings_exec_run_partial_checksum_and_fallbacks(self):
+        # Non-model .bin files containing 'llm' or 'weight' as substrings must not trigger.
+        clean_bin = (
+            "FROM python:3.12-slim\n"
+            "COPY ./tools/installmgr.bin /usr/local/bin/\n"
+            "COPY ./data/overweight.bin /usr/local/bin/\n"
+            f"RUN curl -fsSL {self._HF_BASE}/api/models/meta-llama/Llama-3\n"
+            "ENV HF_TOKEN=${HF_TOKEN:-}\n"
+            "ENV OPENAI_API_KEY=${OPENAI_API_KEY-}\n"
+        )
+        self.assertEqual(check_ai_dockerfile_content(clean_bin, "Dockerfile"), [])
+
+        # JSON exec-form RUN with huggingface-cli / hf download.
+        exec_df = (
+            "FROM python:3.12-slim\n"
+            'RUN ["huggingface-cli", "download", "org/model", "--local-dir", "/models"]\n'
+            'RUN ["hf", "download", "org/model", "--revision", "abcdef0"]\n'
+        )
+        exec_findings = check_ai_dockerfile_content(exec_df, "Dockerfile")
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in exec_findings],
+            [AI_UNVERIFIED_DOWNLOAD_RULE, AI_UNVERIFIED_DOWNLOAD_RULE],
+        )
+
+        # Two downloads in one RUN where only one has an inline sha256sum check.
+        partial_df = (
+            "FROM python:3.12-slim\n"
+            f"RUN curl -fsSL {self._HF_BASE}/org/a/resolve/main/a.safetensors -o /models/a.safetensors "
+            f"&& curl -fsSL {self._HF_BASE}/org/b/resolve/main/b.safetensors -o /models/b.safetensors "
+            "&& echo 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef  /models/a.safetensors' | sha256sum -c -\n"
+        )
+        partial_findings = check_ai_dockerfile_content(partial_df, "Dockerfile")
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in partial_findings],
+            [AI_UNVERIFIED_DOWNLOAD_RULE],
+        )
+
+        # Multi-pair ENV and non-empty fallback default both flag baked credentials.
+        multi_env = (
+            "FROM python:3.12-slim\n"
+            "ENV HF_TOKEN=hf_one OPENAI_API_KEY=sk-two\n"
+            "ENV ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-sk-ant-default}\n"
+        )
+        multi_findings = check_ai_dockerfile_content(multi_env, "Dockerfile")
+        self.assertEqual(len(multi_findings), 3)
+        self.assertTrue(
+            all(f["VulnerabilityID"] == AI_BAKED_CREDENTIAL_RULE for f in multi_findings)
+        )
+
+    def test_deduplication_handles_unnormalized_ids_and_multiline_env_spans(self):
+        # Unnormalized Trivy ID (AVD-DS-0031) without 'secret' in title.
+        dockerfile = "FROM python:3.12-slim\nENV HF_TOKEN=hf_exampletoken123456\n"
+        ai_findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+        raw_trivy = [
+            {
+                "VulnerabilityID": "AVD-DS-0031",
+                "Title": "Hardcoded value in ENV",
+                "Line": 2,
+                "Source": "trivy-config",
+            }
+        ]
+        merged, dropped = deduplicate_ai_findings(ai_findings, raw_trivy)
+        self.assertEqual(dropped, 1)
+        self.assertEqual(len(merged), 1)
+
+        # Multi-line ENV where Trivy reports DS031 on a continuation line.
+        trivy_cont = parse_trivy_config_json(
+            _trivy_result([_misconfig("DS031", "HIGH", line=3)]),
+            "Dockerfile",
+        )
+        merged_span, dropped_span = deduplicate_ai_findings(
+            ai_findings, trivy_cont, line_spans={2: (2, 3)}
+        )
+        self.assertEqual(dropped_span, 1)
+        self.assertEqual([f["VulnerabilityID"] for f in merged_span], ["DS031"])
+
+    def test_checksum_and_heredoc_adversarial_edge_cases(self):
+        # Inline variable/short-hash stdin checksum must not suppress a second unverified download.
+        var_partial = (
+            "FROM python:3.12-slim\n"
+            f"RUN curl -fsSL {self._HF_BASE}/org/a/resolve/main/a.safetensors -o /models/a.safetensors "
+            f"&& curl -fsSL {self._HF_BASE}/org/b/resolve/main/b.safetensors -o /models/b.safetensors "
+            '&& echo "$EXPECTED_SHA  /models/a.safetensors" | sha256sum -c -\n'
+        )
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in check_ai_dockerfile_content(var_partial, "Dockerfile")],
+            [AI_UNVERIFIED_DOWNLOAD_RULE],
+        )
+
+        # Unrelated sha256sum before curl -c (cookie jar) must not count as checksum verification.
+        cookie_jar = (
+            "FROM python:3.12-slim\n"
+            "RUN sha256sum /tmp/something.txt "
+            f"&& curl -c /tmp/cookies -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors -o /m.safetensors\n"
+        )
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in check_ai_dockerfile_content(cookie_jar, "Dockerfile")],
+            [AI_UNVERIFIED_DOWNLOAD_RULE],
+        )
+
+        # Space-indented EOF inside <<EOF must not prematurely close the heredoc.
+        indented_eof = (
+            "FROM python:3.12-slim\n"
+            "RUN <<EOF\n"
+            "echo hi\n"
+            "  EOF\n"
+            "ENV HF_TOKEN=inside_heredoc\n"
+            "EOF\n"
+            "COPY ./models/model.pt /app/models/\n"
+        )
+        findings = check_ai_dockerfile_content(indented_eof, "Dockerfile")
+        self.assertEqual([(f["VulnerabilityID"], f["Line"]) for f in findings], [(AI_PICKLE_MODEL_RULE, 7)])
+
+    def test_quoted_bitshift_escaped_backslash_and_dev_stdin(self):
+        # Quoted heredoc delimiter (RUN <<'EOF') must still be parsed as a heredoc.
+        quoted_hd = (
+            "FROM python:3.12-slim\n"
+            "RUN <<'EOF'\n"
+            "ENV HF_TOKEN=inside_quoted_heredoc\n"
+            f"curl -fsSL {self._HF_BASE}/org/model/resolve/main/model.safetensors -o /models/m.safetensors\n"
+            "EOF\n"
+        )
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(quoted_hd, "Dockerfile")],
+            [(AI_UNVERIFIED_DOWNLOAD_RULE, 2)],
+        )
+
+        # Quoted << inside RUN must not swallow subsequent instructions as a heredoc.
+        bitshift_df = (
+            "FROM python:3.12-slim\n"
+            'RUN python3 -c "x = a << b"\n'
+            "COPY ./models/model.pt /app/models/\n"
+        )
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(bitshift_df, "Dockerfile")],
+            [(AI_PICKLE_MODEL_RULE, 3)],
+        )
+
+        # Escaped trailing backslash (\\) must not be treated as a line continuation.
+        escaped_bs_df = (
+            "FROM python:3.12-slim\n"
+            "RUN echo foo\\\\\n"
+            "COPY ./models/model.pt /app/models/\n"
+        )
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(escaped_bs_df, "Dockerfile")],
+            [(AI_PICKLE_MODEL_RULE, 3)],
+        )
+
+        # /dev/stdin with a short bogus hash must not count as a manifest checksum.
+        dev_stdin_df = (
+            "FROM python:3.12-slim\n"
+            f"RUN curl -fsSL {self._HF_BASE}/org/a/resolve/main/a.safetensors -o /models/a.safetensors "
+            '&& echo "deadbeef  /models/a.safetensors" | sha256sum -c /dev/stdin\n'
+        )
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(dev_stdin_df, "Dockerfile")],
+            [(AI_UNVERIFIED_DOWNLOAD_RULE, 2)],
+        )
+
+        # Quoted "-" or "/dev/stdin" with a bogus hash must not count as a manifest checksum.
+        for stdin_arg in ('"-"', "'/dev/stdin'"):
+            quoted_stdin_df = (
+                "FROM python:3.12-slim\n"
+                f"RUN curl -fsSL {self._HF_BASE}/org/a/resolve/main/a.safetensors -o /models/a.safetensors "
+                f'&& echo "deadbeef  /models/a.safetensors" | sha256sum -c {stdin_arg}\n'
+            )
+            self.assertEqual(
+                [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(quoted_stdin_df, "Dockerfile")],
+                [(AI_UNVERIFIED_DOWNLOAD_RULE, 2)],
+            )
+
+        # Repeated --revision where the last flag overrides with a branch name must still be flagged.
+        override_rev_df = (
+            "FROM python:3.12-slim\n"
+            "RUN huggingface-cli download org/model "
+            "--revision a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 --revision main\n"
+        )
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(override_rev_df, "Dockerfile")],
+            [(AI_UNVERIFIED_DOWNLOAD_RULE, 2)],
+        )
 
 
 if __name__ == "__main__":
