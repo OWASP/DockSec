@@ -225,6 +225,22 @@ def build(
             "No OS package inventory was found in this image (distroless or "
             "scratch base?). OS-level vulnerabilities could not be assessed.",
         )
+    elif (
+        not image_scan.get("skipped")
+        and image_scan.get("success")
+        # An explicit None means the scanner ran but could not determine
+        # the inventory state (e.g. Trivy returned empty stdout). A
+        # missing key is different: older/cached results carry no flag
+        # and are not reported as a gap.
+        and "os_package_inventory" in image_scan
+        and image_scan.get("os_package_inventory") is None
+    ):
+        completeness.detection_gap(
+            "OS_PACKAGE_INVENTORY_UNKNOWN",
+            "Trivy returned no output for this image, so whether it has an "
+            "OS package inventory is unknown. OS-level vulnerabilities "
+            "could not be assessed.",
+        )
 
     # Remediation gaps: findings are known but acting on them is harder.
     vulnerabilities = results.get("json_data") or []

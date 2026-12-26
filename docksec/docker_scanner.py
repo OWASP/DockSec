@@ -295,6 +295,9 @@ class DockerSecurityScanner:
         # image scan calls and SBOM generation below.
         self.offline = offline
         self.analysis_score = None  # Initialize to avoid AttributeError when accessed before calculation
+        # None = unknown until a Trivy JSON report is parsed; reset on
+        # every scan_image_json call so scans never inherit stale state.
+        self._os_package_inventory = None
         
         # Scoring is deterministic. It used to ask a model to "Score Docker
         # security 1-100" from a count summary, which meant two runs over
@@ -678,6 +681,10 @@ class DockerSecurityScanner:
         
         # Validate severity input
         severity = self._validate_severity(severity)
+        # Unknown until this scan's report is parsed. Resetting here keeps
+        # an early return or failure from leaking a previous scan's value
+        # into this scan's results.
+        self._os_package_inventory = None
         logger.info(f"Starting Trivy JSON scan for image: {self.image_name}")
         
         try:
@@ -727,6 +734,10 @@ class DockerSecurityScanner:
                 return False, None
             
             if not result.stdout:
+                # No report to evaluate: inventory stays explicitly
+                # unknown (None) so completeness records a gap instead
+                # of presenting a silent clean result.
+                self._os_package_inventory = None
                 return True, []
 
             response = json.loads(result.stdout)
