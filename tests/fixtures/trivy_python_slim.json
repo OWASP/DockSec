@@ -1,0 +1,19 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": "python:3.13-slim",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {"Family": "debian", "Name": "12.7"},
+    "ImageID": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "DiffIDs": ["sha256:3333333333333333333333333333333333333333333333333333333333333333"],
+    "RepoTags": ["python:3.13-slim"]
+  },
+  "Results": [
+    {
+      "Target": "python:3.13-slim (debian 12.7)",
+      "Class": "os-pkgs",
+      "Type": "debian",
+      "Vulnerabilities": []
+    }
+  ]
+}

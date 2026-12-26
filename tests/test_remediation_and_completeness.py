@@ -4,7 +4,9 @@ Together these turn "here is a severity table" into "here is what to run, and
 here is what I could not check".
 """
 
+import json
 import unittest
+from pathlib import Path
 
 from docksec import completeness as completeness_mod
 from docksec.remediation import (
@@ -244,6 +246,85 @@ class TestCompleteness(unittest.TestCase):
         self.assertIn("rule-based", note)
         self.assertIn("Dockerfile", note)
         self.assertIn("firewalls", note)
+
+
+class TestOsPackageInventory(unittest.TestCase):
+    """A distroless/scratch image scans "clean" because Trivy finds no OS
+    package inventory to check; the report must say so instead of
+    presenting an unqualified clean result."""
+
+    def _fixture(self, name):
+        path = Path(__file__).parent / "fixtures" / name
+        return json.loads(path.read_text())
+
+    def test_distroless_fixture_has_no_os_package_inventory(self):
+        report = self._fixture("trivy_distroless_static.json")
+        self.assertFalse(completeness_mod.has_os_package_inventory(report))
+
+    def test_python_slim_fixture_has_os_package_inventory(self):
+        report = self._fixture("trivy_python_slim.json")
+        self.assertTrue(completeness_mod.has_os_package_inventory(report))
+
+    def test_known_os_family_counts_even_without_results(self):
+        # A clean image may produce no Results at all; the detected OS
+        # family still proves the inventory was readable.
+        report = {"Metadata": {"OS": {"Family": "alpine"}}, "Results": None}
+        self.assertTrue(completeness_mod.has_os_package_inventory(report))
+
+    def test_missing_inventory_is_a_detection_gap(self):
+        results = {
+            "json_data": [],
+            "image_scan": {
+                "skipped": False,
+                "success": True,
+                "os_package_inventory": False,
+            },
+        }
+        record = completeness_mod.build(results)
+        self.assertTrue(record.has_detection_gap)
+        self.assertIn(
+            "NO_OS_PACKAGE_INVENTORY", [gap["code"] for gap in record.gaps]
+        )
+        self.assertIn("distroless", " ".join(record.messages()))
+
+    def test_present_inventory_is_not_a_gap(self):
+        results = {
+            "json_data": [],
+            "image_scan": {
+                "skipped": False,
+                "success": True,
+                "os_package_inventory": True,
+            },
+        }
+        self.assertTrue(completeness_mod.build(results).is_complete)
+
+    def test_explicit_unknown_inventory_is_a_gap(self):
+        # The scanner ran but could not determine the inventory state
+        # (e.g. Trivy returned empty stdout): an explicit None is a
+        # detection gap, not a silent clean result.
+        results = {
+            "json_data": [],
+            "image_scan": {
+                "skipped": False,
+                "success": True,
+                "os_package_inventory": None,
+            },
+        }
+        record = completeness_mod.build(results)
+        self.assertTrue(record.has_detection_gap)
+        self.assertIn(
+            "OS_PACKAGE_INVENTORY_UNKNOWN",
+            [gap["code"] for gap in record.gaps],
+        )
+
+    def test_unknown_inventory_state_is_not_a_gap(self):
+        # Older/cached results carry no flag; absence of evidence is not
+        # reported as a gap.
+        results = {
+            "json_data": [],
+            "image_scan": {"skipped": False, "success": True},
+        }
+        self.assertTrue(completeness_mod.build(results).is_complete)
 
 
 if __name__ == "__main__":
