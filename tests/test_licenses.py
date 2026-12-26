@@ -283,3 +283,20 @@ def test_no_image_config_policy_skips_explicit_fails():
             assert results["license_scan"]["error"] is None
         else:
             assert "--licenses requires an image" in results["license_scan"]["error"]
+
+
+def test_restore_cached_licenses_does_not_share_mutation():
+    cached = {
+        "licenses": [{"Name": "AGPL-3.0-only", "Packages": ["agpl-pkg"]}],
+        "json_data": [{
+            "VulnerabilityID": "DOCKSEC-LICENSE-DENIED",
+            "Target": "fixture (debian 12)",
+        }],
+        "license_scan": {"success": True, "error": None},
+    }
+    scanner = make_scanner()
+    scanner._restore_cached_licenses(cached)
+    scanner.last_licenses[0]["Packages"].append("mutated")
+    scanner.last_license_findings[0]["Target"] = "web (fixture (debian 12))"
+    assert cached["licenses"][0]["Packages"] == ["agpl-pkg"]
+    assert cached["json_data"][0]["Target"] == "fixture (debian 12)"

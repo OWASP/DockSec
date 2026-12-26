@@ -1,3 +1,4 @@
+import copy
 import os
 import json
 import subprocess
@@ -487,7 +488,7 @@ class DockerSecurityScanner:
         # Get JSON data for vulnerabilities
         json_success, json_data = self.scan_image_json(severity)
         if json_data is not None:
-            results['json_data'] = list(json_data) + getattr(self, "last_license_findings", [])
+            results['json_data'] = list(json_data) + [dict(f) for f in getattr(self, "last_license_findings", [])]
         self._record_license_result(results)
         if not json_success:
             results['image_scan']['success'] = False
@@ -800,7 +801,7 @@ class DockerSecurityScanner:
     def _record_license_result(self, results: Dict) -> None:
         if not getattr(self, "licenses_enabled", False):
             return
-        results['licenses'] = list(getattr(self, "last_licenses", []))
+        results['licenses'] = copy.deepcopy(list(getattr(self, "last_licenses", [])))
         # Distinct from image_scan: 'success' here is only about whether
         # the licence policy was enforced, never about the vulnerability
         # scan (and vice versa).
@@ -813,9 +814,12 @@ class DockerSecurityScanner:
 
     def _restore_cached_licenses(self, results: Dict) -> None:
         # Never let a previous scan on this instance leak into a cache hit.
-        self.last_licenses = list(results.get('licenses') or [])
+        # Copy, never alias: the cached results object is shared, so
+        # mutating restored state (or findings tagged from it) must not
+        # rewrite the cache entry for the next run.
+        self.last_licenses = copy.deepcopy(list(results.get('licenses') or []))
         self.last_license_findings = [
-            f for f in results.get('json_data') or []
+            dict(f) for f in results.get('json_data') or []
             if f.get('VulnerabilityID') == 'DOCKSEC-LICENSE-DENIED'
         ]
         license_scan = results.get('license_scan') or {}
@@ -1224,7 +1228,7 @@ class DockerSecurityScanner:
             json_success, json_data = self.scan_image_json(severity)
             if json_data is not None:
                 results['json_data'].extend(json_data)
-                results['json_data'].extend(getattr(self, "last_license_findings", []))
+                results['json_data'].extend(dict(f) for f in getattr(self, "last_license_findings", []))
             self._record_license_result(results)
             if not json_success:
                 scan_status = False

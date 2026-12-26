@@ -496,10 +496,13 @@ class ComposeOrchestrator:
                     if res['image_scan']['output']:
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
-                        # Tag findings with service name
+                        # Tag copies with the service name: res may be the
+                        # cached results object, and mutating its findings
+                        # would re-prefix Target on every repeat/cache hit.
                         for f in res['json_data']:
-                            f['Target'] = f"{service_name} ({f.get('Target', '')})"
-                        all_findings.extend(res['json_data'])
+                            tagged = dict(f)
+                            tagged['Target'] = f"{service_name} ({f.get('Target', '')})"
+                            all_findings.append(tagged)
                 else:
                     # Both
                     res = service_scanner.run_full_scan(severity)
@@ -518,8 +521,9 @@ class ComposeOrchestrator:
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
                         for f in res['json_data']:
-                            f['Target'] = f"{service_name} ({f.get('Target', '')})"
-                        all_findings.extend(res['json_data'])
+                            tagged = dict(f)
+                            tagged['Target'] = f"{service_name} ({f.get('Target', '')})"
+                            all_findings.append(tagged)
                 if self.licenses_enabled and res is None:
                     # Dockerfile-only service: same rule as a single scan.
                     # A config policy skips with a note; an explicit

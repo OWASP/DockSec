@@ -343,3 +343,59 @@ def test_compose_dockerfile_only_licence_skip_vs_explicit(tmp_path, mocker):
     assert results['license_scan']['success'] is False
     assert [e['service'] for e in results['failed_services']] == ['app']
     assert 'Licence scan failed' in results['failed_services'][0]['reason']
+
+
+def test_compose_target_prefix_applied_once_on_repeat_cached_result(
+        valid_compose_file, tmp_path, mocker):
+    # A cache hit hands back the same results object every run; tagging
+    # must copy findings, or Target gains another "service (" prefix on
+    # each repeat (and the cached entry itself is rewritten).
+    denied = {
+        'VulnerabilityID': 'DOCKSEC-LICENSE-DENIED',
+        'Severity': 'HIGH',
+        'Target': 'fixture (debian 12)',
+    }
+    shared = {
+        'dockerfile_scan': {'success': True, 'output': '', 'skipped': True},
+        'image_scan': {'success': True, 'output': ''},
+        'json_data': [denied],
+        'licenses': [{'Name': 'AGPL-3.0-only', 'Policy': 'deny'}],
+        'license_scan': {'success': True, 'error': None},
+    }
+    mock_scanner = mocker.patch('docksec.compose_scanner.DockerSecurityScanner')
+    mock_scanner.return_value.run_image_only_scan.side_effect = (
+        lambda severity: shared
+    )
+    mock_scanner.return_value.run_full_scan.side_effect = lambda severity: shared
+
+    for _ in range(2):
+        results = ComposeOrchestrator(
+            valid_compose_file, scan_only=True, licenses_enabled=True,
+            license_deny=['AGPL-3.0-only'],
+        ).run_full_scan()
+        targets = [f['Target'] for f in results['json_data']]
+        assert targets == [
+            'web (fixture (debian 12))',
+            'db (fixture (debian 12))',
+        ]
+    assert denied['Target'] == 'fixture (debian 12)'
+
+    # Same guarantee on the build+image (run_full_scan) branch.
+    (tmp_path / "Dockerfile").write_text("FROM scratch\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n  app:\n    build: .\n    image: fixture:latest\n"
+        "    user: '1000:1000'\n    read_only: true\n"
+        "    security_opt: ['no-new-privileges:true']\n"
+    )
+    for _ in range(2):
+        results = ComposeOrchestrator(
+            str(compose), scan_only=True, licenses_enabled=True,
+            license_deny=['AGPL-3.0-only'],
+        ).run_full_scan()
+        denied_targets = [
+            f['Target'] for f in results['json_data']
+            if f.get('VulnerabilityID') == 'DOCKSEC-LICENSE-DENIED'
+        ]
+        assert denied_targets == ['app (fixture (debian 12))']
+    assert denied['Target'] == 'fixture (debian 12)'
