@@ -400,6 +400,14 @@ class TestAiModelDockerfileRules(unittest.TestCase):
         )
         self.assertEqual(scan_ai_dockerfile_rules(quoted_semi_valid, "Dockerfile"), [])
 
+        # Direct checksum file named `<model>.sha256` passes cleanly.
+        checksum_file_valid = (
+            "FROM python:3.12\n"
+            "RUN curl -fsSL -o model.safetensors https://huggingface.co/org/repo/resolve/main/model.safetensors "
+            "&& sha256sum -c model.safetensors.sha256\n"
+        )
+        self.assertEqual(scan_ai_dockerfile_rules(checksum_file_valid, "Dockerfile"), [])
+
     def test_model_api_credential_positive_cases(self):
         from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_ai_dockerfile_rules
 
@@ -600,6 +608,31 @@ class TestAiModelDockerfileRules(unittest.TestCase):
                     exit_code = exc.code
 
         self.assertEqual(exit_code, 3)
+
+    def test_scan_dockerfile_findings_succeeds_on_readable_file_and_reports_dir_error(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from docksec.findings import RULE_MODEL_API_CREDENTIAL, scan_dockerfile_findings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dockerfile = Path(tmp) / "Dockerfile"
+            dockerfile.write_text("FROM python:3.12\nENV HF_TOKEN=hf_example123\n", encoding="utf-8")
+            with (
+                patch("docksec.findings.run_hadolint", return_value=(True, [], None)),
+                patch("docksec.findings.run_trivy_config", return_value=(True, [], None)),
+            ):
+                findings, errors = scan_dockerfile_findings(str(dockerfile))
+                self.assertEqual(errors, [])
+                self.assertEqual(
+                    [f["VulnerabilityID"] for f in findings], [RULE_MODEL_API_CREDENTIAL]
+                )
+
+                _, dir_errors = scan_dockerfile_findings(tmp)
+                self.assertTrue(
+                    any("Could not read Dockerfile for AI checks" in err for err in dir_errors)
+                )
 
     def test_copy_bracket_fallback_and_empty_input(self):
         from docksec.findings import RULE_PICKLE_MODEL_FILE, scan_ai_dockerfile_rules

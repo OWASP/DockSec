@@ -23,9 +23,7 @@ logger = get_custom_logger(__name__)
 #   1: original additive model (through 2026.8.19)
 #   2: severity-weighted with ceilings; unmeasured axes excluded; compose
 #      misconfigurations scored on the configuration axis
-#   3: static AI model-serving Dockerfile checks (pickle models, unverified
-#      downloads, model API credentials)
-SCORE_VERSION = 3
+SCORE_VERSION = 2
 
 
 class SecurityScoreCalculator:

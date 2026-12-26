@@ -452,7 +452,10 @@ def _is_checksum_sink_for_file(subcommand: str, output_name: str) -> bool:
     if not _CHECKSUM_VERIFY_RE.search(sink):
         return False
 
-    filename_re = re.compile(rf"(?<![\w.-]){re.escape(output_name)}(?![\w.-])")
+    filename_re = re.compile(
+        rf"(?<![\w.-]){re.escape(output_name)}"
+        rf"(?:(?![\w.-])|(?=\.(?:sha256|sha512|sha1|md5|txt)\b))"
+    )
     # Piped stdin check (e.g. `echo "<sha>  model.safetensors" | sha256sum -c -`)
     if len(stages) >= 2 and re.search(r"(?:-c|--check)\s+-(?:\s|$)", sink):
         return bool(filename_re.search(stages[-2]))
