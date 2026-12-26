@@ -539,6 +539,7 @@ def _parse_copy_add_paths(args: str) -> Tuple[List[str], str]:
                 str_items = [str(item) for item in parsed]
                 return str_items[:-1], str_items[-1]
         except json.JSONDecodeError:
+            # Fall through to shell-form parsing when not valid JSON.
             pass
 
     try:
@@ -682,6 +683,7 @@ def _decode_run_body(args: str) -> str:
                     return items[2]
                 return shlex.join(items)
         except json.JSONDecodeError:
+            # Fall through to shell-form parsing when not valid JSON.
             pass
     return body
 
@@ -769,10 +771,16 @@ def _extract_env_arg_assignments(keyword: str, args: str) -> List[Tuple[str, str
         return []
 
     if keyword == "ARG":
-        if "=" not in trimmed:
-            return []
-        key, val = trimmed.split("=", 1)
-        return [(key.strip(), val.strip())]
+        try:
+            arg_tokens = shlex.split(trimmed)
+        except ValueError:
+            arg_tokens = trimmed.split()
+        arg_pairs: List[Tuple[str, str]] = []
+        for tok in arg_tokens:
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                arg_pairs.append((k.strip(), v.strip()))
+        return arg_pairs
 
     # ENV supports both `ENV KEY=VALUE KEY2=VALUE2` and legacy `ENV KEY VALUE`.
     try:
@@ -881,15 +889,17 @@ def check_ai_dockerfile_content(content: str, target: str) -> List[Dict]:
 
 def _scan_ai_dockerfile_with_spans(
     dockerfile_path: str,
-) -> Tuple[List[Dict], Dict[int, Tuple[int, int]]]:
-    """Read a Dockerfile and return AI findings alongside instruction line spans."""
+) -> Tuple[List[Dict], Dict[int, Tuple[int, int]], Optional[str]]:
+    """Read a Dockerfile and return AI findings, instruction spans, and any read error."""
     try:
         with open(dockerfile_path, "r", encoding="utf-8", errors="ignore") as handle:
             content = handle.read()
     except OSError as exc:
-        logger.warning(f"Could not read Dockerfile for AI checks: {exc}")
-        return [], {}
-    return _collect_ai_findings_and_spans(content, dockerfile_path)
+        msg = f"Could not read Dockerfile for AI checks: {exc}"
+        logger.warning(msg)
+        return [], {}, msg
+    ai_findings, spans = _collect_ai_findings_and_spans(content, dockerfile_path)
+    return ai_findings, spans, None
 
 
 def scan_ai_dockerfile_findings(dockerfile_path: str) -> List[Dict]:
@@ -971,7 +981,9 @@ def scan_dockerfile_findings(
     if dropped:
         logger.debug(f"Dropped {dropped} Hadolint finding(s) duplicated by Trivy config")
 
-    ai_findings, ai_spans = _scan_ai_dockerfile_with_spans(dockerfile_path)
+    ai_findings, ai_spans, ai_error = _scan_ai_dockerfile_with_spans(dockerfile_path)
+    if ai_error:
+        errors.append(ai_error)
     findings, ai_dropped = deduplicate_ai_findings(
         ai_findings, findings, line_spans=ai_spans
     )
