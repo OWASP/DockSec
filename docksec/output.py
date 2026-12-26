@@ -147,13 +147,19 @@ def error(message: str) -> None:
 
 
 def severity_table(counts: Dict[str, int]) -> None:
-    """Render the box-drawing severity summary (Critical/High/Medium/Low)."""
+    """Render the box-drawing severity summary (Critical/High/Medium/Low).
+
+    An Unrated column is added only when there is something to put in it.
+    """
     console = get_console()
+    columns = list(_SEVERITY_STYLES)
+    if counts.get("UNKNOWN"):
+        columns.append(("UNKNOWN", "Unrated", "magenta"))
     table = Table(box=SQUARE, show_edge=True, pad_edge=True, expand=False)
-    for _key, header, style in _SEVERITY_STYLES:
+    for _key, header, style in columns:
         table.add_column(header, justify="center", style=style, header_style=style)
     row = []
-    for key, _header, style in _SEVERITY_STYLES:
+    for key, _header, style in columns:
         value = counts.get(key, 0)
         row.append(Text(str(value), style=f"bold {style}" if value else "dim"))
     table.add_row(*row)

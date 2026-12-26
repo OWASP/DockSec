@@ -9,6 +9,7 @@ import json
 import tempfile
 import time
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 from docksec import epss
@@ -29,6 +30,10 @@ class TestPriorityTiers(unittest.TestCase):
 
     def test_low_severity_and_unexploited_is_low_priority(self):
         self.assertEqual(epss.compute_priority("MEDIUM", 0.2), epss.LOW_PRIORITY)
+
+    def test_unrated_but_exploited_ranks_above_low_priority(self):
+        tier = epss.compute_priority("UNKNOWN", 0.95)
+        self.assertGreater(epss.priority_rank(tier), epss.priority_rank(epss.LOW_PRIORITY))
 
     def test_threshold_boundary_is_inclusive(self):
         self.assertEqual(epss.compute_priority("HIGH", 0.90), epss.FIX_NOW)
@@ -142,6 +147,16 @@ class TestFetchAndCache(unittest.TestCase):
         with patch("docksec.epss._fetch_batch", return_value={}) as mock_batch:
             epss.fetch_scores(cves)
         self.assertEqual(mock_batch.call_count, 3)
+
+    def test_stops_after_a_timeout_but_not_after_an_error_answer(self):
+        """Each timeout costs 15 seconds; an error answer is quick."""
+        cves = [f"CVE-2021-{i:05d}" for i in range(250)]
+        error_answer = urllib.error.HTTPError("url", 503, "busy", None, None)
+        for failure, calls in ((TimeoutError(), 1), (error_answer, 3)):
+            with self.subTest(failure=failure), \
+                 patch("urllib.request.urlopen", side_effect=failure) as urlopen:
+                self.assertEqual(epss.fetch_scores(cves), {})
+                self.assertEqual(urlopen.call_count, calls)
 
     def test_unknown_cves_are_simply_absent(self):
         """The API omits CVEs it does not know, so the response is not a 1:1

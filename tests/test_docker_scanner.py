@@ -223,6 +223,14 @@ class TestDockerSecurityScanner(unittest.TestCase):
         combined_output = ' '.join(str(call) for call in mock_ui.detail.call_args_list)
         self.assertIn('CRITICAL', combined_output)
 
+    @patch('docksec.docker_scanner.ui')
+    def test_compact_summary_names_unrated_findings(self, mock_ui):
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner._print_compact_vulnerability_summary([{'Severity': 'HIGH'}, {'Severity': 'UNKNOWN'}])
+        mock_ui.detail.assert_any_call("  Vulnerabilities: HIGH: 1 | UNKNOWN: 1 | Total: 2")
+
     def test_scan_results_cache_initialization(self):
         """Test ScanResultsCache initialization."""
         from docksec.docker_scanner import ScanResultsCache

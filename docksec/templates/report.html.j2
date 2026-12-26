@@ -552,6 +552,9 @@
             <!-- Vulnerability Summary Section -->
             <div class="section">
                 <h2>Vulnerability Summary</h2>
+                {% if unrated_note %}
+                <p><strong>Unrated:</strong> {{ unrated_note }}</p>
+                {% endif %}
                 {% if not vulnerabilities %}
                 <div class="no-issues">No vulnerabilities found</div>
                 {% if suppressed_count %}
@@ -575,6 +578,12 @@
                         <div class="severity-count">{{ severity_counts.get('LOW', 0) }}</div>
                         <div class="severity-label">Low</div>
                     </div>
+                    {% if severity_counts.get('UNKNOWN') %}
+                    <div class="severity-item">
+                        <div class="severity-count">{{ severity_counts['UNKNOWN'] }}</div>
+                        <div class="severity-label">Unrated</div>
+                    </div>
+                    {% endif %}
                 </div>
                 <p><strong>Total vulnerabilities:</strong> {{ vulnerabilities | length }}</p>
                 {% set fixable = vulnerabilities | selectattr('FixedVersion', 'defined') | selectattr('FixedVersion') | list | length %}

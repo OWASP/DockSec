@@ -121,6 +121,9 @@ class ReportGenerator:
             "severity_counts": self._count_by_severity(json_results),
         }
         
+        if results.get("completeness"):
+            report_data["scan_info"]["completeness"] = results["completeness"]
+
         # Add AI findings if available
         if "ai_findings" in results:
             report_data["ai_analysis"] = results["ai_findings"]
@@ -305,13 +308,15 @@ class ReportGenerator:
     @staticmethod
     def _sarif_rule(rule_id: str, vuln: Dict) -> Dict:
         """Build the SARIF rule (reportingDescriptor) for one finding type."""
+        # Left out when there is none, because GitHub expects a number here.
+        score = ReportGenerator._sarif_security_severity(vuln)
         rule = {
             "id": rule_id,
             "name": rule_id,
             "shortDescription": {"text": vuln.get("Title") or rule_id},
             "fullDescription": {"text": vuln.get("Description") or vuln.get("Title") or rule_id},
             "defaultConfiguration": {"level": ReportGenerator._sarif_level(vuln.get("Severity"))},
-            "properties": {"security-severity": ReportGenerator._sarif_security_severity(vuln)},
+            "properties": {"security-severity": score} if score else {},
         }
         primary_url = vuln.get("PrimaryURL")
         if primary_url:
@@ -678,6 +683,11 @@ class ReportGenerator:
                 for severity, count in severity_counts.items():
                     pdf.cell(0, 7, f"{severity}: {count}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
+            unrated_note = self._unrated_note(results)
+            if unrated_note:
+                pdf.multi_cell(0, 7, f"Unrated: {unrated_note}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+            if vulnerabilities:
                 pdf.ln(5)
 
                 # Top vulnerabilities
@@ -776,6 +786,7 @@ class ReportGenerator:
                 severity_counts=severity_counts,
                 suppressed_count=results.get("suppressed_count"),
                 ignore_file=results.get("ignore_file"),
+                unrated_note=self._unrated_note(results),
             )
 
             # Save the HTML file
@@ -840,6 +851,9 @@ class ReportGenerator:
             if not any(severity_counts.values()):
                 lines.append("| No vulnerabilities found | 0 |")
             lines.append("")
+            unrated_note = self._unrated_note(results)
+            if unrated_note:
+                lines.extend([f"> **Unrated:** {unrated_note}", ""])
 
             lines.extend(["## Vulnerabilities", ""])
             if not vulnerabilities:
@@ -935,6 +949,14 @@ class ReportGenerator:
             .replace("|", "\\|")
             .replace("\n", " ")
         )
+
+    @staticmethod
+    def _unrated_note(results: Dict) -> str:
+        """The completeness note on findings without a severity rating."""
+        gaps = (results.get("completeness") or {}).get("gaps", [])
+        return next((gap["message"] for gap in gaps
+                     if gap["code"] == "NO_SEVERITY_RATING"), "")
+
     def _count_by_severity(self, vulnerabilities: List[Dict]) -> Dict[str, int]:
         """
         Count vulnerabilities by severity level.

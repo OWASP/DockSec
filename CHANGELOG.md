@@ -49,6 +49,13 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **Findings without a severity rating are no longer dropped without a word.**
+  DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
+  score are listed in the priority tiers, and the completeness notes count all
+  of them, also in the HTML, PDF, JSON and Markdown reports. Add `UNKNOWN` to
+  `--severity` to list every one. The score and `--fail-on` are unchanged, and
+  `--update-baseline` leaves unrated findings out. (#274)
+
 - **`docksec --compose` now honours `--offline` for every service.** Per-service
   scans ignored `--offline`, so Trivy updated its database and images missing
   locally were pulled. Services whose image is not available locally are now

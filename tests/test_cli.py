@@ -188,7 +188,8 @@ class TestCLI(unittest.TestCase):
         main()
 
         # 'critical' is normalized to 'CRITICAL' and passed to the image scan.
-        scanner.run_image_only_scan.assert_called_once_with('CRITICAL')
+        # UNKNOWN is always fetched, so unrated findings can be counted.
+        scanner.run_image_only_scan.assert_called_once_with('CRITICAL,UNKNOWN')
 
     @patch('sys.argv', ['docksec', '--image-only', '-i', 'test:latest', '--format', 'json,xml'])
     def test_invalid_format_exits_2(self):
@@ -604,6 +605,146 @@ class TestFailOnGate(unittest.TestCase):
 
     def test_no_fail_on_never_gates(self):
         self.assertEqual(self._run_image_only_with(["CRITICAL"], None), 0)
+
+
+class TestUnratedFindings(unittest.TestCase):
+    """Findings with no severity rating are counted, and never silently dropped."""
+
+    LIKELY = {"VulnerabilityID": "CVE-2021-44228", "PkgName": "log4j-core",
+              "FixedVersion": "2.15.0", "Severity": "UNKNOWN"}
+    UNLIKELY = {"VulnerabilityID": "CVE-2026-0001", "PkgName": "libc6", "Severity": "UNKNOWN"}
+    NO_SCORE = {"VulnerabilityID": "TEMP-0000000-A1B2C3", "PkgName": "liblzma5", "Severity": "UNKNOWN"}
+    RATED = {"VulnerabilityID": "CVE-2026-0002", "PkgName": "openssl", "Severity": "HIGH"}
+    SCORES = {
+        "CVE-2021-44228": {"epss": 0.94, "percentile": 0.99},
+        "CVE-2026-0001": {"epss": 0.001, "percentile": 0.20},
+        "CVE-2026-0002": {"epss": 0.001, "percentile": 0.20},
+    }
+
+    def _scan(self, findings, *flags, scores=None):
+        """Run main() with --json and return (exit code, payload, scanner)."""
+        import json as json_module
+        from docksec.cli import main
+
+        argv = ['docksec', '--image-only', '-i', 'test:latest', '--json', *flags]
+        with patch('sys.argv', argv), \
+             patch('docksec.epss.fetch_scores',
+                   return_value=self.SCORES if scores is None else scores), \
+             patch('docksec.docker_scanner.DockerSecurityScanner') as cls, \
+             patch('builtins.print') as printed:
+            scanner = cls.return_value
+            scanner.image_name = "test:latest"
+            scanner.get_security_score.return_value = 90.0
+            scanner.RESULTS_DIR = '/tmp'
+            scanner.generate_all_reports.return_value = {}
+            scanner.run_image_only_scan.return_value = {
+                'json_data': [dict(f) for f in findings],
+                'dockerfile_scan': {'skipped': True},
+                'image_scan': {'skipped': False, 'success': True},
+                'scan_mode': 'image_only',
+            }
+            code = 0
+            try:
+                main()
+            except SystemExit as e:
+                code = e.code
+        return code, json_module.loads(printed.call_args.args[0]), scanner
+
+    @staticmethod
+    def _ids(payload):
+        return [v["VulnerabilityID"] for v in payload["vulnerabilities"]]
+
+    @staticmethod
+    def _unrated_note(payload):
+        gaps = payload["scan_info"]["completeness"]["gaps"]
+        return next((g["message"] for g in gaps if g["code"] == "NO_SEVERITY_RATING"), "")
+
+    def test_likely_exploited_one_is_listed_and_all_are_counted(self):
+        _, payload, _ = self._scan([self.LIKELY, self.UNLIKELY, self.RATED, self.NO_SCORE])
+        # The rated one comes first, whatever order Trivy used.
+        self.assertEqual(self._ids(payload), ["CVE-2026-0002", "CVE-2021-44228"])
+        note = self._unrated_note(payload)
+        self.assertIn("3 finding(s) have no severity rating", note)
+        self.assertIn("lists 1 of them, and 1 have no EPSS score", note)
+        self.assertIn("UNKNOWN", note)
+
+    def test_all_are_listed_when_unknown_is_requested(self):
+        _, payload, scanner = self._scan(
+            [self.LIKELY, self.UNLIKELY, self.NO_SCORE], '--severity', 'HIGH,UNKNOWN')
+        scanner.run_image_only_scan.assert_called_once_with('HIGH,UNKNOWN')
+        self.assertEqual(len(payload["vulnerabilities"]), 3)
+        note = self._unrated_note(payload)
+        self.assertIn("3 finding(s)", note)
+        self.assertNotIn("--severity", note)
+
+    def test_still_counted_without_exploit_scores(self):
+        for flags in (['--offline'], ['--no-epss'], []):
+            with self.subTest(flags=flags):
+                _, payload, _ = self._scan([self.LIKELY], *flags, scores={})
+                self.assertEqual(self._ids(payload), [])
+                note = self._unrated_note(payload)
+                self.assertIn("1 finding(s)", note)
+                self.assertIn("lists 0 of them", note)
+
+    def test_no_note_when_everything_is_rated(self):
+        _, payload, _ = self._scan([self.RATED])
+        self.assertEqual(self._unrated_note(payload), "")
+
+    def test_do_not_trip_the_gate(self):
+        code, _, _ = self._scan([self.LIKELY], '--fail-on', 'low', '--incomplete-policy', 'fail')
+        self.assertEqual(code, 0)
+
+    def test_dockerfile_finding_without_a_severity_is_kept(self):
+        """--severity filters the image scan only, never the Dockerfile rules."""
+        rule = {"VulnerabilityID": "DS099", "PkgName": "dockerfile", "Severity": "UNKNOWN"}
+        _, payload, _ = self._scan([rule])
+        self.assertEqual(self._ids(payload), ["DS099"])
+        self.assertEqual(self._unrated_note(payload), "")
+
+    def test_dockerfile_and_compose_scans_ask_for_them_too(self):
+        from docksec.cli import main
+
+        scans = {
+            'docksec.docker_scanner.DockerSecurityScanner': ['-i', 'test:latest'],
+            'docksec.compose_scanner.ComposeOrchestrator': ['--compose'],
+        }
+        with tempfile.NamedTemporaryFile() as target:
+            for scanner, args in scans.items():
+                argv = ['docksec', *args, target.name, '--scan-only', '--severity', 'HIGH']
+                with self.subTest(args=args), patch('sys.argv', argv), \
+                     patch(scanner) as cls:
+                    scan = cls.return_value.run_full_scan
+                    scan.side_effect = ValueError("the scan itself is not under test")
+                    with self.assertRaises(SystemExit):
+                        main()
+                    scan.assert_called_once_with('HIGH,UNKNOWN')
+
+    def test_baseline_does_not_accept_an_unrated_finding(self):
+        """Accepting it would hide it from the gate once it gets a severity."""
+        with tempfile.TemporaryDirectory() as folder:
+            baseline = os.path.join(folder, 'baseline.json')
+            self._scan([self.LIKELY], '--baseline', baseline, '--update-baseline')
+            rated = {**self.LIKELY, "Severity": "CRITICAL"}
+            code, _, _ = self._scan([rated], '--baseline', baseline, '--fail-on', 'high')
+        self.assertEqual(code, 1)
+
+    def test_severity_table_counts_unlisted_ones(self):
+        from docksec.cli import _render_scan_summary
+        from docksec.output import count_by_severity
+
+        output = Mock(count_by_severity=count_by_severity)
+        results = {"json_data": [self.RATED, self.LIKELY], "unrated_count": 3,
+                   "unrated_listed": 1, "tool_versions": {}}
+        _render_scan_summary(output, Mock(), Mock(), results, {}, False, False)
+        self.assertEqual(output.severity_table.call_args.args[0]["UNKNOWN"], 3)
+
+    def test_quick_take_total_includes_a_listed_unrated_finding(self):
+        from docksec.cli import _quick_take_lines
+        from docksec.output import count_by_severity
+
+        findings = [{**self.RATED, "FixedVersion": "3.0"}, self.LIKELY]
+        lines = _quick_take_lines({"json_data": findings}, count_by_severity(findings), True)
+        self.assertIn("2 of 2 have a fixed version available upstream", lines)
 
 
 class TestJsonOutput(unittest.TestCase):

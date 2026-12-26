@@ -46,6 +46,12 @@ def test_severity_table_shows_headers_and_counts():
     assert "3" in rendered and "2" in rendered and "1" in rendered
 
 
+def test_severity_table_shows_unrated_only_when_there_are_any():
+    assert "Unrated" not in _capture(output.severity_table, {"HIGH": 2, "UNKNOWN": 0})
+    rendered = _capture(output.severity_table, {"HIGH": 2, "UNKNOWN": 7})
+    assert "Unrated" in rendered and "7" in rendered
+
+
 def test_score_band_thresholds():
     assert output._score_band(95)[0] == "EXCELLENT"
     assert output._score_band(75)[0] == "GOOD"
