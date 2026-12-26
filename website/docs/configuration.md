@@ -101,6 +101,7 @@ directory, it is picked up automatically.
 ignores:
   - id: CVE-2023-45853              # Trivy vulnerability ID or DockSec rule ID
     reason: "zlib CVE; code path not reachable, vendor fix pending"
+    justification: vulnerable_code_not_in_execute_path  # optional; required for --export-vex
     expires: 2026-12-31              # optional; entry stops applying after this date
   - id: compose-missing-healthcheck
     reason: "healthchecks are handled by the orchestrator"
@@ -129,6 +130,19 @@ carries one, or `pkg:docker`, or the Dockerfile's file URI), the impact
 statement is the waiver's `reason`, and the expiry date is carried in
 `status_notes`. Expired waivers are not exported, and non-CVE rule ids
 (compose or Dockerfile rules) are skipped with a warning because VEX describes
-vulnerabilities. A waiver may set `justification` to any
-[OpenVEX justification label](https://github.com/openvex/spec#status-justifications);
-otherwise `vulnerable_code_not_present` is used.
+vulnerabilities.
+
+The waiver must set `justification` to an
+[OpenVEX justification label](https://github.com/openvex/spec#status-justifications).
+A waiver without one is skipped with a warning rather than guessed at: a
+reason like "accepted risk" or "vendor fix pending" is not a claim that the
+code is absent, and a wrong label would make downstream tools suppress the CVE
+as verified not affected.
+
+```yaml
+ignores:
+  - id: CVE-2023-45853
+    reason: "code path not reachable"
+    justification: vulnerable_code_not_in_execute_path
+    expires: 2027-01-31
+```

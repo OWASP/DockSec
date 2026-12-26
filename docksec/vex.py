@@ -18,9 +18,10 @@ from typing import Dict, List, Optional, Tuple
 
 OPENVEX_CONTEXT = "https://openvex.dev/ns/v0.2.0"
 
-# Valid values for the OpenVEX `justification` field. A waiver may name one
-# explicitly; otherwise the export uses the generic label below, with the
-# waiver's reason carried as the impact statement either way.
+# Valid values for the OpenVEX `justification` field. A waiver must name one
+# to be exported: the export cannot tell whether a waiver means "the code is
+# absent" or "we accept the risk", and a wrong label would make downstream
+# tools suppress the CVE as verified not affected.
 JUSTIFICATIONS = (
     "component_not_present",
     "vulnerable_code_not_present",
@@ -28,7 +29,6 @@ JUSTIFICATIONS = (
     "vulnerable_code_cannot_be_controlled_by_adversary",
     "inline_mitigations_already_exist",
 )
-DEFAULT_JUSTIFICATION = "vulnerable_code_not_present"
 
 _CVE_PATTERN = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
 
@@ -81,8 +81,10 @@ def build_vex_document(entries: List[Dict],
 
     Returns (document, warnings). Entries whose id is not a CVE (compose or
     Dockerfile rule IDs) are skipped with a warning, because VEX describes
-    vulnerabilities. Expired entries never reach this function: the ignore
-    file loader drops them.
+    vulnerabilities. A waiver without a valid OpenVEX justification is skipped
+    as well: the export cannot turn a reason like "accepted risk" into a
+    `not_affected` claim, so those waivers are reported instead. Expired
+    entries never reach this function: the ignore file loader drops them.
     """
     warnings: List[str] = []
     statements: List[Dict] = []
@@ -99,13 +101,15 @@ def build_vex_document(entries: List[Dict],
 
         vulnerability_id = waiver_id.upper()
         justification = entry.get("justification")
-        if justification is not None and justification not in JUSTIFICATIONS:
+        if justification not in JUSTIFICATIONS:
+            problem = (f"unknown justification '{justification}'"
+                       if justification else "no justification")
             warnings.append(
-                f"Waiver '{waiver_id}' has an unknown justification "
-                f"'{justification}'; using '{DEFAULT_JUSTIFICATION}'"
+                f"Skipping waiver '{waiver_id}': {problem}. Add a "
+                f"justification ({', '.join(JUSTIFICATIONS)}) to the waiver "
+                f"to export it as a not_affected VEX statement"
             )
-            justification = None
-        justification = justification or DEFAULT_JUSTIFICATION
+            continue
 
         statement: Dict = {
             "vulnerability": {

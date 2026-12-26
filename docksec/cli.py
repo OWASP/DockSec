@@ -254,8 +254,17 @@ def main() -> None:
         print(_json.dumps(config_json_schema(), indent=2))
         return
 
+    # Repo-level config file (.docksec.yml). Values here sit below CLI flags and
+    # environment variables: a flag always wins, an env var wins over the file,
+    # and the file wins over the built-in default. Applied before anything reads
+    # the resolved settings below.
+    file_config, config_path = _load_project_config(args, output)
+    disabled_rules = [rule.strip() for rule in file_config.rules.disabled if rule.strip()]
+
     # --export-vex turns the ignore-file waivers into an OpenVEX document and
     # exits: there is nothing to scan, only the triage decisions to translate.
+    # It runs after the config load so an ignore_file set in .docksec.yml is
+    # the same file the scan would apply.
     if args.export_vex:
         import json as _json
         from docksec import vex
@@ -290,13 +299,6 @@ def main() -> None:
         output.success(f"Wrote {len(document['statements'])} VEX statement(s) "
                        f"from {ignore_path} to {args.export_vex}")
         return
-
-    # Repo-level config file (.docksec.yml). Values here sit below CLI flags and
-    # environment variables: a flag always wins, an env var wins over the file,
-    # and the file wins over the built-in default. Applied before anything reads
-    # the resolved settings below.
-    file_config, config_path = _load_project_config(args, output)
-    disabled_rules = [rule.strip() for rule in file_config.rules.disabled if rule.strip()]
 
     # Set provider and model from CLI args if provided (overrides env vars)
     if args.provider:

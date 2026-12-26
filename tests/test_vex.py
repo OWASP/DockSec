@@ -38,7 +38,7 @@ def test_build_document_maps_a_waiver():
         "id": "CVE-2023-45853",
         "reason": "zlib vendor fix pending",
         "expires": "2027-01-31",
-        "justification": None,
+        "justification": "vulnerable_code_not_present",
     }]
     document, warnings = vex.build_vex_document(entries, ["pkg:docker/nginx:latest"])
 
@@ -49,7 +49,7 @@ def test_build_document_maps_a_waiver():
     assert statement["vulnerability"]["@id"] == "https://nvd.nist.gov/vuln/detail/CVE-2023-45853"
     assert statement["products"] == [{"@id": "pkg:docker/nginx:latest"}]
     assert statement["status"] == "not_affected"
-    assert statement["justification"] == vex.DEFAULT_JUSTIFICATION
+    assert statement["justification"] == "vulnerable_code_not_present"
     assert statement["impact_statement"] == "zlib vendor fix pending"
     assert "2027-01-31" in statement["status_notes"]
 
@@ -59,7 +59,7 @@ def test_non_cve_waivers_are_skipped_with_a_warning():
         {"id": "compose-missing-healthcheck", "reason": "platform handles it",
          "expires": None, "justification": None},
         {"id": "CVE-2024-1111", "reason": "not reachable", "expires": None,
-         "justification": None},
+         "justification": "vulnerable_code_not_present"},
     ]
     document, warnings = vex.build_vex_document(entries, ["pkg:docker/app:1"])
 
@@ -67,39 +67,40 @@ def test_non_cve_waivers_are_skipped_with_a_warning():
     assert any("compose-missing-healthcheck" in w for w in warnings)
 
 
+def test_waiver_without_justification_is_skipped_with_a_warning():
+    entries = [{"id": "CVE-2024-4444", "reason": "accepted risk: not reachable",
+                "expires": None, "justification": None}]
+    document, warnings = vex.build_vex_document(entries, ["pkg:docker/app:1"])
+
+    assert document["statements"] == []
+    assert any("CVE-2024-4444" in w and "justification" in w for w in warnings)
+
+
+def test_unknown_justification_is_skipped_with_a_warning():
+    entries = [{"id": "CVE-2024-4444", "reason": "copied from a template",
+                "expires": None, "justification": "not a real label"}]
+    document, warnings = vex.build_vex_document(entries, ["pkg:docker/app:1"])
+
+    assert document["statements"] == []
+    assert any("unknown justification" in w for w in warnings)
+
+
 def test_expired_waivers_never_reach_the_document(tmp_path):
     path = write_ignore(tmp_path, (
         "ignores:\n"
         "  - id: CVE-2020-0001\n"
         "    reason: old waiver\n"
+        "    justification: vulnerable_code_not_present\n"
         "    expires: 2020-01-01\n"
         "  - id: CVE-2024-2222\n"
         "    reason: still relevant\n"
+        "    justification: vulnerable_code_not_present\n"
     ))
     entries, warnings = load_ignore_file(str(path))
     document, _ = vex.build_vex_document(entries, ["pkg:docker/app:1"])
 
     assert [s["vulnerability"]["name"] for s in document["statements"]] == ["CVE-2024-2222"]
     assert any("expired" in warning for warning in warnings)
-
-
-def test_waiver_justification_is_used_when_valid():
-    entries = [{"id": "CVE-2024-3333", "reason": "patched out",
-                "expires": None,
-                "justification": "vulnerable_code_not_present"}]
-    document, warnings = vex.build_vex_document(entries, ["pkg:docker/app:1"])
-
-    assert warnings == []
-    assert document["statements"][0]["justification"] == "vulnerable_code_not_present"
-
-
-def test_unknown_justification_falls_back_with_a_warning():
-    entries = [{"id": "CVE-2024-4444", "reason": "copied from a template",
-                "expires": None, "justification": "not a real label"}]
-    document, warnings = vex.build_vex_document(entries, ["pkg:docker/app:1"])
-
-    assert document["statements"][0]["justification"] == vex.DEFAULT_JUSTIFICATION
-    assert any("justification" in warning for warning in warnings)
 
 
 def test_product_identifiers_prefer_the_image_digest():
@@ -117,6 +118,7 @@ def test_cli_export_vex_writes_the_document(monkeypatch, tmp_path):
         "ignores:\n"
         "  - id: CVE-2024-5555\n"
         "    reason: not reachable\n"
+        "    justification: vulnerable_code_not_in_execute_path\n"
     ))
     output_file = tmp_path / "waivers.vex.json"
     monkeypatch.setattr(sys, "argv", [
@@ -130,6 +132,29 @@ def test_cli_export_vex_writes_the_document(monkeypatch, tmp_path):
     document = json.loads(output_file.read_text(encoding="utf-8"))
     assert_valid_openvex(document)
     assert [s["vulnerability"]["name"] for s in document["statements"]] == ["CVE-2024-5555"]
+    assert document["statements"][0]["justification"] == "vulnerable_code_not_in_execute_path"
+
+
+def test_cli_export_vex_honours_the_config_ignore_file(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".docksec.yml").write_text("ignore_file: waivers.yml\n", encoding="utf-8")
+    (tmp_path / "waivers.yml").write_text(
+        "ignores:\n"
+        "  - id: CVE-2024-6666\n"
+        "    reason: not reachable\n"
+        "    justification: vulnerable_code_not_present\n",
+        encoding="utf-8",
+    )
+    output_file = tmp_path / "waivers.vex.json"
+    monkeypatch.setattr(sys, "argv", [
+        "docksec", "--export-vex", str(output_file), "-i", "nginx:1.27",
+    ])
+
+    from docksec.cli import main
+    main()
+
+    document = json.loads(output_file.read_text(encoding="utf-8"))
+    assert [s["vulnerability"]["name"] for s in document["statements"]] == ["CVE-2024-6666"]
 
 
 def test_cli_export_vex_needs_an_ignore_file(monkeypatch, tmp_path):
