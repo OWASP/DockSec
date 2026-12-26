@@ -1,0 +1,75 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-01-01T00:00:00+00:00",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "trivy",
+          "version": "0.74.0"
+        }
+      ]
+    },
+    "component": {
+      "bom-ref": "image",
+      "type": "container",
+      "name": "example/app",
+      "purl": "pkg:oci/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "os",
+      "type": "operating-system",
+      "name": "debian",
+      "version": "12.15"
+    },
+    {
+      "bom-ref": "pkg:deb/debian/libssl3@3.0.17",
+      "type": "library",
+      "supplier": {
+        "name": "Example Maintainers"
+      },
+      "name": "libssl3",
+      "version": "3.0.17",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "purl": "pkg:deb/debian/libssl3@3.0.17"
+    },
+    {
+      "bom-ref": "pkg:pypi/pip@25.0",
+      "type": "library",
+      "name": "pip",
+      "version": "25.0",
+      "purl": "pkg:pypi/pip@25.0"
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "image",
+      "dependsOn": [
+        "os",
+        "pkg:pypi/pip@25.0"
+      ]
+    },
+    {
+      "ref": "os",
+      "dependsOn": [
+        "pkg:deb/debian/libssl3@3.0.17"
+      ]
+    },
+    {
+      "ref": "pkg:deb/debian/libssl3@3.0.17",
+      "dependsOn": []
+    }
+  ]
+}

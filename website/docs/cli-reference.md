@@ -38,8 +38,8 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--model MODEL] [--compact-output]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
                [--output-dir DIR] [--json] [--sarif] [--sbom]
-               [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
-               [--dry-run] [--force] [--no-epss]
+               [--sbom-format {cyclonedx,spdx}] [--sbom-check]
+               [--offline] [--fix] [--dry-run] [--force] [--no-epss]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
@@ -85,6 +85,9 @@ options:
   --sbom-format {cyclonedx,spdx}
                         SBOM format to write with --sbom: cyclonedx
                         (.cdx.json, default) or spdx (.spdx.json)
+  --sbom-check          Write the SBOM and report which NTIA (2021) and CISA
+                        (2026) minimum elements it is missing (implies --sbom;
+                        CycloneDX only; does not change the exit code)
   --offline             Run without network access: use the local Trivy DB (no
                         DB update) and skip AI analysis
   --fix                 Apply the safe subset of the suggested Dockerfile
@@ -192,6 +195,8 @@ Two more are independent of `--format`, because they target tooling:
   skip it. Feed it to Dependency-Track or any SBOM consumer.
   Add `--sbom-format spdx` to write an SPDX JSON document (`<image>.spdx.json`)
   instead. It lists packages, not vulnerabilities.
+- `--sbom-check` writes the CycloneDX SBOM and reports which NTIA and CISA minimum
+  elements it is missing. It does not read SPDX. See [SBOM check](./sbom-check).
 
 ## AI-assistant skills
 

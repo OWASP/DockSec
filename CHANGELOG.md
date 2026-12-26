@@ -21,6 +21,13 @@ All notable changes to DockSec are documented in this file.
   default stays CycloneDX, so existing runs do not change. Passing
   `--sbom-format` without `--sbom` exits 2. (#254)
 
+- **`--sbom-check` reports which minimum elements the SBOM is missing.** It
+  writes the CycloneDX SBOM as `--sbom` does, then checks it against the NTIA
+  2021 and CISA 2026 minimum elements: pass or fail per element, the share of
+  components missing each field, and which components they are. With `--json` the
+  full result is under `sbom_check`. It reads CycloneDX only, and does not
+  change the exit code. (#286)
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key

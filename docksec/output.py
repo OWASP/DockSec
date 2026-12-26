@@ -490,6 +490,72 @@ def coverage(notes: Iterable[str], gaps: Iterable[str] = ()) -> None:
         _line(Text.assemble(("  . ", "dim"), (note, "dim")))
 
 
+# The full list is in --json.
+_SBOM_CHECK_NAMES = 5
+
+
+def _percent(part: int, total: int) -> str:
+    """A whole percentage that never rounds a partial gap to 0% or 100%."""
+    value = 100 * part / total
+    if 0 < value < 1:
+        return "<1%"
+    if 99 < value < 100:
+        return ">99%"
+    return f"{value:.0f}%"
+
+
+def sbom_check(report: Optional[Dict]) -> None:
+    """Render the SBOM check. Quiet mode keeps only the total per standard."""
+    if not report:
+        return
+
+    total = report["components_checked"]
+    if not is_quiet():
+        get_console().print()
+        _line(Text("SBOM minimum elements", style="bold cyan"))
+        _line(Text(f"  {total} component(s) checked, including the image itself", style="dim"))
+
+    for standard in report["standards"]:
+        elements = standard["elements"]
+        met = sum(1 for element in elements if element["passed"])
+        label = f"SBOM {standard['name']}" if is_quiet() else f"  {standard['name']}"
+        _line(
+            Text.assemble(
+                (label, "bold"),
+                (
+                    f"  {met} of {len(elements)} elements present",
+                    "green" if standard["passed"] else "yellow",
+                ),
+            )
+        )
+        if is_quiet():
+            continue
+        for element in elements:
+            if element["passed"]:
+                _line(Text.assemble(("    pass  ", "green"), (element["name"], "default")))
+                continue
+            names: List[str] = []
+            if element["scope"] == "component" and total:
+                count = element["missing_count"]
+                detail = (
+                    f"{_percent(count, total)} of components "
+                    f"({count} of {total}) have {element['gap']}"
+                )
+                names = element["missing_components"]
+            else:
+                detail = element["gap"]
+            _line(
+                Text.assemble(
+                    ("    FAIL  ", "red"), (element["name"], "default"), (f": {detail}", "default")
+                )
+            )
+            if names:
+                more = len(names) - _SBOM_CHECK_NAMES
+                suffix = f" +{more} more" if more > 0 else ""
+                shown = ", ".join(names[:_SBOM_CHECK_NAMES])
+                _line(Text(f"          {shown}{suffix}", style="dim"))
+
+
 def report_results(paths: Dict[str, str], results_dir: str) -> None:
     """List the report formats that were written and where."""
     if is_quiet():
