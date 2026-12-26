@@ -77,13 +77,38 @@ def test_fixture_denied_finding_gates_and_warned_is_summary_only():
     assert _findings_at_or_above({"json_data": findings}, "HIGH") == findings
 
 
-def test_license_scan_uses_trivy_license_scanner():
+def test_license_scan_uses_trivy_license_scanner(monkeypatch):
+    import os
+
     scanner = make_scanner()
+    monkeypatch.setenv("TRIVY_IGNORED_LICENSES", "AGPL-3.0-only")
+    monkeypatch.setenv("TRIVY_CACHE_DIR", "/tmp/trivy-cache")
     completed = MagicMock(stdout=json.dumps(FIXTURE), stderr="", returncode=0)
-    with patch("docksec.docker_scanner.subprocess.run", return_value=completed) as run:
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        # The pinned files must exist (and be empty) while Trivy runs:
+        # an empty-string flag value is not a reliable "no config".
+        for flag in ("--config", "--ignorefile"):
+            path = cmd[cmd.index(flag) + 1]
+            seen[flag] = (path, os.path.exists(path), os.path.getsize(path))
+        seen["env"] = kwargs["env"]
+        return completed
+
+    with patch("docksec.docker_scanner.subprocess.run", side_effect=fake_run) as run:
         assert scanner._scan_licenses()
     cmd = run.call_args.args[0]
     assert cmd[cmd.index("--scanners") + 1] == "license"
+    assert cmd[cmd.index("--severity") + 1] == "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
+    for flag in ("--config", "--ignorefile"):
+        path, exists, size = seen[flag]
+        assert path and exists and size == 0
+        # Cleaned up with the temp directory after the scan.
+        assert not os.path.exists(path)
+    # Ambient ignored-licences filtering is stripped; unrelated Trivy
+    # settings (cache location) survive.
+    assert "TRIVY_IGNORED_LICENSES" not in seen["env"]
+    assert seen["env"]["TRIVY_CACHE_DIR"] == "/tmp/trivy-cache"
     assert scanner.last_licenses[0]["Name"] == "AGPL-3.0-only"
 
 
@@ -441,11 +466,41 @@ def test_skipped_license_result_never_replayed_or_cached(explicit):
 
 
 def test_compound_spdx_expressions():
+    # make_scanner: AGPL-3.0-only denied, GPL-3.0-only warned, MIT allowed.
+    # One coherent evaluation: AND takes the worse component (both apply),
+    # OR takes the better (recipient chooses), WITH keeps the base
+    # licence's classification (the exception is a modifier, not a
+    # second licence).
     scanner = make_scanner()
     assert scanner._license_policy("MIT AND AGPL-3.0-only") == "deny"
+    assert scanner._license_policy("MIT AND GPL-3.0-only") == "warn"
+    assert scanner._license_policy("AGPL-3.0-only AND GPL-3.0-only") == "deny"
     assert scanner._license_policy("(AGPL-3.0-only)") == "deny"
-    assert scanner._license_policy("AGPL-3.0-only WITH Classpath-exception-2.0") == "deny"
     assert scanner._license_policy("AGPL-3.0-only OR MIT") == "allow"
+    assert scanner._license_policy("GPL-3.0-only OR MIT") == "allow"
+    # Mixed deny/warn: choosing the warned licence is coherent - warn,
+    # neither a deny gate nor a silent allow.
+    assert scanner._license_policy("AGPL-3.0-only OR GPL-3.0-only") == "warn"
+    assert scanner._license_policy("(AGPL-3.0-only OR GPL-3.0-only) AND MIT") == "warn"
+    # AND binds tighter than OR: MIT OR (AGPL AND GPL) lets the
+    # recipient pick MIT outright.
+    assert scanner._license_policy("MIT OR AGPL-3.0-only AND GPL-3.0-only") == "allow"
+    assert scanner._license_policy("AGPL-3.0-only WITH Classpath-exception-2.0") == "deny"
+    assert scanner._license_policy("GPL-3.0-only WITH Classpath-exception-2.0") == "warn"
+    # The exception identifier itself is never classified as a licence.
+    scanner.license_deny = ("AGPL-3.0-only", "Classpath-exception-2.0")
+    assert scanner._license_policy("MIT WITH Classpath-exception-2.0") == "allow"
+
+
+def test_malformed_spdx_expression_fails_closed():
+    scanner = make_scanner()
+    # A denied identifier inside unparseable output still gates.
+    assert scanner._license_policy("AGPL-3.0-only OR") == "deny"
+    assert scanner._license_policy("AGPL-3.0-only MIT") == "deny"
+    assert scanner._license_policy("(AGPL-3.0-only") == "deny"
+    assert scanner._license_policy("GPL-3.0-only WITH") == "warn"
+    assert scanner._license_policy("MIT AND") == "allow"
+    assert scanner._license_policy("") == "allow"
 
 
 def test_baseline_fingerprint_includes_licence():

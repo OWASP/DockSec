@@ -3,6 +3,7 @@ import os
 import json
 import subprocess
 import hashlib
+import tempfile
 from typing import List, Tuple, Dict, Optional
 from datetime import datetime
 import re
@@ -679,48 +680,111 @@ class DockerSecurityScanner:
         return filtered_vulnerabilities
     
     def _license_policy(self, name: str) -> str:
-        # Exact SPDX identifiers (case/-only/-or-later matter), evaluated
-        # as an expression: AND/WITH means every component applies, OR
-        # means the recipient may choose, so a denied alternative only
-        # denies when every alternative is denied.
-        def evaluate(policy):
-            tokens = re.findall(r"\(|\)|[^\s()]+", name)
-            pos = 0
-            def parse_or():
-                nonlocal pos
-                value = parse_and()
-                while pos < len(tokens) and tokens[pos] == "OR":
-                    pos += 1
-                    value = value and parse_and()
-                return value
-            def parse_and():
-                nonlocal pos
-                value = parse_atom()
-                while pos < len(tokens) and tokens[pos] in ("AND", "WITH"):
-                    op = tokens[pos]
-                    pos += 1
-                    rhs = parse_atom()
-                    if op == "AND":
-                        value = value or rhs
-                return value
-            def parse_atom():
-                nonlocal pos
-                if pos >= len(tokens):
-                    return False
-                tok = tokens[pos]
+        """Classify one SPDX licence expression against deny/warn once.
+
+        Each component identifier is classified exactly (case and any
+        ``-only``/``-or-later`` suffix matter) as deny, warn or allow,
+        then the expression combines those classifications in a single
+        evaluation, so one expression always gets one coherent outcome:
+
+        - ``A AND B``: both licences apply and neither can be avoided,
+          so the outcome is the worse of the two. ``MIT AND
+          AGPL-3.0-only`` denies when AGPL is denied.
+        - ``A OR B``: the recipient may choose either licence, so the
+          outcome is the better of the two. ``AGPL-3.0-only OR MIT``
+          allows when MIT is allowed, and ``AGPL-3.0-only OR
+          GPL-3.0-only`` warns (not allows, not denies) when AGPL is
+          denied and GPL is warned: choose GPL.
+        - ``A WITH exception``: the exception modifies licence ``A``
+          rather than adding a second licence, so the outcome is
+          ``A``'s classification; the exception identifier itself is
+          not classified. Deny the base licence to gate the combo.
+
+        ``AND`` binds tighter than ``OR`` (SPDX precedence). An
+        expression that does not parse falls back to the worst
+        component classification it contains, so a denied identifier
+        in malformed output still gates instead of silently passing.
+        """
+        rank = {"allow": 0, "warn": 1, "deny": 2}
+        deny = getattr(self, "license_deny", ())
+        warn = getattr(self, "license_warn", ())
+
+        def classify(identifier: str) -> str:
+            if identifier in deny:
+                return "deny"
+            if identifier in warn:
+                return "warn"
+            return "allow"
+
+        tokens = re.findall(r"\(|\)|[^\s()]+", name)
+        if not tokens:
+            return "allow"
+        pos = 0
+
+        def peek():
+            return tokens[pos] if pos < len(tokens) else None
+
+        def parse_or() -> str:
+            nonlocal pos
+            value = parse_and()
+            while peek() == "OR":
                 pos += 1
-                if tok == "(":
-                    value = parse_or()
-                    if pos < len(tokens) and tokens[pos] == ")":
-                        pos += 1
-                    return value
-                return tok in policy
-            return parse_or() and pos == len(tokens)
-        if evaluate(getattr(self, "license_deny", ())):
-            return "deny"
-        if evaluate(getattr(self, "license_warn", ())):
-            return "warn"
-        return "allow"
+                rhs = parse_and()
+                # Recipient chooses: the better alternative wins.
+                value = min(value, rhs, key=rank.__getitem__)
+            return value
+
+        def parse_and() -> str:
+            nonlocal pos
+            value = parse_with()
+            while peek() == "AND":
+                pos += 1
+                rhs = parse_with()
+                # Every component applies: the worse one wins.
+                value = max(value, rhs, key=rank.__getitem__)
+            return value
+
+        def parse_with() -> str:
+            nonlocal pos
+            value = parse_atom()
+            if peek() == "WITH":
+                pos += 1
+                exception = peek()
+                if exception is None or exception in ("AND", "OR", "WITH", "(", ")"):
+                    raise ValueError("WITH without an exception identifier")
+                pos += 1
+                # The exception modifies the licence; it is not itself
+                # a licence to classify, so value stands.
+            return value
+
+        def parse_atom() -> str:
+            nonlocal pos
+            tok = peek()
+            if tok is None or tok in ("AND", "OR", "WITH", ")"):
+                raise ValueError(f"expected a licence identifier, got {tok!r}")
+            pos += 1
+            if tok == "(":
+                value = parse_or()
+                if peek() != ")":
+                    raise ValueError("unbalanced parenthesis")
+                pos += 1
+                return value
+            return classify(tok)
+
+        try:
+            value = parse_or()
+            if pos != len(tokens):
+                raise ValueError("trailing tokens in licence expression")
+            return value
+        except ValueError:
+            # Fail closed on malformed expressions: the worst component
+            # present decides, so a denied identifier cannot slip past
+            # the gate inside syntax we could not parse.
+            components = [
+                classify(tok) for tok in tokens
+                if tok not in ("AND", "OR", "WITH", "(", ")")
+            ]
+            return max(components, key=rank.__getitem__) if components else "allow"
 
     def _extract_licenses(self, scan_results: Dict) -> List[Dict]:
         entries = []
@@ -889,25 +953,37 @@ class DockerSecurityScanner:
         self.last_license_note = None
         if not getattr(self, "licenses_enabled", False):
             return True
-        cmd = [
-            "trivy", "image", "-f", "json", "--scanners", "license",
-            "--no-progress", "--skip-version-check",
-            # Pin every input that could filter licences before policy
-            # runs: ambient trivy.yaml/.trivyignore/TRIVY_* severity or
-            # ignored-licence settings must not silently unenforce it.
-            "--config", "", "--ignorefile", "",
-            "--severity", "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
-            "--timeout", "10m",
-        ]
-        if getattr(self, "offline", False):
-            cmd += ["--offline-scan", "--skip-db-update",
-                    "--skip-java-db-update"]
-        cmd.append(self.image_name)
+        # Pin every input that could filter licences before policy
+        # runs: an ambient trivy.yaml/.trivyignore or ignored-licence
+        # setting must not silently unenforce it. Empty-string flag
+        # values are not a reliable "no config" across Trivy versions
+        # (it may error or fall back to the default file), so point
+        # --config/--ignorefile at real, known-empty temp files.
+        env = {
+            key: value for key, value in os.environ.items()
+            if key != "TRIVY_IGNORED_LICENSES"
+        }
         try:
-            result = subprocess.run(
-                cmd, capture_output=True, text=True, encoding="utf-8",
-                timeout=600, shell=False,
-            )
+            with tempfile.TemporaryDirectory(prefix="docksec-trivy-") as tmp:
+                config_path = os.path.join(tmp, "trivy.yaml")
+                ignore_path = os.path.join(tmp, ".trivyignore")
+                Path(config_path).touch()
+                Path(ignore_path).touch()
+                cmd = [
+                    "trivy", "image", "-f", "json", "--scanners", "license",
+                    "--no-progress", "--skip-version-check",
+                    "--config", config_path, "--ignorefile", ignore_path,
+                    "--severity", "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
+                    "--timeout", "10m",
+                ]
+                if getattr(self, "offline", False):
+                    cmd += ["--offline-scan", "--skip-db-update",
+                            "--skip-java-db-update"]
+                cmd.append(self.image_name)
+                result = subprocess.run(
+                    cmd, capture_output=True, text=True, encoding="utf-8",
+                    timeout=600, shell=False, env=env,
+                )
         except subprocess.TimeoutExpired:
             return self._license_scan_failed("timed out after 600 seconds")
         except (OSError, subprocess.SubprocessError) as exc:

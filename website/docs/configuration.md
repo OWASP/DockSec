@@ -107,8 +107,17 @@ separate cache key). Denied licences become `DOCKSEC-LICENSE-DENIED`
 findings at HIGH severity and take part in `--fail-on`; warned licences appear
 in the licence summary only. Identifiers are SPDX identifiers matched exactly,
 including case and `-only` / `-or-later` suffixes, so list each variant your
-policy covers. The summary is included in JSON, Markdown and HTML reports and
-in `--json` output. The default scan is unchanged when licence scanning is off.
+policy covers. Compound SPDX expressions are evaluated once, classifying each
+component against both lists: `A AND B` takes the worse outcome (both licences
+apply, so `MIT AND AGPL-3.0-only` denies when AGPL is denied), `A OR B` takes
+the better outcome (the recipient may choose, so `AGPL-3.0-only OR MIT` allows
+and `AGPL-3.0-only OR GPL-3.0-only` warns when AGPL is denied and GPL is
+warned), and `A WITH exception` keeps licence `A`'s outcome because the
+exception modifies `A` rather than adding a licence. An expression that does
+not parse falls back to its worst component, so a denied identifier in
+malformed scanner output still gates. The summary is included in JSON,
+Markdown and HTML reports and in `--json` output. The default scan is
+unchanged when licence scanning is off.
 
 Denied findings are a compliance signal, not vulnerabilities: they do not
 move the security score, so enabling the policy or changing the deny list

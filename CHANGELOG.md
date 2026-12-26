@@ -11,7 +11,10 @@ All notable changes to DockSec are documented in this file.
   Denied SPDX identifiers become `DOCKSEC-LICENSE-DENIED` findings that take
   part in `--fail-on`; warned identifiers are reported in the licence summary
   in JSON, Markdown, HTML and `--json` output. Matching is exact, including
-  case and `-only` / `-or-later` suffixes. Denied findings are HIGH and honour
+  case and `-only` / `-or-later` suffixes. Compound SPDX expressions are
+  evaluated once against both lists (`AND` takes the worse component, `OR`
+  the better, `WITH` keeps the base licence's outcome; malformed expressions
+  fall back to their worst component). Denied findings are HIGH and honour
   `--severity`; a config-only policy is skipped with a note when no image is
   scanned, while explicit `--licenses` with no image exits 3. An explicit
   `--licenses` flag also overrides `licenses.enabled: false` in
