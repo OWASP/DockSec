@@ -90,7 +90,11 @@ def _fetch_feed() -> Optional[Catalog]:
         return None
     if not isinstance(payload, dict):
         return None
-    return _parse_feed(payload)
+    catalog = _parse_feed(payload)
+    # An empty catalog means a malformed or error payload, not a feed
+    # with no known-exploited CVEs. Treat it as a failed fetch so a good
+    # cache is never overwritten with an empty one.
+    return catalog or None
 
 
 def _load_cache(cache_dir: str) -> Tuple[Catalog, Optional[float]]:
@@ -105,7 +109,14 @@ def _load_cache(cache_dir: str) -> Tuple[Catalog, Optional[float]]:
     fetched_at = data.get("fetched_at")
     if not isinstance(fetched_at, (int, float)):
         return {}, None
-    return data["catalog"], float(fetched_at)
+    # Drop corrupt or hand-edited non-dict entries; they must degrade the
+    # optional signal, never crash annotation.
+    catalog = {
+        cve: entry
+        for cve, entry in data["catalog"].items()
+        if isinstance(entry, dict)
+    }
+    return catalog, float(fetched_at)
 
 
 def _save_cache(cache_dir: str, catalog: Catalog) -> None:
@@ -141,7 +152,7 @@ def load_catalog(
         return {}, False
 
     fetched = _fetch_feed()
-    if fetched is None:
+    if not fetched:
         if fetched_at is not None:
             return cached, True
         return {}, False

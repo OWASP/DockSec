@@ -123,6 +123,35 @@ class TestFetchAndCache(unittest.TestCase):
             self.assertTrue(available)
             self.assertEqual(catalog, CATALOG)
 
+    def test_empty_fetch_keeps_stale_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = {
+                "fetched_at": time.time() - (kev.CACHE_TTL_SECONDS + 60),
+                "catalog": CATALOG,
+            }
+            with open(kev._cache_path(tmp), "w") as handle:
+                json.dump(stale, handle)
+            with patch("docksec.kev._fetch_feed", return_value={}):
+                catalog, available = kev.load_catalog(cache_dir=tmp)
+            self.assertTrue(available)
+            self.assertEqual(catalog, CATALOG)
+            with open(kev._cache_path(tmp)) as handle:
+                self.assertEqual(json.load(handle)["catalog"], CATALOG)
+
+    def test_non_dict_cache_entries_are_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cached = {
+                "fetched_at": time.time(),
+                "catalog": {"CVE-2020-0001": "corrupt", **CATALOG},
+            }
+            with open(kev._cache_path(tmp), "w") as handle:
+                json.dump(cached, handle)
+            catalog, available = kev.load_catalog(
+                cache_dir=tmp, offline=True
+            )
+            self.assertTrue(available)
+            self.assertEqual(catalog, CATALOG)
+
     def test_offline_without_cache_is_unavailable(self):
         with tempfile.TemporaryDirectory() as tmp:
             with patch("docksec.kev._fetch_feed") as mock_fetch:
