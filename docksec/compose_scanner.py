@@ -80,7 +80,7 @@ class ComposeScanner:
                 
             service_line = self._get_line(service_config)
 
-            if 'netwroks' in service_config:
+            if 'networks' in service_config:
                 all_services_default_network = False
 
             if 'extends' in service_config:
@@ -124,9 +124,7 @@ class ComposeScanner:
             self._check_no_new_privileges(service_name, service_config, service_line)
             self._check_missing_healthcheck(service_name, service_config, service_line)
             
-            if 'networks' in service_config:
-                all_services_default_network = False
-
+            
         if all_services_default_network and services:
             self._add_finding(
                 "compose-no-network-segmentation", Severity.LOW, "No Network Segmentation",
