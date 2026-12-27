@@ -179,6 +179,31 @@ services:
     assert len(port_findings) == 1
     assert "6379" in port_findings[0]['Description']
 
+
+@pytest.mark.parametrize(
+    ("image", "expected_finding"),
+    [
+        ("registry:5000/app", True),
+        ("registry:5000/app:latest", True),
+        ("registry:5000/app:1.2", False),
+        ("app", True),
+        ("app:latest", True),
+        ("app:1.2", False),
+        ("app@sha256:" + "a" * 64, False),
+    ],
+)
+def test_latest_or_untagged_image_handles_registry_port(
+    tmp_path, image, expected_finding
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  app:\n    image: {image}\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert ("compose-latest-or-untagged-image" in finding_ids) is expected_finding
+
+
 def test_line_numbers(vulnerable_compose_file):
     scanner = ComposeScanner(vulnerable_compose_file)
     scanner.parse()
