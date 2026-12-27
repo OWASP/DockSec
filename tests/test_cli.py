@@ -799,11 +799,13 @@ class TestUnratedFindings(unittest.TestCase):
         from docksec.cli import _render_scan_summary
         from docksec.output import count_by_severity
 
+        # A Dockerfile rule has no rating either, though the note is about images.
+        rule = {"VulnerabilityID": "DS099", "PkgName": "dockerfile", "Severity": "UNKNOWN"}
         output = Mock(count_by_severity=count_by_severity)
-        results = {"json_data": [self.RATED, self.LIKELY], "unrated_count": 3,
+        results = {"json_data": [self.RATED, self.LIKELY, rule], "unrated_count": 3,
                    "unrated_listed": 1, "tool_versions": {}}
         _render_scan_summary(output, Mock(), Mock(), results, {}, False, False)
-        self.assertEqual(output.severity_table.call_args.args[0]["UNKNOWN"], 3)
+        self.assertEqual(output.severity_table.call_args.args[0]["UNKNOWN"], 4)
 
     def test_table_counts_unlisted_findings_when_unknown_key_is_absent(self):
         from docksec.cli import _render_scan_summary
