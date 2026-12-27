@@ -83,7 +83,8 @@ class ComposeScanner:
             if 'networks' in service_config:
                 all_services_default_network = False
 
-            if 'extends' in service_config:
+            is_extended = 'extends' in service_config
+            if is_extended:
                 extends = service_config.get('extends')
                 note = {"service": service_name}
                 if isinstance(extends, dict):
@@ -95,10 +96,9 @@ class ComposeScanner:
                     note["extends_service"] = extends
                 self.extended_services.append(note)
                 logger.warning(
-                    f"Skipping rule evaluation for service '{service_name}': "
+                    f"Skipping absence-based rules for service '{service_name}': "
                     "compose 'extends' is not resolved"
                 )
-                continue
 
             # CRITICAL checks
             self._check_socket_mount(service_name, service_config, service_line)
@@ -112,17 +112,20 @@ class ComposeScanner:
             self._check_plaintext_secret_env(service_name, service_config, service_line)
             self._check_port_bound_all_interfaces(service_name, service_config, service_line)
             self._check_disabled_security_opt(service_name, service_config, service_line)
-            self._check_no_non_root_user(service_name, service_config, service_line)
+            if not is_extended:
+                self._check_no_non_root_user(service_name, service_config, service_line)
 
             # MEDIUM checks
-            self._check_latest_or_untagged_image(service_name, service_config, service_line)
-            self._check_no_resource_limits(service_name, service_config, service_line)
             self._check_env_file_secret_risk(service_name, service_config, service_line)
-            self._check_writable_root_fs(service_name, service_config, service_line)
+            if not is_extended:
+                self._check_latest_or_untagged_image(service_name, service_config, service_line)
+                self._check_no_resource_limits(service_name, service_config, service_line)
+                self._check_writable_root_fs(service_name, service_config, service_line)
 
             # LOW checks
-            self._check_no_new_privileges(service_name, service_config, service_line)
-            self._check_missing_healthcheck(service_name, service_config, service_line)
+            if not is_extended:
+                self._check_no_new_privileges(service_name, service_config, service_line)
+                self._check_missing_healthcheck(service_name, service_config, service_line)
             
             
         if all_services_default_network and services:

@@ -471,3 +471,80 @@ def test_compose_image_findings_name_their_image(tmp_path, mocker):
         for f in results["json_data"] if f.get("PkgName") == "busybox"
     }
     assert tagged == {("db", "postgres:15-alpine"), ("app", "umami:latest")}
+
+
+def test_extends_string_shorthand_recorded(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+        services:
+            app:
+                extends: base
+        """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    scanner.scan()
+    assert scanner.extended_services == [{"service": "app", "extends_service": "base"}]
+
+
+def test_completeness_records_compose_extends_gap():
+    from docksec.completeness import build
+
+    comp = build({
+        "extended_services": [
+            {"service": "app", "file": "base.yml", "extends_service": "base"},
+            {"service": "api", "extends_service": "base"},
+            {"service": "worker"},
+        ]
+    })
+    (gap,) = [g for g in comp.to_dict()["gaps"] if g["code"] == "COMPOSE_EXTENDS_UNRESOLVED"]
+    assert gap["impact"] == "detection"
+    assert "app (base.yml:base)" in gap["message"]
+    assert "api (base)" in gap["message"]
+    assert "worker" in gap["message"]
+
+
+@pytest.mark.parametrize("policy,expected_exit", [("warn", 0), ("fail", 3)])
+def test_cli_reports_extends_as_a_gap(tmp_path, mocker, capsys, policy, expected_exit):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  base:\n"
+        "    image: alpine:3.20\n"
+        "    read_only: true\n"
+        "  app:\n"
+        "    image: nginx:1.27\n"
+        "    extends:\n"
+        "      service: base\n"
+    )
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
+    ok = {"success": True, "output": ""}
+    scanner.scan_dockerfile.return_value = (True, "")
+    scanner.run_image_only_scan.return_value = {"image_scan": ok, "json_data": []}
+    scanner.run_full_scan.return_value = {
+        "dockerfile_scan": ok, "image_scan": ok, "json_data": []
+    }
+    mocker.patch.dict("os.environ")
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-epss", "--json", "--fail-on", "critical"]
+    argv += ["--incomplete-policy", policy, "--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    assert exit_code == expected_exit
+    (gap,) = [g for g in completeness["gaps"] if g["code"] == "COMPOSE_EXTENDS_UNRESOLVED"]
+    assert gap["impact"] == "detection"
+    assert "app (base)" in gap["message"]
