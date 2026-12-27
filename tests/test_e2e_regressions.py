@@ -157,9 +157,9 @@ class TestSarifSeverityAndEpss(unittest.TestCase):
             rule = ReportGenerator._sarif_rule("R", {"Severity": severity})
             self.assertNotEqual(rule["properties"]["security-severity"], "")
 
-    def test_unknown_severity_stays_empty_rather_than_inventing_a_score(self):
+    def test_unknown_severity_has_no_score_rather_than_an_invented_one(self):
         rule = ReportGenerator._sarif_rule("R", {"Severity": "UNKNOWN"})
-        self.assertEqual(rule["properties"]["security-severity"], "")
+        self.assertNotIn("security-severity", rule["properties"])
 
     def test_epss_reaches_sarif_results(self):
         result = ReportGenerator._sarif_result(

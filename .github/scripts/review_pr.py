@@ -30,11 +30,12 @@ from urllib.parse import quote
 import anthropic
 
 MODEL = "claude-sonnet-5-5"
+DOCS_MODEL = "claude-haiku-5-5"
 BOT_LOGIN = "docksec-maintainer[bot]"
 MARKER = "<!-- docksec-review sha={sha} -->"
-MAX_DIFF_CHARS = 150_000
-MAX_FILE_CHARS = 60_000
-MAX_FILES_TOTAL_CHARS = 120_000
+MAX_DIFF_CHARS = 60_000
+MAX_FILE_CHARS = 20_000
+MAX_FILES_TOTAL_CHARS = 60_000
 MAX_FINDING_CHARS = 1500
 MAX_SUMMARY_CHARS = 3000
 
@@ -46,6 +47,9 @@ SENSITIVE = [
     ".pre-commit-hooks.yaml", "pyproject.toml", "requirements*.txt",
     "website/package.json", "website/package-lock.json",
 ]
+
+# A change made only of these paths is reviewed by the cheaper model.
+DOCS_ONLY = ["*.md", "docs/*", "website/docs/*", "images/*"]
 
 SCHEMA = {
     "type": "object",
@@ -132,7 +136,7 @@ def gh(*args: str, stdin: str | None = None) -> str:
 def load_pr(repo: str, number: int) -> dict:
     return json.loads(
         gh("pr", "view", str(number), "-R", repo, "--json",
-           "number,title,body,author,headRefOid,isDraft,state,files")
+           "number,title,body,author,headRefOid,isDraft,state,files,mergeable")
     )
 
 
@@ -197,8 +201,14 @@ def conventions() -> str:
     return "\n\n".join(parts)
 
 
-def ask_model(pr: dict, diff: str, files: str) -> dict:
+def docs_only(paths: list[str]) -> bool:
+    return bool(paths) and all(
+        any(fnmatch.fnmatch(p, pat) for pat in DOCS_ONLY) for p in paths)
+
+
+def ask_model(pr: dict, diff: str, files: str, cheap: bool = False) -> dict:
     client = anthropic.Anthropic()
+    effort = {} if cheap else {"effort": "medium"}
     content = [
         {"type": "text", "text": f"<conventions>\n{conventions()}\n</conventions>",
          "cache_control": {"type": "ephemeral"}},
@@ -208,12 +218,12 @@ def ask_model(pr: dict, diff: str, files: str) -> dict:
         )},
     ]
     with client.beta.messages.stream(
-        model=MODEL,
-        max_tokens=16000,
+        model=DOCS_MODEL if cheap else MODEL,
+        max_tokens=8000,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
         system=SYSTEM,
-        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
+        output_config={**effort, "format": {"type": "json_schema", "schema": SCHEMA}},
         messages=[{"role": "user", "content": content}],
     ) as stream:
         response = stream.get_final_message()
@@ -268,6 +278,9 @@ def main() -> int:
     if pr["state"] != "OPEN" or pr["isDraft"] or pr["author"].get("is_bot"):
         print(f"#{args.pr} is closed, a draft or opened by a bot; nothing to do")
         return 0
+    if pr["mergeable"] == "CONFLICTING":
+        print(f"#{args.pr} has merge conflicts; the author must rebase first")
+        return 0
     previous = bot_reviews(repo, args.pr)
     if any(MARKER.format(sha=sha) in (r["body"] or "") for r in previous):
         print(f"#{args.pr} already reviewed at {sha}; nothing to do")
@@ -287,8 +300,8 @@ def main() -> int:
         print(f"#{args.pr} diff is {len(diff)} characters; too large to review")
         return 0
 
-    result = ask_model(pr, diff, head_files(repo, pr))
     paths = [f["path"] for f in pr["files"]]
+    result = ask_model(pr, diff, head_files(repo, pr), cheap=docs_only(paths))
     event = decide(result, paths)
     review = build_review(result, commentable_lines(diff), sha, event)
 

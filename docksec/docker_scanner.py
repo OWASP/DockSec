@@ -2,6 +2,7 @@ import os
 import json
 import subprocess
 import hashlib
+from copy import deepcopy
 from typing import List, Tuple, Dict, Optional
 from datetime import datetime
 import re
@@ -16,7 +17,7 @@ from collections import defaultdict
 logger = get_custom_logger(__name__)
 
 class ScanResultsCache:
-    """Simple cache for scan results to avoid re-scanning same images."""
+    """Isolate raw scans from per-run filtering, EPSS and service tags."""
     
     def _load_cache(self) -> Dict:
         """Load cache from disk."""
@@ -80,7 +81,7 @@ class ScanResultsCache:
             del self.cache[key]
             self._save_cache()
             return None
-        return entry
+        return deepcopy(entry)
 
     def set(self, image_id: str, results: Dict, severity: str = "CRITICAL,HIGH", extra: str = "") -> None:
         """Cache scan results for an image scanned at a given severity."""
@@ -89,7 +90,7 @@ class ScanResultsCache:
             "image": image_id,
             "severity": severity,
             "timestamp": datetime.now().isoformat(),
-            "results": results
+            "results": deepcopy(results)
         }
         self._save_cache()
     
@@ -236,13 +237,13 @@ class DockerSecurityScanner:
         
         # Print compact single-line summary
         total = sum(severity_counts.values())
-        severity_order = [Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW]
+        severity_order = list(Severity)
         summary_parts = []
         
         for severity in severity_order:
             count = severity_counts.get(severity, 0)
             if count > 0:
-                summary_parts.append(f"{severity}: {count}")
+                summary_parts.append(f"{severity.value}: {count}")
         
         ui.detail(f"  Vulnerabilities: {' | '.join(summary_parts)} | Total: {total}")
         

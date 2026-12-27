@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from docksec.project_config import (
     ConfigFileError,
     DocksecFileConfig,
+    TrustPolicyEntry,
     config_json_schema,
     find_config_file,
     load_config_file,
@@ -48,6 +49,38 @@ class TestSchemaValidation:
         config file would clobber flags it never mentioned."""
         assert DocksecFileConfig().offline is None
         assert DocksecFileConfig(offline=False).offline is False
+
+    def test_trust_policy_is_loaded(self, tmp_path):
+        config, _ = load_config_file(write(
+            tmp_path / ".docksec.yml",
+            "trust_policy:\n"
+            "  - image: ghcr.io/acme/*\n"
+            "    issuer: https://token.actions.githubusercontent.com\n"
+            "    subject_regexp: https://github.com/acme/.*\n",
+        ))
+        assert config.verify_images is None
+        assert config.trust_policy[0].image == "ghcr.io/acme/*"
+        assert config.trust_policy[0].subject is None
+
+    @pytest.mark.parametrize("policy, message", [
+        ("image: app\n    issuer: x", "exactly one of subject and subject_regexp"),
+        ("image: app\n    issuer: x\n    subject: a\n    subject_regexp: b",
+         "exactly one of subject and subject_regexp"),
+        ("image: app:1\n    issuer: x\n    subject: a", "leave out the tag"),
+        ("image: app@sha256:ab\n    issuer: x\n    subject: a", "leave out the tag"),
+        ("image: app\n    subject: a", "issuer"),
+        ("image: app\n    issuer: x\n    subject: ''", "subject"),
+        ("image: app\n    issuer: x\n    subjct: a", "unknown setting"),
+    ])
+    def test_unusable_trust_policy_is_an_error(self, tmp_path, policy, message):
+        """An entry that can never match or never verify must not pass silently."""
+        path = write(tmp_path / ".docksec.yml", f"trust_policy:\n  - {policy}\n")
+        with pytest.raises(ConfigFileError, match=message):
+            load_config_file(path)
+
+    def test_trust_policy_allows_a_registry_port(self):
+        entry = TrustPolicyEntry(image="localhost:5000/*", issuer="x", subject="a")
+        assert entry.image == "localhost:5000/*"
 
     def test_severity_is_normalized(self):
         assert DocksecFileConfig(severity=" high , critical ").severity == "HIGH,CRITICAL"
