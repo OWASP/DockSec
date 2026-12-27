@@ -78,6 +78,12 @@ All notable changes to DockSec are documented in this file.
   that names them. `--incomplete-policy fail` exits 3; the default policy still
   only warns. (#355)
 
+- **`--fix` no longer edits the wrong line.** It looked at single lines, so it
+  could insert the new user in the middle of a multi-line `HEALTHCHECK`, add it to
+  an earlier build stage while the final image still ran as root, or turn an `ADD`
+  that downloads a file into a `COPY` when an option came before the URL. It now
+  works on whole instructions and on the last stage. A Dockerfile with a heredoc
+  that is never closed is listed under **Needs review**. (#406)
 - **`--fix` no longer changes an explicit `USER root` or `USER 0`.** It used to
   switch the line to `appuser` without creating that user, so the image still
   built but the container could not start. The line now stays as it is, the
