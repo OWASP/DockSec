@@ -32,6 +32,7 @@ def test_swallowed_fails_at_teardown(monkeypatch: Any, request: Any) -> None:
         try:
             socket.getaddrinfo("api.first.org", 443)
         except OSError:
+            # Swallowed on purpose, as docksec/epss.py does with network errors.
             pass
     with pytest.raises(pytest.fail.Exception, match=r"api\.first\.org") as exc:
         conftest._fail_if_blocked(nodeid, blocked)
