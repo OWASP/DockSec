@@ -4,10 +4,12 @@ so --fail-on only gates on newly introduced findings.
 The baseline file is a JSON list of finding fingerprints. A fingerprint
 identifies a finding by VulnerabilityID + Target + PkgName, without the parts of
 Target that change on every build: the image tag and, for compose rules, the
-line number.
+line number. The path of a Dockerfile is stored relative to the baseline file, so
+that a committed baseline works in every checkout.
 """
 
 import json
+import os
 import re
 from typing import Dict, List
 
@@ -28,6 +30,9 @@ _IMAGE_TARGET = re.compile(
 )
 # A compose rule ends with its line: "compose.yml:web:3".
 _COMPOSE_RULE_TARGET = re.compile(r"([^:]+:.+):\d+")
+# The path in a fingerprint comes after the rule and, in a compose scan, the
+# service: "DL3006|web (/repo/Dockerfile)|dockerfile".
+_PATH = re.compile(r"([^|]*\|(?:[^\s|/\\]+ \()?)(.*)(\|[^|]*)", re.DOTALL)
 
 
 def _fingerprint(vuln_id: str, target: str, pkg: str) -> str:
@@ -53,6 +58,34 @@ def _upgrade(saved: str) -> str:
     fingerprint is returned as it is."""
     parts = re.fullmatch(r"([^|]*)\|(.*)\|([^|]*)", saved)
     return _fingerprint(*parts.groups()) if parts else saved
+
+
+def _folder(path: str) -> str:
+    # Scanned files are named by their resolved path, so resolve this one too.
+    return os.path.realpath(os.path.dirname(path))
+
+
+def _to_relative(saved: str, folder: str) -> str:
+    """Write an absolute path in a fingerprint as "./..." or "../..." from folder."""
+    parts = _PATH.fullmatch(saved)
+    if not parts or not os.path.isabs(parts[2]):
+        return saved
+    try:
+        relative = os.path.relpath(parts[2], folder).replace(os.sep, "/")
+    except ValueError:
+        # On Windows, there is no relative path to another drive.
+        return saved
+    if not relative.startswith("../"):
+        relative = f"./{relative}"
+    return parts[1] + relative + parts[3]
+
+
+def _to_absolute(saved: str, folder: str) -> str:
+    """Undo _to_relative. Every other fingerprint is returned as it is."""
+    parts = _PATH.fullmatch(saved)
+    if not parts or not parts[2].startswith(("./", "../")):
+        return saved
+    return parts[1] + os.path.normpath(os.path.join(folder, parts[2])) + parts[3]
 
 
 def load_baseline(path: str) -> List[str]:
@@ -83,7 +116,8 @@ def load_baseline(path: str) -> List[str]:
             f"cannot read."
         )
     if version == _FORMAT_VERSION:
-        return saved
+        folder = _folder(path)
+        return [_to_absolute(entry, folder) for entry in saved]
 
     upgraded = [_upgrade(entry) for entry in saved]
     changed = sum(old != new for old, new in zip(saved, upgraded))
@@ -102,9 +136,10 @@ def save_baseline(path: str, results: Dict) -> None:
     would let it through once it gets a severity.
     """
     vulnerabilities = results.get("json_data", [])
+    folder = _folder(path)
     fingerprints = sorted(
         {
-            fingerprint(v)
+            _to_relative(fingerprint(v), folder)
             for v in vulnerabilities
             if Severity.rank(v.get("Severity")) > 0
         }
