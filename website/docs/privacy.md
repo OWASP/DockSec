@@ -17,6 +17,10 @@ DockSec is designed so you always know what leaves your machine.
   endoflife.date for the support dates of each product, such as `python` or
   `debian`. No image names, tags, file contents or paths are sent. Responses
   are cached for 24 hours. `--no-eol` turns it off; `--offline` implies it.
+- **Image verification asks the registry and Sigstore.** `--verify-images` is off
+  by default. When it is on, cosign requests the signatures of your base images
+  from their registries, with your Docker credentials for that registry, and
+  downloads Sigstore's public verification keys. `--offline` turns it off.
 - **The AI pass sends the scanned file and the findings.** When it runs, the
   Dockerfile or compose file content and the scanner findings for it are sent to
   the LLM provider you configured.

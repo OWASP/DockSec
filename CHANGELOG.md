@@ -17,6 +17,13 @@ All notable changes to DockSec are documented in this file.
   failed lookup is a detection gap. These findings are scored, so
   `score_version` is now 3: a Dockerfile on an end-of-life base scores lower
   than it did for the same scanner output. (#278)
+- **`--verify-images` checks who signed your base images.** It verifies the cosign
+  signature and SLSA provenance of every `FROM` image and of the `-i` image
+  against a `trust_policy` in `.docksec.yml`. A signer outside the policy is HIGH
+  (`image-unexpected-signer`) and an image with neither is MEDIUM
+  (`image-unsigned`). Both count for `--fail-on`, waivers and the score.
+  Expected signers for distroless and Chainguard images are built in. Off by
+  default, and it needs cosign. (#280)
 
 - **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
   Trivy, Hadolint, Docker, the AI provider, the results directory and the
@@ -32,6 +39,10 @@ All notable changes to DockSec are documented in this file.
   writes an SPDX JSON document (`<image>.spdx.json`), also produced by Trivy. The
   default stays CycloneDX, so existing runs do not change. Passing
   `--sbom-format` without `--sbom` exits 2. (#254)
+
+- **Added Docker Compose security rules to the website.** All 17 rules now
+  have their own pages, with details on what they check, why they matter,
+  examples of risky configurations, and how to fix them. (#314)
 
 ### Removed
 
@@ -65,6 +76,18 @@ All notable changes to DockSec are documented in this file.
   also gains a GitHub Actions page with an example workflow. (#318)
 
 ### Fixed
+
+- **`--baseline` no longer reports old findings as new when only the image tag or
+  a compose line number changed.** The image name, the OS version and the service
+  still count, so a finding in another image, OS release or service stays new.
+  **This accepts more than before:** a finding saved for one tag is now accepted
+  for every tag of that image on the same OS version, and a compose finding on
+  any line of its service. This also applies to files saved by older versions,
+  and DockSec prints a line when it reads one. New files have a `version` key. (#340)
+
+- **An invalid baseline file now exits 2 before the scan, with a message that
+  names the file.** It used to fail after the scan with an internal error and
+  exit 3. (#340)
 
 - **`docksec --compose` now honours `--offline` for every service.** Per-service
   scans ignored `--offline`, so Trivy updated its database and images missing

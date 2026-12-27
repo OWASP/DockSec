@@ -1,4 +1,8 @@
-# Compose rule reference
+# Rule reference
+
+[Compose rules](#compose-rules) · [Image signature rules](#image-signature-rules)
+
+## Compose rules
 
 Every Docker Compose rule DockSec applies, what it catches, why it matters, and when you might
 reasonably keep the pattern it flags.
@@ -37,3 +41,13 @@ Hadolint and Trivy report most Dockerfile issues under their own IDs. These are 
 | Rule | Severity | Catches |
 | --- | --- | --- |
 | [`DOCKSEC-EOL-BASE`](docksec-eol-base.md) | HIGH | A base image runs a release past its end of life (MEDIUM within 90 days of it). |
+
+## Image signature rules
+
+Applied to `FROM` images and the `-i` image when
+[image verification](https://owasp.github.io/DockSec/docs/configuration#verifying-base-images) is on.
+
+| Rule | Severity | Catches |
+| --- | --- | --- |
+| [`image-unexpected-signer`](image-unexpected-signer.md) | HIGH | An image is signed, but not by an identity the trust policy lists for it. |
+| [`image-unsigned`](image-unsigned.md) | MEDIUM | An image has neither a cosign signature nor SLSA build provenance. |

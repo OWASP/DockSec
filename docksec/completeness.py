@@ -101,6 +101,16 @@ class ScanCompleteness:
         return [gap["message"] for gap in self.gaps]
 
 
+def _unchecked_signatures(results: Dict, *reason_kinds: str) -> List[str]:
+    """Images without a signature verdict, with the reason, as "image (reason)"."""
+    return [
+        f"{check.get('image')} ({check.get('reason')})"
+        for check in results.get("image_signatures") or []
+        if check.get("status") == "not_checked"
+        and check.get("reason_kind") in reason_kinds
+    ]
+
+
 def coverage_notes(results: Dict, ai_ran: bool = False) -> List[str]:
     """State what this scan did not examine.
 
@@ -131,6 +141,9 @@ def coverage_notes(results: Dict, ai_ran: bool = False) -> List[str]:
             "only. They do not span a Dockerfile and a compose file, and do not "
             "account for firewalls or service-mesh policy."
         )
+    skipped = _unchecked_signatures(results, "skipped")
+    if skipped:
+        notes.append(f"Image signatures not checked: {'; '.join(skipped)}.")
     if not ai_ran:
         notes.append(
             "AI analysis did not run, so there is no plain-English explanation "
@@ -221,6 +234,17 @@ def build(
             "IMAGE_SCAN_FAILED",
             "The image vulnerability scan failed; package vulnerabilities may "
             "be missing from these results.",
+        )
+
+    # Signature checks that were requested but could not run. A check that was
+    # skipped on purpose (--offline, an image that was never pushed) is a
+    # coverage note instead.
+    unverified = _unchecked_signatures(results, "failed", "unavailable")
+    if unverified:
+        completeness.detection_gap(
+            "IMAGE_SIGNATURE_NOT_CHECKED",
+            f"{len(unverified)} image signature(s) could not be checked: "
+            f"{'; '.join(unverified)}.",
         )
 
     # Remediation gaps: findings are known but acting on them is harder.
