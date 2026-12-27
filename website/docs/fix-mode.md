@@ -17,10 +17,9 @@ docksec Dockerfile --scan-only --fix             # apply
 
 | Change | Rule |
 | --- | --- |
-| Insert a non-root `USER` before `CMD`/`ENTRYPOINT` | DS002, DL3002 |
+| Create a non-root user and switch to it before `CMD`/`ENTRYPOINT`, when there is no `USER` line | DS002, DL3002 |
 | Convert `ADD` to `COPY` for local paths | DS005, DL3020 |
 | Add `--no-install-recommends` to `apt-get install` | DS029 |
-| Insert a placeholder `HEALTHCHECK` | DS026 |
 | Pin a `:latest` base image | DS001 |
 
 ## What it will not change
@@ -29,8 +28,13 @@ Anything requiring a judgement call is listed under **Needs review** instead of
 applied:
 
 - Moving a secret out of `ENV` - where it goes depends on your deployment
+- Changing an explicit `USER root` or `USER 0` - the new user has to exist in the
+  image and have access to the files the service needs
 - Choosing a base image version - a version bump can break a build
 - Converting an `ADD` that fetches a URL or unpacks an archive
+- Adding a `HEALTHCHECK` (DS026) - only you know what "ready" means for your
+  service, and a generic check would make the rule pass while checking nothing
+  useful
 - Editing a Compose file
 
 This restraint is what makes the feature safe enough to run. An auto-fix that

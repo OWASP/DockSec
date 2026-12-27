@@ -84,6 +84,35 @@ class TestFixPlan(unittest.TestCase):
         self.assertEqual(plan.package_upgrades[0]["fixed"], "7.5.21")
         self.assertEqual(plan.package_upgrades[0]["finding_count"], 3)
 
+    def test_compose_images_keep_their_own_fix_commands(self):
+        """Two images with BusyBox on different Alpine releases were folded into
+        one command carrying the other image's version (#388)."""
+        app = dict(_vuln("busybox", "1.37.0-r31", "1.37.0-r35", vuln_id="CVE-1",
+                         target="app (umami:latest (alpine 3.21.3))"), Image="umami:latest")
+        app_2 = dict(_vuln("busybox", "1.37.0-r31", "1.37.0-r33", vuln_id="CVE-2",
+                           target="app (umami:latest (alpine 3.21.3))"), Image="umami:latest")
+        db = dict(_vuln("busybox", "1.37.0-r31", "1.38.0-r12", vuln_id="CVE-1",
+                        target="db (postgres:15-alpine (alpine 3.22.1))"), Image="postgres:15-alpine")
+        plan = build_plan([db, app, app_2])
+        commands = {
+            item["image"]: (item["command"], item["finding_count"])
+            for item in plan.package_upgrades
+        }
+        self.assertEqual(commands, {
+            "umami:latest": ("apk add --no-cache busybox=1.37.0-r35", 2),
+            "postgres:15-alpine": ("apk add --no-cache busybox=1.38.0-r12", 1),
+        })
+        self.assertEqual(plan.resolved_count, 3)
+
+    def test_single_image_findings_name_no_image(self):
+        findings = [
+            _vuln("busybox", "1.37.0-r31", "1.37.0-r35", vuln_id="CVE-1", target="alpine"),
+            _vuln("busybox", "1.37.0-r31", "1.38.0-r12", vuln_id="CVE-2", target="alpine"),
+        ]
+        (entry,) = build_plan(findings).package_upgrades
+        self.assertIsNone(entry["image"])
+        self.assertEqual(entry["fixed"], "1.38.0-r12")
+
     def test_dockerfile_rules_produce_edits(self):
         plan = build_plan([_rule("DS002", line=7), _rule("DS026", "LOW")])
         rules = [edit["rule"] for edit in plan.dockerfile_edits]
@@ -94,12 +123,24 @@ class TestFixPlan(unittest.TestCase):
         finding = _rule("compose-privileged", "CRITICAL", target="compose.yml:db:4")
         plan = build_plan([finding])
         self.assertEqual(len(plan.compose_edits), 1)
-        self.assertEqual(plan.compose_edits[0]["service"], "db")
+        self.assertEqual(plan.compose_edits[0]["services"], ["db"])
 
     def test_edits_are_deduplicated_by_rule(self):
         """A rule firing on three services is still one change to make."""
         findings = [_rule("compose-no-non-root-user", target=f"c.yml:svc{i}:1") for i in range(3)]
-        self.assertEqual(len(build_plan(findings).compose_edits), 1)
+        plan = build_plan(findings)
+        (edit,) = plan.compose_edits
+        self.assertEqual(edit["services"], ["svc0", "svc1", "svc2"])
+        self.assertIn("resolves all 3", plan.completion_claim())
+
+    def test_dockerfile_edit_names_every_line_of_its_rule(self):
+        """Only the first line was named, and the claim counted one finding (#391)."""
+        findings = [_rule("DL3059", "LOW", line=line) for line in (60, 20, 22)]
+        plan = build_plan(findings + [_rule("DL9999", "LOW", line=1)])
+        (edit,) = plan.dockerfile_edits
+        self.assertEqual(edit["lines"], [20, 22, 60])
+        self.assertEqual(plan.total_count, 4)
+        self.assertIn("resolves 3 of 4", plan.completion_claim())
 
     def test_findings_without_a_mechanical_fix_are_counted_unresolved(self):
         findings = [
@@ -189,6 +230,17 @@ class TestCompleteness(unittest.TestCase):
             "image_scan": {"skipped": False, "success": True},
         }
         record = completeness_mod.build(results)
+        self.assertTrue(record.has_remediation_gap)
+        self.assertFalse(record.has_detection_gap)
+
+    def test_unrated_findings_are_a_remediation_gap_not_a_detection_gap(self):
+        """They were found; only the rating is missing. A detection gap would
+        fail --incomplete-policy fail on images like python:3.12-slim."""
+        record = completeness_mod.build({
+            "json_data": [], "unrated_count": 29,
+            "image_scan": {"skipped": False, "success": True},
+        })
+        self.assertIn("29 finding(s) have no severity rating", " ".join(record.messages()))
         self.assertTrue(record.has_remediation_gap)
         self.assertFalse(record.has_detection_gap)
 
