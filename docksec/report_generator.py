@@ -124,6 +124,10 @@ class ReportGenerator:
         if results.get("completeness"):
             report_data["scan_info"]["completeness"] = results["completeness"]
 
+        # Add signature checks if they were requested
+        if "image_signatures" in results:
+            report_data["image_signatures"] = results["image_signatures"]
+
         # Add AI findings if available
         if "ai_findings" in results:
             report_data["ai_analysis"] = results["ai_findings"]

@@ -107,9 +107,15 @@ def _load_project_config(args, output):
         ("offline", file_config.offline),
         ("no_redact", file_config.no_redact),
         ("no_cache", file_config.no_cache),
+        ("verify_images", file_config.verify_images),
     ):
         if value is not None and getattr(args, attr, None) is None:
             setattr(args, attr, value)
+
+    # A trust policy that is written down but never applied would be a false
+    # sense of safety, so having one turns the check on.
+    if file_config.trust_policy and getattr(args, "verify_images", None) is None:
+        args.verify_images = True
 
     # --format is parsed from a comma-separated string; the file supplies a list.
     if file_config.formats is not None and args.format is None:
@@ -219,6 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--dry-run', dest='dry_run', action='store_true', help='With --fix, print the diff without writing anything')
     parser.add_argument('--force', dest='force', action='store_true', help='With --fix, apply changes even when the git working tree has uncommitted changes to the target file')
     parser.add_argument('--no-epss', dest='no_epss', action='store_true', default=None, help='Skip the EPSS exploitation-likelihood lookup and rank findings by severity alone (only CVE IDs are ever sent; implied by --offline)')
+    parser.add_argument('--verify-images', dest='verify_images', action='store_true', default=None, help='Verify the signatures and build provenance of the FROM images and the -i image with cosign (needs cosign and network access; also on when .docksec.yml has a trust_policy)')
     parser.add_argument('--incomplete-policy', dest='incomplete_policy', choices=['warn', 'fail'], default='warn', help="What to do when a scanner could not run: 'warn' reports the gap and continues (default), 'fail' exits 3 so CI cannot pass on an incomplete scan")
     parser.add_argument('--no-redact', dest='no_redact', action='store_true', default=None, help='Do not mask secret-looking values before sending file content to the AI provider')
     parser.add_argument('--no-cache', dest='no_cache', action='store_true', default=None, help='Bypass the scan results cache and force a fresh scan')
@@ -664,6 +671,15 @@ def main() -> None:
                     # Full scan including Dockerfile
                     results = scanner.run_full_scan(scan_severity)
 
+            # Signatures and provenance of the images this build trusts. Opt-in.
+            # Runs before the waivers so these findings can be waived, scored and
+            # gated like any other.
+            unverified_images = []
+            if args.verify_images:
+                unverified_images = _verify_images(
+                    output, args, file_config.trust_policy, results
+                )
+
             # Apply ignore-file suppressions before scoring, reports, JSON
             # output, and the --fail-on gate see the findings.
             ignore_path = args.ignore_file
@@ -789,6 +805,11 @@ def main() -> None:
             failed_services = _failed_service_names(results.get("failed_services"))
             scan_ok = not failed_services
 
+            # The same goes for a signature check that was asked for and gave no
+            # answer: a trust policy that could not be applied must not pass.
+            if unverified_images:
+                scan_ok = False
+
             # --incomplete-policy fail: a detection gap means findings may be
             # missing, so CI can choose to treat that as a failed scan rather
             # than a clean one.
@@ -817,6 +838,12 @@ def main() -> None:
                     f"{scope} service(s) could not be scanned: "
                     f"{', '.join(failed_services)}. Results cover the compose "
                     f"file's static rules only."
+                )
+
+            if unverified_images:
+                output.error(
+                    f"{len(unverified_images)} image signature(s) could not be "
+                    f"checked: {', '.join(unverified_images)}."
                 )
 
             # --update-baseline: snapshot current findings and skip gating.
@@ -869,6 +896,37 @@ def main() -> None:
 
     if gate_triggered:
         sys.exit(1)
+
+
+def _verify_images(output, args, trust_policy, results):
+    """Check who signed the images, and add what is wrong to the findings.
+
+    Every outcome is kept in ``results["image_signatures"]``, from which the
+    completeness record reports the checks that gave no answer. Returns the
+    images whose check was requested and failed; those make the scan incomplete.
+    """
+    from docksec import provenance
+
+    output.section("Image signatures")
+    if args.compose:
+        checks = [provenance.compose_not_covered(args.compose)]
+    else:
+        checks = provenance.check_images(
+            None if args.image_only else args.dockerfile,
+            args.image,
+            policy=trust_policy,
+            offline=bool(args.offline),
+        )
+    for check in checks:
+        show = {
+            provenance.VERIFIED: output.success,
+            provenance.SIGNED: output.info,
+        }.get(check.status, output.warn)
+        show(provenance.describe(check))
+
+    results["image_signatures"] = [check.to_dict() for check in checks]
+    results["json_data"].extend(provenance.to_findings(checks, args.dockerfile))
+    return [check.image for check in checks if check.reason_kind == provenance.FAILED]
 
 
 def _apply_autofix(output, args, results):
@@ -1070,6 +1128,8 @@ def _print_json_results(results, scanner, report_paths):
     payload["priority_counts"] = epss_mod.counts_by_priority(vulnerabilities)
     if results.get("exploit_chains"):
         payload["exploit_chains"] = results["exploit_chains"]
+    if "image_signatures" in results:
+        payload["image_signatures"] = results["image_signatures"]
     if results.get("suppressed_count"):
         payload["scan_info"]["suppressed_count"] = results["suppressed_count"]
         payload["scan_info"]["ignore_file"] = results.get("ignore_file")
