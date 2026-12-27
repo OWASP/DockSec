@@ -10,7 +10,6 @@ import hashlib
 import io
 import os
 import platform
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -55,17 +54,26 @@ def get_os_type():
     return "mac" if system == "darwin" else system
 
 
-def check_command_exists(command):
-    """Check if a command exists in the system PATH."""
-    return shutil.which(command) is not None
-
-
 def tool_version(command):
     """Return the version line of a tool, or "" if it will not run."""
-    result = subprocess.run(
-        [command, "--version"], capture_output=True, text=True, check=False
-    )
+    try:
+        result = subprocess.run(
+            [command, "--version"], capture_output=True, text=True, check=False
+        )
+    except OSError:
+        # A missing or non-executable binary is "will not run", not a crash.
+        return ""
     return result.stdout.strip()
+
+
+def installed_version(target, name):
+    """The version of `name` already in `target`, or "" when it is not there.
+
+    A tool this installer put in a directory that is not on PATH yet answers
+    no to a PATH check, so every run downloaded and overwrote it again.
+    """
+    binary = target / name
+    return tool_version(str(binary)) if binary.exists() else ""
 
 
 def install_dir():
@@ -150,8 +158,10 @@ def _install(name, install, target):
 
 def install_hadolint(target):
     """Install Hadolint into `target` from a verified release."""
-    if check_command_exists("hadolint"):
-        print(f"Hadolint is already installed: {tool_version('hadolint')}")
+    name = "hadolint.exe" if get_os_type() == "windows" else "hadolint"
+    version = installed_version(target, name) or tool_version("hadolint")
+    if version:
+        print(f"Hadolint is already installed: {version}")
         return True
 
     machine = platform.machine().lower()
@@ -179,8 +189,10 @@ def install_hadolint(target):
 
 def install_trivy(target):
     """Install Trivy from a verified release into `target`. Returns success."""
-    if check_command_exists("trivy"):
-        print(f"Trivy is already installed: {tool_version('trivy')}")
+    name = "trivy.exe" if get_os_type() == "windows" else "trivy"
+    version = installed_version(target, name) or tool_version("trivy")
+    if version:
+        print(f"Trivy is already installed: {version}")
         return True
 
     machine = platform.machine().lower()

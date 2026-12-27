@@ -57,7 +57,7 @@ def _tar_gz(name, payload):
 
 def _no_tool_installed(monkeypatch, system, machine):
     """Pretend nothing is installed on a given platform."""
-    monkeypatch.setattr(installer, "check_command_exists", lambda tool: False)
+    monkeypatch.setattr(installer, "tool_version", lambda tool: "")
     monkeypatch.setattr(installer.platform, "system", lambda: system)
     monkeypatch.setattr(installer.platform, "machine", lambda: machine)
 
@@ -205,7 +205,6 @@ def test_unsupported_arch_installs_nothing(monkeypatch, tmp_path, capsys):
 
 def test_installed_tool_is_not_downloaded_again(monkeypatch, tmp_path):
     downloads = []
-    monkeypatch.setattr(installer, "check_command_exists", lambda tool: True)
     monkeypatch.setattr(installer, "tool_version", lambda tool: "v2.15.1")
     monkeypatch.setattr(
         installer, "download_verified", lambda *args: downloads.append(args)
@@ -213,6 +212,38 @@ def test_installed_tool_is_not_downloaded_again(monkeypatch, tmp_path):
 
     assert installer.install_hadolint(tmp_path) is True
     assert downloads == []
+
+
+def test_tool_in_the_install_dir_is_kept(monkeypatch, tmp_path):
+    """A tool this installer wrote where PATH does not reach is installed."""
+    (tmp_path / "hadolint").write_bytes(b"#!/bin/sh\n")
+    downloads = []
+    asked = []
+
+    def fake_version(command):
+        asked.append(command)
+        # On PATH: nothing. By path: the version of the binary in the dir.
+        return "v2.15.1" if command == str(tmp_path / "hadolint") else ""
+
+    monkeypatch.setattr(installer, "tool_version", fake_version)
+    monkeypatch.setattr(
+        installer, "download_verified", lambda *args: downloads.append(args)
+    )
+
+    assert installer.install_hadolint(tmp_path) is True
+    assert downloads == []
+    assert asked == [str(tmp_path / "hadolint")]
+
+
+def test_tool_version_of_a_missing_binary_is_empty(monkeypatch):
+    """`tool_version` answers "" for a binary that will not run."""
+    monkeypatch.setattr(installer.platform, "system", lambda: "Linux")
+
+    def missing(*args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(installer.subprocess, "run", missing)
+    assert installer.tool_version("hadolint") == ""
 
 
 def test_install_dir_falls_back_to_the_user_bin(monkeypatch, tmp_path):
