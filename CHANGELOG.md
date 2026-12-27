@@ -73,6 +73,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **A Compose file with a top-level `include:` is no longer reported as a complete
+  scan.** Included files are not scanned, and the scan now records a detection gap
+  that names them. `--incomplete-policy fail` exits 3; the default policy still
+  only warns. (#355)
+
 - **`--fix` no longer changes an explicit `USER root` or `USER 0`.** It used to
   switch the line to `appuser` without creating that user, so the image still
   built but the container could not start. The line now stays as it is, the

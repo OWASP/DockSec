@@ -380,6 +380,76 @@ def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
     assert all('--offline forbids pulling' in r for r in reasons.values())
 
 
+INCLUDE_ENTRY = "include:\n  - ./worker.yml\n"
+
+
+@pytest.mark.parametrize(
+    "include, expected",
+    [
+        ("", []),
+        ("include: []\n", []),
+        (INCLUDE_ENTRY, ["./worker.yml"]),
+        ("include:\n  - path: ./worker.yml\n", ["./worker.yml"]),
+        (
+            "include:\n  - path: [./a.yml, ./b.yml]\n  - ./c.yml\n",
+            ["./a.yml", "./b.yml", "./c.yml"],
+        ),
+    ],
+)
+def test_get_included_files(tmp_path, include, expected):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(include + "services:\n  web:\n    image: nginx:1.27\n")
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    assert scanner.get_included_files() == expected
+
+
+@pytest.mark.parametrize(
+    "include, policy, expected_exit",
+    [
+        (INCLUDE_ENTRY, "fail", 3),
+        (INCLUDE_ENTRY, "warn", 0),
+        ("", "fail", 0),
+    ],
+)
+def test_cli_reports_included_files_as_a_gap(
+    tmp_path, mocker, capsys, include, policy, expected_exit
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(include + "services:\n  web:\n    image: nginx:1.27\n")
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    service_scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    service_scanner.return_value.run_image_only_scan.return_value = {
+        "image_scan": {"success": True, "output": ""},
+        "json_data": [],
+    }
+    mocker.patch.dict("os.environ")
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-epss", "--json", "--fail-on", "critical"]
+    argv += ["--incomplete-policy", policy, "--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    assert exit_code == expected_exit
+    assert completeness["complete"] is not bool(include)
+    if include:
+        (gap,) = completeness["gaps"]
+        assert gap["impact"] == "detection"
+        assert "./worker.yml" in gap["message"]
+
+
 def test_compose_image_findings_name_their_image(tmp_path, mocker):
     """The fix plan keys package upgrades on the image, so each service's
     image findings must say which image they came from (#388)."""
