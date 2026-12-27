@@ -113,6 +113,11 @@ All notable changes to DockSec are documented in this file.
   having no package vulnerabilities. The note about findings without a fixed
   version now counts them too. (#408)
 
+- **Fix commands use the package manager of the detected OS.** It was guessed
+  from the whole target, so an Alpine image called `payment-adapter` got
+  `apt-get` commands, because "adapter" contains "apt". The OS family Trivy
+  detected now decides, and the file name does for language packages. (#411)
+
 - **`--fix` no longer changes an explicit `USER root` or `USER 0`.** It used to
   switch the line to `appuser` without creating that user, so the image still
   built but the container could not start. The line now stays as it is, the
