@@ -242,8 +242,32 @@ class TestWholeInstructions(unittest.TestCase):
         self.assertEqual(after, content)
 
     def test_line_with_only_a_backslash_does_not_crash(self):
-        _, after = self._fix("FROM alpine\n\\\n\nCMD [\"app\"]\n")
+        _, after = self._fix("FROM alpine\nCMD [\"app\"]\n\\\n")
         self.assertLess(after.index("USER appuser"), after.index("CMD"))
+
+    def test_user_is_found_through_a_chain_of_stages(self):
+        """The last stage builds on b, and b on a. The stage between them does not count."""
+        content = (
+            "FROM alpine AS a\nUSER {}\nFROM a AS b\nRUN make\n"
+            "FROM debian AS other\nUSER {}\nFROM b\nCMD [\"app\"]\n"
+        )
+        _, after = self._fix(content.format("node", "root"))
+        self.assertEqual(after, content.format("node", "root"))
+
+        result, _ = self._fix(content.format("root", "node"))
+        self.assertIn("line 2 sets 'USER root'", result.skipped[0]["reason"])
+
+    def test_only_the_add_keyword_is_replaced(self):
+        for before, expected in {
+            "  add ./add /add\n": "  COPY ./add /add\n",
+            "# add the app\nADD --chown=add:add ./add /add\n":
+                "# add the app\nCOPY --chown=add:add ./add /add\n",
+            "\\\nADD ./app /app\n": "\\\nADD ./app /app\n",
+        }.items():
+            with self.subTest(before):
+                result, after = self._fix("FROM alpine\n" + before, "DL3020")
+                self.assertEqual(after, "FROM alpine\n" + expected)
+                self.assertEqual(bool(result.applied), before != expected)
 
     def test_unclosed_heredoc_is_listed_for_review(self):
         content = "FROM alpine\nRUN <<EOF\necho hi\n"

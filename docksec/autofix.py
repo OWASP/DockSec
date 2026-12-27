@@ -137,17 +137,19 @@ def _final_user(lines: List[str]) -> Optional[Tuple[int, str]]:
 
     A stage without a USER line keeps the user of the stage it builds on.
     """
-    base = None
+    wanted = None  # the name of the stage to look at next; None for the last stage
     for stage in reversed(_stages(lines)):
         # FROM [--platform=...] image [AS name]
         origin = [word.lower() for word in stage[0][1] if not word.startswith("--")] if stage else []
-        if base is not None and origin[3:4] != [base]:
+        name = origin[3] if len(origin) > 3 else ""
+        if wanted is not None and name != wanted:
             continue
         users = [(index, words[1]) for index, words in stage
                  if words[0].upper() == "USER" and len(words) > 1]
         if users:
             return users[-1]
-        base = origin[1] if len(origin) > 1 else ""
+        # No USER here, so continue with the stage this one is built from.
+        wanted = origin[1] if len(origin) > 1 else ""
     return None
 
 
@@ -227,8 +229,9 @@ def _add_to_copy(lines: List[str]) -> Tuple[List[str], Optional[str]]:
             continue
         if re.search(r"\.(tar|tgz|tar\.gz|tar\.bz2|tar\.xz|zip)\b", " ".join(paths), re.IGNORECASE):
             continue
-        new_lines[index] = re.sub(r"ADD", "COPY", lines[index], count=1, flags=re.IGNORECASE)
-        touched.append(index + 1)
+        new_lines[index] = re.sub(r"^(\s*)ADD\b", r"\1COPY", lines[index], flags=re.IGNORECASE)
+        if new_lines[index] != lines[index]:
+            touched.append(index + 1)
 
     if not touched:
         return lines, None
