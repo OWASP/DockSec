@@ -36,6 +36,15 @@ RUN curl -fsSL https://example.com/models/model.safetensors -o /models/model.saf
     && echo "<expected-sha256>  /models/model.safetensors" | sha256sum -c -
 ```
 
+## Verification scope
+
+This rule performs static shell analysis on each `RUN` instruction. A download is treated as verified only when:
+
+- A Hugging Face URL or `huggingface-cli`/`hf download` pins an immutable 40-character commit SHA (`--revision <sha>` or `/resolve/<sha>/`), or
+- A checksum verification command (`sha256sum`, `sha512sum`, `sha1sum`, `md5sum`, `b2sum`, or `shasum` with `-c`/`--check`) runs after the download in the same `RUN` instruction and targets the downloaded file path or directory (or `--local-dir` for `huggingface-cli`/`hf download`).
+
+Because DockSec inspects Dockerfiles statically without executing commands or reading external manifest files, a manifest check such as `sha256sum -c SHA256SUMS` is assumed to cover artifacts downloaded into the same directory. Complex shell control flow, custom verification scripts, or checksum checks run in a later `RUN` instruction are not tracked across layers.
+
 ## When you might keep it
 
 A throwaway local experimentation image that is never promoted to CI or production. For any shared or deployed image, pin the commit SHA or verify the digest.
