@@ -1,3 +1,5 @@
+import pytest
+
 from docksec.ignore import (
     apply_ignores,
     find_default_ignore_file,
@@ -74,3 +76,31 @@ def test_find_default_ignore_file(tmp_path):
     assert find_default_ignore_file(str(tmp_path)) is None
     _write(tmp_path, "ignores: []\n")
     assert find_default_ignore_file(str(tmp_path)) is not None
+
+
+@pytest.mark.parametrize(
+    "expires",
+    [
+        "2099-12-31T00:00:00Z",
+        "2099-12-31T00:00:00",
+        '"2099-12-31T00:00:00Z"',
+    ],
+)
+def test_timestamp_expiry_skips_only_invalid_entry(tmp_path, expires):
+    path = _write(
+        tmp_path,
+        "ignores:\n"
+        "  - id: INVALID\n"
+        "    reason: timestamp example\n"
+        f"    expires: {expires}\n"
+        "  - id: VALID\n"
+        "    reason: date example\n"
+        "    expires: 2099-12-31\n",
+    )
+
+    entries, warnings = load_ignore_file(path)
+
+    assert [entry["id"] for entry in entries] == ["VALID"]
+    assert len(warnings) == 1
+    assert "INVALID" in warnings[0]
+    assert "invalid 'expires'" in warnings[0]

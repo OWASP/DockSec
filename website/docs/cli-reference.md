@@ -28,6 +28,7 @@ docksec --image-only -i myapp:latest              # image only
 docksec --compose docker-compose.yml --scan-only  # a whole stack
 docksec Dockerfile --scan-only --fix --dry-run    # preview mechanical fixes
 docksec Dockerfile --scan-only --fail-on high     # gate a build
+docksec Dockerfile --scan-only --verify-images    # check who signed the base images
 ```
 
 ## Full options
@@ -37,8 +38,9 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--image-only] [--provider {openai,anthropic,google,ollama}]
                [--model MODEL] [--compact-output]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
-               [--output-dir DIR] [--json] [--sarif] [--sbom] [--offline]
-               [--fix] [--dry-run] [--force] [--no-epss]
+               [--output-dir DIR] [--json] [--sarif] [--sbom]
+               [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
+               [--dry-run] [--force] [--no-epss] [--verify-images]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
@@ -79,8 +81,11 @@ options:
                         unless --format is also given)
   --sarif               Write a SARIF 2.1.0 report for GitHub Code Scanning
                         and other SARIF-compatible tools
-  --sbom                Write a CycloneDX SBOM (.cdx.json) of the scanned
-                        image for supply-chain tooling (requires an image)
+  --sbom                Write an SBOM of the scanned image for supply-chain
+                        tooling (requires an image; see --sbom-format)
+  --sbom-format {cyclonedx,spdx}
+                        SBOM format to write with --sbom: cyclonedx
+                        (.cdx.json, default) or spdx (.spdx.json)
   --offline             Run without network access: use the local Trivy DB (no
                         DB update) and skip AI analysis
   --fix                 Apply the safe subset of the suggested Dockerfile
@@ -93,6 +98,10 @@ options:
   --no-epss             Skip the EPSS exploitation-likelihood lookup and rank
                         findings by severity alone (only CVE IDs are ever
                         sent; implied by --offline)
+  --verify-images       Verify the signatures and build provenance of the FROM
+                        images and the -i image with cosign (needs cosign and
+                        network access; also on when .docksec.yml has a
+                        trust_policy)
   --incomplete-policy {warn,fail}
                         What to do when a scanner could not run: 'warn'
                         reports the gap and continues (default), 'fail' exits
@@ -103,6 +112,10 @@ options:
   --ignore-file FILE    Path to an ignore file listing findings to suppress
                         (default: .docksec-ignore.yml in the current
                         directory, if present)
+  --export-vex FILE     Write the active ignore-file waivers as an OpenVEX
+                        document to FILE and exit (needs --ignore-file or a
+                        .docksec-ignore.yml, plus -i IMAGE or a Dockerfile to
+                        record as the product)
   --baseline FILE       Path to a baseline file; with --fail-on, only findings
                         not present in the baseline trigger the gate
   --update-baseline     Write the current scan findings to --baseline instead
@@ -182,6 +195,8 @@ Two more are independent of `--format`, because they target tooling:
 - `--sbom` writes a CycloneDX SBOM (`<image>.cdx.json`) of the scanned image,
   produced by Trivy's exporter. It needs a single image (`-i`), so compose runs
   skip it. Feed it to Dependency-Track or any SBOM consumer.
+  Add `--sbom-format spdx` to write an SPDX JSON document (`<image>.spdx.json`)
+  instead. It lists packages, not vulnerabilities.
 
 ## AI-assistant skills
 

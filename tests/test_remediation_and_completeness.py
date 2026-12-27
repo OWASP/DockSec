@@ -192,6 +192,17 @@ class TestCompleteness(unittest.TestCase):
         self.assertTrue(record.has_remediation_gap)
         self.assertFalse(record.has_detection_gap)
 
+    def test_unrated_findings_are_a_remediation_gap_not_a_detection_gap(self):
+        """They were found; only the rating is missing. A detection gap would
+        fail --incomplete-policy fail on images like python:3.12-slim."""
+        record = completeness_mod.build({
+            "json_data": [], "unrated_count": 29,
+            "image_scan": {"skipped": False, "success": True},
+        })
+        self.assertIn("29 finding(s) have no severity rating", " ".join(record.messages()))
+        self.assertTrue(record.has_remediation_gap)
+        self.assertFalse(record.has_detection_gap)
+
     def test_epss_failure_is_a_remediation_gap(self):
         record = completeness_mod.build(
             {"json_data": [], "image_scan": {"skipped": False, "success": True}},

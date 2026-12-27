@@ -134,8 +134,10 @@ def _save_cache(cache_dir: str, cache: Dict[str, Dict]) -> None:
         logger.debug(f"Could not write EPSS cache: {exc}")
 
 
-def _fetch_batch(cve_ids: List[str]) -> Dict[str, Dict[str, float]]:
-    """Fetch one batch of scores. Returns {} on any failure.
+def _fetch_batch(cve_ids: List[str]) -> Optional[Dict[str, Dict[str, float]]]:
+    """Fetch one batch of scores.
+
+    Returns {} for a bad answer, and None when the service can't be reached.
 
     Only the CVE IDs are transmitted.
     """
@@ -150,9 +152,12 @@ def _fetch_batch(cve_ids: List[str]) -> Dict[str, Dict[str, float]]:
         )
         with urllib.request.urlopen(request, timeout=EPSS_TIMEOUT_SECONDS) as response:
             payload = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+    except urllib.error.HTTPError as exc:
         logger.debug(f"EPSS lookup failed: {exc}")
         return {}
+    except OSError as exc:  # includes URLError and TimeoutError
+        logger.debug(f"EPSS service not reachable: {exc}")
+        return None
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         logger.debug(f"EPSS response was not valid JSON: {exc}")
         return {}
@@ -203,7 +208,10 @@ def fetch_scores(
 
     fetched: Dict[str, Dict[str, float]] = {}
     for start in range(0, len(missing), EPSS_BATCH_SIZE):
-        fetched.update(_fetch_batch(missing[start:start + EPSS_BATCH_SIZE]))
+        batch = _fetch_batch(missing[start:start + EPSS_BATCH_SIZE])
+        if batch is None:
+            break  # each further batch would wait for the full timeout
+        fetched.update(batch)
 
     if fetched and cache_dir:
         now = time.time()

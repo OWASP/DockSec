@@ -45,10 +45,6 @@ Hadolint reports `error` / `warning` / `info` / `style`. DockSec maps those to
 HIGH / MEDIUM / LOW / LOW. That is a deliberate, conservative convention, not a
 measurement, and reasonable people would map it differently.
 
-## SBOM is CycloneDX only
-
-SPDX is not emitted.
-
 ## The score is exposure, not a grade
 
 The score is deterministic and severity-weighted. It does not discount a

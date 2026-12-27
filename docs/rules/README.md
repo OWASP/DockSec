@@ -1,5 +1,9 @@
 # Rule reference
 
+[Compose rules](#compose-rules) · [Image signature rules](#image-signature-rules)
+
+## Compose rules
+
 Every Docker Compose and Dockerfile AI rule DockSec applies, what it catches, why it matters, and when you might
 reasonably keep the pattern it flags.
 
@@ -39,3 +43,12 @@ Static checks applied to Dockerfiles that package or serve AI models.
 | [`dockerfile-ai-baked-credential`](dockerfile-ai-baked-credential.md) | HIGH | `ENV` or `ARG` sets `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` to a literal value (suppressed when Trivy already flags the same line). |
 | [`dockerfile-ai-pickle-model`](dockerfile-ai-pickle-model.md) | MEDIUM | `COPY` or `ADD` copies pickle-based model files (`*.pt`, `*.pth`, `*.pkl`, `*.pickle`, `*.joblib`, or `*.bin` under a model directory) into the image. |
 | [`dockerfile-ai-unverified-model-download`](dockerfile-ai-unverified-model-download.md) | MEDIUM | `RUN` downloads models from `huggingface.co`, `*.hf.co`, or model URLs via `curl`, `wget`, or `huggingface-cli` without a pinned revision or checksum. |
+## Image signature rules
+
+Applied to `FROM` images and the `-i` image when
+[image verification](https://owasp.github.io/DockSec/docs/configuration#verifying-base-images) is on.
+
+| Rule | Severity | Catches |
+| --- | --- | --- |
+| [`image-unexpected-signer`](image-unexpected-signer.md) | HIGH | An image is signed, but not by an identity the trust policy lists for it. |
+| [`image-unsigned`](image-unsigned.md) | MEDIUM | An image has neither a cosign signature nor SLSA build provenance. |
