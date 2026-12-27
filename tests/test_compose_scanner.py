@@ -409,3 +409,41 @@ def test_compose_image_findings_name_their_image(tmp_path, mocker):
         for f in results["json_data"] if f.get("PkgName") == "busybox"
     }
     assert tagged == {("db", "postgres:15-alpine"), ("app", "umami:latest")}
+
+
+def _rule_ids(tmp_path, service_yaml):
+    compose_file = tmp_path / "docker-compose.yml"
+    compose_file.write_text("services:\n  app: " + service_yaml + "\n")
+    scanner = ComposeScanner(str(compose_file))
+    assert scanner.parse()
+    return [f["VulnerabilityID"] for f in scanner.scan()]
+
+
+@pytest.mark.parametrize("volume, rule_id", [
+    ("/:/host", "compose-sensitive-host-mount"),
+    ("{type: bind, source: /, target: /host}", "compose-sensitive-host-mount"),
+    ("{type: bind, source: /etc, target: /e, read_only: true}", "compose-sensitive-host-mount"),
+    ("/etc/:/e", "compose-sensitive-host-mount"),
+    ("/var/run/docker.sock:/s", "compose-docker-socket-mount"),
+    ("/run/docker.sock:/s", "compose-docker-socket-mount"),
+    ("{type: bind, source: /run/docker.sock, target: /s}", "compose-docker-socket-mount"),
+])
+def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
+    """Only the short syntax was read, so the same mount could pass (#402)."""
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', volumes: [{volume}]}}")
+    mounts = [i for i in ids if i.endswith("-mount")]
+    assert mounts == [rule_id]
+
+
+@pytest.mark.parametrize("volume", [
+    "data:/etc",
+    "{type: volume, source: data, target: /etc}",
+    "{type: tmpfs, target: /etc}",
+    "/etc",
+    "./etc:/etc",
+    "/srv/data:/data",
+    "{type: bind, source: /etcetera, target: /e}",
+])
+def test_other_mounts_are_not_sensitive_host_mounts(tmp_path, volume):
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', volumes: [{volume}]}}")
+    assert not [i for i in ids if i.endswith("-mount")]

@@ -8,6 +8,7 @@ try:
 except ImportError:
     raise ImportError("ruamel.yaml is required for compose scanning. Install with: pip install ruamel.yaml")
 
+from docksec.chains import _normalize_posix_path, _parse_volume
 from docksec.enums import Severity
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
@@ -122,7 +123,8 @@ class ComposeScanner:
             return
         for i, vol in enumerate(volumes):
             vol_str = str(vol)
-            if '/var/run/docker.sock' in vol_str:
+            # Also matches /var/run/docker.sock, which is the same socket.
+            if '/run/docker.sock' in vol_str:
                 line = self._get_line(volumes, default_line)
                 if hasattr(volumes, 'lc') and hasattr(volumes.lc, 'data') and volumes.lc.data:
                     # Try to get specific item line
@@ -179,13 +181,16 @@ class ComposeScanner:
         volumes = config.get('volumes', [])
         if not isinstance(volumes, list):
             return
-        sensitive = ['/:', '/etc:', '/root:', '/var/run:', '/proc:', '/sys:']
+        sensitive = {'/', '/etc', '/root', '/var/run', '/proc', '/sys'}
         for vol in volumes:
-            vol_str = str(vol)
-            if any(vol_str.startswith(s) for s in sensitive):
+            source, _ = _parse_volume(vol) or ('', False)
+            if not source.startswith('/'):
+                continue
+            path = _normalize_posix_path(source)
+            if path in sensitive:
                 self._add_finding(
                     "compose-sensitive-host-mount", Severity.CRITICAL, "Sensitive Host Mount",
-                    f"Bind mount of sensitive host directory: {vol_str.split(':')[0]}.",
+                    f"Bind mount of sensitive host directory: {path}.",
                     "Scope to a specific subpath and mount read-only where possible.",
                     service, self._get_line(volumes, default_line)
                 )
