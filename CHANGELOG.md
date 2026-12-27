@@ -91,6 +91,12 @@ All notable changes to DockSec are documented in this file.
   package and image, and each command in a Compose run names its image. A
   single-image scan prints the same commands as before. (#388)
 
+- **The fix plan names every service and line a change is for.** When a rule
+  fired on several Compose services or Dockerfile lines, its one line in the
+  plan named only the first, and the total below counted one finding. A reader
+  could fix one service and be told that everything was resolved. The line now
+  lists them all, and the total counts every finding. (#391)
+
 - **Findings without a severity rating are no longer dropped without a word.**
   DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
   score are listed in the priority tiers, and the completeness notes count all

@@ -297,7 +297,9 @@ def fix_plan(plan) -> None:
         console.print()
         _line(Text("Dockerfile changes", style="bold cyan"))
         for edit in plan.dockerfile_edits:
-            location = f" (line {edit['line']})" if edit.get("line") else ""
+            lines = ", ".join(str(line) for line in edit["lines"])
+            label = "lines" if len(edit["lines"]) > 1 else "line"
+            location = f" ({label} {lines})" if lines else ""
             _line(
                 Text.assemble(
                     ("  - ", "cyan"),
@@ -311,13 +313,13 @@ def fix_plan(plan) -> None:
         console.print()
         _line(Text("Compose changes", style="bold cyan"))
         for edit in plan.compose_edits:
-            service = f" ({edit['service']})" if edit.get("service") else ""
+            services = f" ({', '.join(edit['services'])})" if edit["services"] else ""
             _line(
                 Text.assemble(
                     ("  - ", "cyan"),
                     (f"[{edit['severity']}] ", "dim"),
                     (edit["instruction"], "default"),
-                    (service, "dim"),
+                    (services, "dim"),
                 )
             )
 
