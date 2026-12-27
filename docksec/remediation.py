@@ -200,15 +200,22 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
     # grouping by version produced eight separate `npm install tar@...` lines
     # for one package. One command per package, at the highest version any
     # finding requires, resolves them together.
-    by_package: Dict[str, Dict] = {}
+    #
+    # In a compose run each finding also names its image. Two images can carry
+    # the same package on different releases, and a version one release fixes
+    # may not exist on the other, so each image keeps its own command (#388).
+    # A single-image scan names no image and groups exactly as before.
+    by_package: Dict[tuple, Dict] = {}
     for finding in findings:
         fixed_raw = finding.get("FixedVersion")
         package = finding.get("PkgName")
         if not fixed_raw or not package or package == "dockerfile":
             continue
         fixed = _best_fixed_version(fixed_raw)
-        entry = by_package.setdefault(package, {
+        image = finding.get("Image") or None
+        entry = by_package.setdefault((package, image), {
             "package": package,
+            "image": image,
             "installed": finding.get("InstalledVersion") or "current",
             "fixed": fixed,
             "manager": _package_manager_hint(finding),
@@ -255,6 +262,7 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
             -priority_rank(e.get("priority")),
             -Severity.rank(e["severity"]),
             e["package"],
+            e["image"] or "",
         )
     )
 

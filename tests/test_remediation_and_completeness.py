@@ -84,6 +84,35 @@ class TestFixPlan(unittest.TestCase):
         self.assertEqual(plan.package_upgrades[0]["fixed"], "7.5.21")
         self.assertEqual(plan.package_upgrades[0]["finding_count"], 3)
 
+    def test_compose_images_keep_their_own_fix_commands(self):
+        """Two images with BusyBox on different Alpine releases were folded into
+        one command carrying the other image's version (#388)."""
+        app = dict(_vuln("busybox", "1.37.0-r31", "1.37.0-r35", vuln_id="CVE-1",
+                         target="app (umami:latest (alpine 3.21.3))"), Image="umami:latest")
+        app_2 = dict(_vuln("busybox", "1.37.0-r31", "1.37.0-r33", vuln_id="CVE-2",
+                           target="app (umami:latest (alpine 3.21.3))"), Image="umami:latest")
+        db = dict(_vuln("busybox", "1.37.0-r31", "1.38.0-r12", vuln_id="CVE-1",
+                        target="db (postgres:15-alpine (alpine 3.22.1))"), Image="postgres:15-alpine")
+        plan = build_plan([db, app, app_2])
+        commands = {
+            item["image"]: (item["command"], item["finding_count"])
+            for item in plan.package_upgrades
+        }
+        self.assertEqual(commands, {
+            "umami:latest": ("apk add --no-cache busybox=1.37.0-r35", 2),
+            "postgres:15-alpine": ("apk add --no-cache busybox=1.38.0-r12", 1),
+        })
+        self.assertEqual(plan.resolved_count, 3)
+
+    def test_single_image_findings_name_no_image(self):
+        findings = [
+            _vuln("busybox", "1.37.0-r31", "1.37.0-r35", vuln_id="CVE-1", target="alpine"),
+            _vuln("busybox", "1.37.0-r31", "1.38.0-r12", vuln_id="CVE-2", target="alpine"),
+        ]
+        (entry,) = build_plan(findings).package_upgrades
+        self.assertIsNone(entry["image"])
+        self.assertEqual(entry["fixed"], "1.38.0-r12")
+
     def test_dockerfile_rules_produce_edits(self):
         plan = build_plan([_rule("DS002", line=7), _rule("DS026", "LOW")])
         rules = [edit["rule"] for edit in plan.dockerfile_edits]

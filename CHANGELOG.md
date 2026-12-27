@@ -84,6 +84,13 @@ All notable changes to DockSec are documented in this file.
   `--fix` and `--fix --dry-run`, with a reminder to add a check of the
   application's readiness, and the Dockerfile is left unchanged. (#360)
 
+- **A Compose scan gives each image its own package fix command.** When two
+  images carried the same package on different releases, the fix plan printed
+  one command with the fixed version from only one of them, which could be a
+  version the other image's release does not have. Upgrades are now grouped by
+  package and image, and each command in a Compose run names its image. A
+  single-image scan prints the same commands as before. (#388)
+
 - **Findings without a severity rating are no longer dropped without a word.**
   DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
   score are listed in the priority tiers, and the completeness notes count all
