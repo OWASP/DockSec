@@ -32,9 +32,9 @@ import anthropic
 MODEL = "claude-sonnet-5-5"
 BOT_LOGIN = "docksec-maintainer[bot]"
 MARKER = "<!-- docksec-review sha={sha} -->"
-MAX_DIFF_CHARS = 150_000
-MAX_FILE_CHARS = 60_000
-MAX_FILES_TOTAL_CHARS = 120_000
+MAX_DIFF_CHARS = 60_000
+MAX_FILE_CHARS = 20_000
+MAX_FILES_TOTAL_CHARS = 60_000
 MAX_FINDING_CHARS = 1500
 MAX_SUMMARY_CHARS = 3000
 
@@ -132,7 +132,7 @@ def gh(*args: str, stdin: str | None = None) -> str:
 def load_pr(repo: str, number: int) -> dict:
     return json.loads(
         gh("pr", "view", str(number), "-R", repo, "--json",
-           "number,title,body,author,headRefOid,isDraft,state,files")
+           "number,title,body,author,headRefOid,isDraft,state,files,mergeable")
     )
 
 
@@ -209,7 +209,7 @@ def ask_model(pr: dict, diff: str, files: str) -> dict:
     ]
     with client.beta.messages.stream(
         model=MODEL,
-        max_tokens=16000,
+        max_tokens=8000,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
         system=SYSTEM,
@@ -267,6 +267,9 @@ def main() -> int:
     sha = pr["headRefOid"]
     if pr["state"] != "OPEN" or pr["isDraft"] or pr["author"].get("is_bot"):
         print(f"#{args.pr} is closed, a draft or opened by a bot; nothing to do")
+        return 0
+    if pr["mergeable"] == "CONFLICTING":
+        print(f"#{args.pr} has merge conflicts; the author must rebase first")
         return 0
     previous = bot_reviews(repo, args.pr)
     if any(MARKER.format(sha=sha) in (r["body"] or "") for r in previous):
