@@ -73,6 +73,11 @@ All notable changes to DockSec are documented in this file.
   `--severity` to list every one. The score and `--fail-on` are unchanged, and
   `--update-baseline` leaves unrated findings out. (#274)
 
+- **A Compose service whose Dockerfile cannot be found is no longer skipped without
+  a word.** The scan now records a detection gap that names the service and the
+  path, also when the service has an `image:`. `--incomplete-policy fail` exits 3;
+  the default policy still only warns. (#357)
+
 - **`--baseline` no longer reports old findings as new when only the image tag or
   a compose line number changed.** The image name, the OS version and the service
   still count, so a finding in another image, OS release or service stays new.

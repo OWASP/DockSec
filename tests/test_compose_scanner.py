@@ -1,7 +1,9 @@
+import json
 import re
 from pathlib import Path
 
 import pytest
+from docksec import cli
 from docksec.compose_scanner import (
     RULE_DOC_BASE_URL,
     ComposeOrchestrator,
@@ -251,6 +253,93 @@ def test_compose_orchestrator_unparseable_file_reports_zero_services(tmp_path):
 
     assert results['failed_services'] == []
     assert results['total_services'] == 0
+
+
+@pytest.mark.parametrize(
+    "build, expected",
+    [
+        ("{context: ., dockerfile: Dockerfile.missing}", "Dockerfile.missing"),
+        ("./api", str(Path("api", "Dockerfile"))),
+        ("{context: ./api}", str(Path("api", "Dockerfile"))),
+        ("{context: ./here}", None),
+        ("./here", None),
+        ("~/here", None),
+        # Not resolved, so the build was not inspected.
+        ("'${DIR:-./here}'", str(Path("${DIR:-.", "here}", "Dockerfile"))),
+        # These have no Dockerfile of their own on this machine to look for.
+        ("https://github.com/example/app.git#main", None),
+        ("{context: 'git@github.com:example/app.git'}", None),
+        ("{context: ., dockerfile_inline: FROM alpine}", None),
+    ],
+)
+@pytest.mark.parametrize("image", ["", "    image: example/api:1.0\n"])
+def test_missing_dockerfile_is_recorded(tmp_path, mocker, build, expected, image):
+    mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    mocker.patch.dict("os.environ", HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    (tmp_path / "here").mkdir()
+    (tmp_path / "here" / "Dockerfile").write_text("FROM alpine:3.20\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  api:\n    build: {build}\n{image}")
+
+    results = ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
+
+    missing = [{"service": "api", "path": expected}] if expected else []
+    assert results["missing_dockerfiles"] == missing
+
+
+@pytest.mark.parametrize("image", ["", "    image: example/api:1.0\n"])
+@pytest.mark.parametrize(
+    "dockerfile, policy, expected_exit",
+    [
+        ("Dockerfile.missing", "fail", 3),
+        ("Dockerfile.missing", "warn", 0),
+        ("Dockerfile", "fail", 0),
+    ],
+)
+def test_cli_reports_a_missing_dockerfile_as_a_gap(
+    tmp_path, mocker, capsys, image, dockerfile, policy, expected_exit
+):
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.20\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  web:\n    image: nginx:1.27\n"
+        f"  api:\n    build:\n      context: .\n      dockerfile: {dockerfile}\n{image}"
+    )
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
+    ok = {"success": True, "output": ""}
+    scanner.scan_dockerfile.return_value = (True, "")
+    scanner.run_image_only_scan.return_value = {"image_scan": ok, "json_data": []}
+    scanner.run_full_scan.return_value = {
+        "dockerfile_scan": ok, "image_scan": ok, "json_data": []
+    }
+    mocker.patch.dict("os.environ")
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-epss", "--json", "--fail-on", "critical"]
+    argv += ["--incomplete-policy", policy, "--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    assert exit_code == expected_exit
+    if dockerfile == "Dockerfile":
+        assert completeness["complete"]
+    else:
+        (gap,) = completeness["gaps"]
+        assert gap["impact"] == "detection"
+        assert "api: Dockerfile.missing" in gap["message"]
 
 
 def test_compose_orchestrator_passes_offline_to_service_scanners(valid_compose_file, mocker):
