@@ -427,9 +427,16 @@ class ComposeScanner:
 def _service_defines_healthcheck(config: dict) -> bool:
     """Return True when a compose service configures an active healthcheck."""
     hc = config.get('healthcheck')
-    if not isinstance(hc, dict) or not hc:
+    if not isinstance(hc, dict) or not hc or hc.get('disable'):
         return False
-    return not bool(hc.get('disable', False))
+    test = hc.get('test')
+    if not test:
+        return False
+    if isinstance(test, str):
+        return test.strip().upper() != 'NONE'
+    if isinstance(test, list):
+        return str(test[0]).strip().upper() != 'NONE'
+    return False
 
 
 def _expects_local_dockerfile(build: Any) -> bool:
@@ -596,16 +603,10 @@ class ComposeOrchestrator:
                     if res['image_scan'].get('output') and not res['image_scan'].get('skipped'):
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
-                        json_items = res['json_data']
-                        if ignored_df_ids:
-                            json_items = [
-                                f for f in json_items
-                                if f.get('VulnerabilityID') not in ignored_df_ids
-                            ]
-                        for f in json_items:
+                        for f in res['json_data']:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
                             f['Image'] = image_name
-                        all_findings.extend(json_items)
+                        all_findings.extend(res['json_data'])
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
                 all_success = False
