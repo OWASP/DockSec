@@ -27,7 +27,7 @@ from docksec.epss import priority_rank
 DOCKERFILE_FIXES = {
     "DS002": ("Add a non-root USER before CMD/ENTRYPOINT", "add_user"),
     "DL3002": ("Add a non-root USER before CMD/ENTRYPOINT", "add_user"),
-    "DS026": ("Add a HEALTHCHECK instruction", "add_healthcheck"),
+    "DS026": ("Add a HEALTHCHECK that tests whether the application is ready", "add_healthcheck"),
     "DS001": ("Pin the base image to an explicit version instead of :latest", "pin_base_image"),
     "DL3007": ("Pin the base image to an explicit version instead of :latest", "pin_base_image"),
     "DS017": ("Combine 'apt-get update' with 'apt-get install' in one RUN layer", None),

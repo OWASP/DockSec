@@ -30,7 +30,7 @@ logger = get_custom_logger(__name__)
 
 # Edit kinds this module knows how to apply. A fix plan entry whose edit_kind is
 # absent from here is reported as needing review rather than attempted.
-APPLICABLE_EDITS = {"add_user", "add_healthcheck", "apt_no_recommends", "add_to_copy"}
+APPLICABLE_EDITS = {"add_user", "apt_no_recommends", "add_to_copy"}
 
 # Deliberately excluded, with reasons:
 #
@@ -43,8 +43,12 @@ APPLICABLE_EDITS = {"add_user", "add_healthcheck", "apt_no_recommends", "add_to_
 #       changing behaviour.
 #   An explicit `USER root` (DS002, DL3002) - see _explicit_root_user. Only a
 #       missing USER is added, together with the user it switches to.
+#   add_healthcheck (DS026) - only the project knows what "ready" means for its
+#       service. A generic check such as "PID 1 exists" makes the rule pass and
+#       the finding count as resolved while nothing useful is checked.
 UNSAFE_EDITS = {
     "pin_base_image": "choosing a version is a judgement call; an inapplicable tag breaks the build",
+    "add_healthcheck": "only you know what ready means for this service; add a HEALTHCHECK that tests it",
 }
 
 DEFAULT_USER = "appuser"
@@ -161,33 +165,6 @@ def _add_user(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     return new_lines, f"inserted 'USER {DEFAULT_USER}' before line {insert_at + 1}"
 
 
-def _add_healthcheck(lines: List[str]) -> Tuple[List[str], Optional[str]]:
-    """Insert a HEALTHCHECK before the final CMD/ENTRYPOINT.
-
-    The command is deliberately generic: DockSec cannot know what this service
-    considers healthy, so the inserted line checks that the main process is
-    alive and carries a comment telling the user to replace it.
-    """
-    if any(line.strip().upper().startswith("HEALTHCHECK") for line in lines):
-        return lines, None
-
-    insert_at = _find_last_instruction_index(lines, ("CMD", "ENTRYPOINT"))
-    block = [
-        "# Added by docksec --fix: replace this with a real readiness check\n",
-        "HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \\\n",
-        "  CMD [ -d /proc/1 ] || exit 1\n",
-    ]
-    new_lines = list(lines)
-    if insert_at == -1:
-        if new_lines and not new_lines[-1].endswith("\n"):
-            new_lines[-1] += "\n"
-        new_lines.extend(block)
-        return new_lines, "appended a placeholder HEALTHCHECK"
-
-    new_lines[insert_at:insert_at] = block
-    return new_lines, f"inserted a placeholder HEALTHCHECK before line {insert_at + 1}"
-
-
 def _apt_no_recommends(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     """Add --no-install-recommends to apt-get install invocations."""
     pattern = re.compile(r"(apt-get\s+(?:-[\w-]+\s+)*install)(?!\s+[^\n]*--no-install-recommends)")
@@ -236,7 +213,6 @@ def _add_to_copy(lines: List[str]) -> Tuple[List[str], Optional[str]]:
 
 EDIT_HANDLERS = {
     "add_user": _add_user,
-    "add_healthcheck": _add_healthcheck,
     "apt_no_recommends": _apt_no_recommends,
     "add_to_copy": _add_to_copy,
 }
