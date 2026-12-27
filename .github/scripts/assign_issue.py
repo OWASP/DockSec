@@ -67,7 +67,9 @@ MESSAGES = {
                 "`make check-test` before you push, and open a pull request with "
                 "`Closes #{issue}` in its description. If no pull request is linked "
                 "within {release} days, the issue is released for someone else. "
-                "Comment here if you get stuck, or if you can no longer work on it.",
+                "Comment here if you get stuck, or if you can no longer work on it. "
+                "If you find DockSec useful, please star the repository: it helps "
+                "other people find the project.",
     "taken": "This issue is already assigned to {who}. If no pull request is "
              "linked within {release} days of assignment, it is released and you "
              "can claim it then. Unassigned issues labelled `good first issue` or "
