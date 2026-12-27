@@ -257,6 +257,33 @@ class TestWholeInstructions(unittest.TestCase):
         result, _ = self._fix(content.format("root", "node"))
         self.assertIn("line 2 sets 'USER root'", result.skipped[0]["reason"])
 
+    def test_edits_land_on_the_right_line(self):
+        """Comments and blank lines inside an instruction and heredoc bodies are
+        not instructions, but they still count as lines of the file."""
+        before_target = {
+            "comment in a continued instruction": "RUN one \\\n  # CMD in a comment\n  && two\n",
+            "blank line in a continued instruction": "RUN one \\\n\n  && two\n",
+            "heredoc body": "RUN <<EOF\nADD ./x /x\nCMD z\nEOF\n",
+            "all of them": "RUN one \\\n  # note\n\n  && two\n\n# note\nCOPY <<A <<B /etc/\nCMD a\nA\nADD b /b\nB\n",
+        }
+        for name, text in before_target.items():
+            start = f"FROM alpine\n{text}"
+            with self.subTest(name, edit="add_user"):
+                _, after = self._fix(f"{start}CMD [\"app\"]\n")
+                user = (
+                    "# Added by docksec --fix: run as a non-root user\n"
+                    "RUN useradd --create-home --shell /bin/false appuser || "
+                    "adduser -D -s /bin/false appuser\nUSER appuser\n"
+                )
+                self.assertEqual(after, f"{start}{user}CMD [\"app\"]\n")
+            with self.subTest(name, edit="add_to_copy"):
+                result, after = self._fix(f"{start}ADD ./app /app\nCMD [\"app\"]\n", "DL3020")
+                self.assertEqual(after, f"{start}COPY ./app /app\nCMD [\"app\"]\n")
+                line = start.count("\n") + 1
+                self.assertEqual(
+                    result.applied[0]["description"], f"converted ADD to COPY on line(s) {line}"
+                )
+
     def test_only_the_add_keyword_is_replaced(self):
         for before, expected in {
             "  add ./add /add\n": "  COPY ./add /add\n",
