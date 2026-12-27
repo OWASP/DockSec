@@ -119,7 +119,7 @@ class ComposeScanner:
             if not is_extended:
                 self._check_no_non_root_user(service_name, service_config, service_line)
 
-                        # MEDIUM checks
+            # MEDIUM checks
             self._check_env_file_secret_risk(service_name, service_config, service_line)
             if not is_extended or 'image' in service_config:
                 self._check_latest_or_untagged_image(service_name, service_config, service_line)
