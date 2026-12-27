@@ -66,6 +66,13 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **Findings without a severity rating are no longer dropped without a word.**
+  DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
+  score are listed in the priority tiers, and the completeness notes count all
+  of them, also in the HTML, PDF, JSON and Markdown reports. Add `UNKNOWN` to
+  `--severity` to list every one. The score and `--fail-on` are unchanged, and
+  `--update-baseline` leaves unrated findings out. (#274)
+
 - **`--baseline` no longer reports old findings as new when only the image tag or
   a compose line number changed.** The image name, the OS version and the service
   still count, so a finding in another image, OS release or service stays new.

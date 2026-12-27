@@ -12,6 +12,7 @@ import re
 from typing import Dict, List
 
 from docksec import output as ui
+from docksec.enums import Severity
 
 # Version 1 files have no "version" key and hold the full Target.
 _FORMAT_VERSION = 2
@@ -95,9 +96,19 @@ def load_baseline(path: str) -> List[str]:
 
 
 def save_baseline(path: str, results: Dict) -> None:
-    """Write the current scan's findings to the baseline file as fingerprints."""
+    """Write the current scan's findings to the baseline file as fingerprints.
+
+    Unrated findings are left out. --fail-on ignores them, and accepting one now
+    would let it through once it gets a severity.
+    """
     vulnerabilities = results.get("json_data", [])
-    fingerprints = sorted({fingerprint(v) for v in vulnerabilities})
+    fingerprints = sorted(
+        {
+            fingerprint(v)
+            for v in vulnerabilities
+            if Severity.rank(v.get("Severity")) > 0
+        }
+    )
     with open(path, "w") as f:
         json.dump({"version": _FORMAT_VERSION, "fingerprints": fingerprints}, f, indent=2)
 
