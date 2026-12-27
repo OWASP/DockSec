@@ -1,13 +1,14 @@
 ---
-title: Compose rules
+title: Rules
 ---
 
 DockSec checks Docker Compose files for configuration issues that can expose
-containers and the host to unnecessary risk.
+containers and the host to unnecessary risk. Image signature rules check that
+base images come from trusted publishers.
 
-The reference below lists every Compose rule, its severity, and what it detects.
-Each rule page includes an example, an explanation of the risk, and guidance
-on fixing or suppressing the finding.
+The reference below lists DockSec rules by category, severity, and what they
+detect. Each rule page includes an example, an explanation of the risk, and
+guidance on fixing or suppressing the finding.
 
 | Rule | Severity | What it catches |
 | --- | --- | --- |
@@ -28,3 +29,13 @@ on fixing or suppressing the finding.
 | [compose-privileged](compose-privileged.md) | CRITICAL | A service sets `privileged: true`. |
 | [compose-sensitive-host-mount](compose-sensitive-host-mount.md) | CRITICAL | A service bind-mounts a sensitive host path such as `/`, `/etc`, or `/var/run`. |
 | [compose-writable-root-fs](compose-writable-root-fs.md) | LOW | A service does not set `read_only: true`. |
+
+## Image signature rules
+
+These rules apply to `FROM` images and the `-i` image when
+[image verification](../configuration.md#verifying-base-images) is on.
+
+| Rule | Severity | What it catches |
+| --- | --- | --- |
+| [image-unexpected-signer](image-unexpected-signer.md) | HIGH | An image is signed, but not by an identity the trust policy lists for it. |
+| [image-unsigned](image-unsigned.md) | MEDIUM | An image has neither a cosign signature nor SLSA build provenance. |

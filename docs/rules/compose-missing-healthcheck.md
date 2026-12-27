@@ -42,7 +42,7 @@ services:
 Short-lived and batch containers that exit when their work is done - a healthcheck is
 meaningless there. Many teams also disable this rule wholesale when health is managed by an
 orchestrator; that is a reasonable use of
-[`rules.disabled`](../../README.md#disabling-rules).
+[`rules.disabled`](https://owasp.github.io/DockSec/docs/configuration#disabling-rules).
 
 ## Suppressing this rule
 
