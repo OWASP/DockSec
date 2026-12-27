@@ -849,45 +849,6 @@ def _main_impl(audit_state: _AuditState) -> int:
                        f"from {ignore_path} to {args.export_vex}")
         return 0
 
-    # --export-vex turns the ignore-file waivers into an OpenVEX document and
-    # exits: there is nothing to scan, only the triage decisions to translate.
-    # It runs after the config load so an ignore_file set in .docksec.yml is
-    # the same file the scan would apply.
-    if args.export_vex:
-        import json as _json
-        from docksec import vex
-        from docksec.ignore import (IgnoreFileError, find_default_ignore_file,
-                                    load_ignore_file)
-        ignore_path = args.ignore_file or find_default_ignore_file()
-        if not ignore_path:
-            output.error("--export-vex needs an ignore file: pass "
-                         "--ignore-file FILE or add .docksec-ignore.yml")
-            sys.exit(2)
-        products = vex.product_identifiers(args.image, args.dockerfile)
-        if not products:
-            output.error("--export-vex needs a product: pass -i IMAGE or a "
-                         "Dockerfile path")
-            sys.exit(2)
-        try:
-            entries, ignore_warnings = load_ignore_file(ignore_path, strict=True)
-            document, vex_warnings = vex.build_vex_document(entries, products)
-        except IgnoreFileError as exc:
-            output.error(str(exc))
-            sys.exit(2)
-        for warning in ignore_warnings + vex_warnings:
-            output.warn(warning)
-        try:
-            with open(args.export_vex, 'w', encoding='utf-8') as handle:
-                _json.dump(document, handle, indent=2)
-                handle.write("\n")
-        except OSError as exc:
-            output.error(f"Cannot write OpenVEX document to "
-                         f"'{args.export_vex}': {exc}")
-            sys.exit(2)
-        output.success(f"Wrote {len(document['statements'])} VEX statement(s) "
-                       f"from {ignore_path} to {args.export_vex}")
-        return
-
     # Set provider and model from CLI args if provided (overrides env vars)
     if args.provider:
         os.environ["LLM_PROVIDER"] = args.provider
@@ -985,20 +946,6 @@ def _main_impl(audit_state: _AuditState) -> int:
     if args.update_baseline and not args.baseline:
         output.error("--update-baseline requires --baseline FILE")
         return 2
-
-    # Read the baseline before the scan, so that an invalid file fails at once.
-    baseline_fingerprints = []
-    if args.baseline and args.fail_on and not args.update_baseline:
-        from docksec import baseline as baseline_mod
-        try:
-            baseline_fingerprints = baseline_mod.load_baseline(args.baseline)
-        except (OSError, ValueError) as exc:
-            output.error(str(exc))
-            sys.exit(2)
-
-    if args.sbom_format and not args.sbom:
-        output.error("--sbom-format requires --sbom")
-        sys.exit(2)
 
     # Read the baseline before the scan, so that an invalid file fails at once.
     baseline_fingerprints = []
@@ -1428,10 +1375,12 @@ def _main_impl(audit_state: _AuditState) -> int:
             # --fix runs last, after the user has seen what was found: the
             # changes only make sense in the context of the findings above.
             if args.fix:
-                fix_applied, fix_info = _apply_autofix(
+                # _apply_autofix publishes its outcome dict into
+                # audit_state.fix before applying anything, and mutates
+                # that same dict as the outcome settles.
+                fix_applied = _apply_autofix(
                     output, args, results, audit_state
                 )
-                audit_state.update(fix=fix_info)
                 if fix_applied is False:
                     scan_ok = False
                     audit_state.set_error(
@@ -1557,10 +1506,10 @@ def _report_manual_fixes(output, needs_review):
 def _apply_autofix(output, args, results, audit_state=None):
     """Apply the safe subset of the fix plan to the Dockerfile.
 
-    Returns ``(status, info)``: status is True on success, False when the run
-    should be treated as failed, and None when there was nothing to do; info
-    describes the outcome for the audit log (files edited and the findings
-    count before and after). Refuses to edit a file with uncommitted
+    Returns True on success, False when the run should be treated as
+    failed, and None when there was nothing to do. The outcome detail
+    for the audit log (files edited and the findings count before and
+    after) is published through ``audit_state`` as described below. Refuses to edit a file with uncommitted
     changes unless --force: git is the real undo, so the tool makes sure git is
     in a position to help.
 
@@ -1593,7 +1542,8 @@ def _apply_autofix(output, args, results, audit_state=None):
     if not applicable:
         output.section("Automatic fixes")
         _report_manual_fixes(output, needs_review)
-        return None, info
+        return None
+
     if not args.dry_run and not args.force:
         dirty = autofix.working_tree_is_dirty(dockerfile)
         if dirty:
@@ -1604,7 +1554,7 @@ def _apply_autofix(output, args, results, audit_state=None):
             )
             output.detail("  Preview the changes without writing: --fix --dry-run")
             info["status"] = "refused_dirty_working_tree"
-            return False, info
+            return False
 
     output.section("Automatic fixes")
 
@@ -1645,18 +1595,18 @@ def _apply_autofix(output, args, results, audit_state=None):
             info["files_edited"] = []
             info["edits_applied"] = 0
             info["rules"] = []
-        return False, info
+        return False
 
     if not result.applied:
-      if result.skipped:
-        _report_manual_fixes(output, result.skipped)
-      else:        
+        if result.skipped:
+            _report_manual_fixes(output, result.skipped)
+        else:
             output.info("Nothing to change: the applicable fixes are already in place.")
         info["status"] = "no_changes"
         info["files_edited"] = []
         info["edits_applied"] = 0
         info["rules"] = []
-        return None, info
+        return None
 
     info["edits_applied"] = len(result.applied)
     info["rules"] = sorted(
@@ -1668,7 +1618,7 @@ def _apply_autofix(output, args, results, audit_state=None):
         info["files_edited"] = []
         output.fix_diff(result.diff(os.path.basename(dockerfile)), result.applied,
                         result.skipped, dry_run=True)
-        return True, info
+        return True
 
     info["status"] = "applied"
     info["files_edited"] = [dockerfile]
@@ -1681,13 +1631,13 @@ def _apply_autofix(output, args, results, audit_state=None):
         output.error(f"Fixes applied but re-scan failed: {exc}")
         info["status"] = "failed"
         info["findings_after"] = None
-        return False, info
+        return False
     info["findings_after"] = result.findings_after
     output.fix_diff(result.diff(os.path.basename(dockerfile)), result.applied,
                     result.skipped, dry_run=False,
                     backup_path=result.backup_path,
                     before=result.findings_before, after=result.findings_after)
-    return True, info
+    return True
 
 
 def _load_compose_topology(compose_path):

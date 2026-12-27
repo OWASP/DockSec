@@ -1202,7 +1202,7 @@ def test_fix_rescan_failure_records_files_edited(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
-    from docksec.cli import _apply_autofix
+    from docksec.cli import _AuditState, _apply_autofix
 
     dockerfile = tmp_path / "Dockerfile"
     dockerfile.write_text("FROM python:3.12\n", encoding="utf-8")
@@ -1228,7 +1228,9 @@ def test_fix_rescan_failure_records_files_edited(tmp_path, monkeypatch):
         patch("docksec.autofix.apply_to_dockerfile", return_value=applied),
         patch("docksec.autofix.rescan", side_effect=RuntimeError("boom")),
     ):
-        status, info = _apply_autofix(MagicMock(), args, results)
+        state = _AuditState(path=str(tmp_path / "audit.ndjson"))
+        status = _apply_autofix(MagicMock(), args, results, state)
+    info = state.fix
     assert status is False
     assert info["status"] == "failed"
     assert info["files_edited"] == [str(dockerfile)]
@@ -1431,7 +1433,8 @@ def test_fix_failure_after_edit_records_files_edited(tmp_path):
         patch("docksec.autofix.plan_edits", return_value=([{"rule": "DS002"}], [])),
         patch("docksec.autofix.apply_to_dockerfile", side_effect=edit_then_fail),
     ):
-        status, info = _apply_autofix(MagicMock(), args, results, state)
+        status = _apply_autofix(MagicMock(), args, results, state)
+    info = state.fix
     assert status is False
     assert info["status"] == "failed"
     assert info["files_edited"] == [str(dockerfile)]
