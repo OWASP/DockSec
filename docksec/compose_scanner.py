@@ -68,7 +68,7 @@ class ComposeScanner:
         if not self.data or 'services' not in self.data:
             return self.findings
 
-        services = self.data.get('services', {})
+        
         services = self.data.get('services', {})
         if not isinstance(services, dict):
             return self.findings
