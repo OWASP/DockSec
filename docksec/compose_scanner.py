@@ -309,7 +309,7 @@ class ComposeScanner:
 
     def _check_latest_or_untagged_image(self, service: str, config: dict, default_line: int):
         image = config.get('image', '')
-        if image and (':' not in image or image.endswith(':latest')):
+        if image and _image_is_latest_or_untagged(image):
             self._add_finding(
                 "compose-latest-or-untagged-image", Severity.MEDIUM, "Latest or Untagged Image",
                 "image uses :latest or has no tag.",
@@ -385,6 +385,18 @@ class ComposeScanner:
             return {}
         return self.data.get('services', {})
 
+    def get_included_files(self) -> List[str]:
+        """Return the paths named by the top-level ``include:`` key.
+
+        Each entry is a path, or a mapping whose ``path`` is one path or a list.
+        """
+        include = (self.data or {}).get('include') or []
+        paths: List[Any] = []
+        for entry in include if isinstance(include, list) else [include]:
+            path = entry.get('path') if isinstance(entry, dict) else entry
+            paths.extend(path if isinstance(path, list) else [path])
+        return [str(path) for path in paths if path]
+
 
 def _expects_local_dockerfile(build: Any) -> bool:
     """Whether ``build:`` names a Dockerfile that has to be on this machine.
@@ -397,6 +409,19 @@ def _expects_local_dockerfile(build: Any) -> bool:
             return False
         context = build.get('context', '.')
     return not re.match(r'[a-z][a-z0-9+.-]*://|git@|github\.com/', str(context), re.IGNORECASE)
+
+
+def _image_is_latest_or_untagged(image: str) -> bool:
+    """Whether an image reference has no tag or uses ``:latest``.
+
+    A registry port is also a colon, so only the last path component can carry
+    a tag. A digest pins the image and is not treated as untagged.
+    """
+
+    if '@' in image:
+        return False
+    last = image.rsplit('/', 1)[-1]
+    return ':' not in last or last.endswith(':latest')
 
 
 class ComposeOrchestrator:
@@ -643,6 +668,7 @@ class ComposeOrchestrator:
             'scan_mode': 'compose',
             'failed_services': failed_services,
             'total_services': len(services),
+            'included_files': self.scanner.get_included_files(),
             **({'licenses': all_licenses,
                 'license_scan': {
                     'success': not license_failures,

@@ -179,6 +179,31 @@ services:
     assert len(port_findings) == 1
     assert "6379" in port_findings[0]['Description']
 
+
+@pytest.mark.parametrize(
+    ("image", "expected_finding"),
+    [
+        ("registry:5000/app", True),
+        ("registry:5000/app:latest", True),
+        ("registry:5000/app:1.2", False),
+        ("app", True),
+        ("app:latest", True),
+        ("app:1.2", False),
+        ("app@sha256:" + "a" * 64, False),
+    ],
+)
+def test_latest_or_untagged_image_handles_registry_port(
+    tmp_path, image, expected_finding
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  app:\n    image: {image}\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert ("compose-latest-or-untagged-image" in finding_ids) is expected_finding
+
+
 def test_line_numbers(vulnerable_compose_file):
     scanner = ComposeScanner(vulnerable_compose_file)
     scanner.parse()
@@ -500,6 +525,76 @@ def test_compose_target_prefix_applied_once_on_repeat_cached_result(
         ]
         assert denied_targets == ['app (fixture (debian 12))']
     assert denied['Target'] == 'fixture (debian 12)'
+
+
+INCLUDE_ENTRY = "include:\n  - ./worker.yml\n"
+
+
+@pytest.mark.parametrize(
+    "include, expected",
+    [
+        ("", []),
+        ("include: []\n", []),
+        (INCLUDE_ENTRY, ["./worker.yml"]),
+        ("include:\n  - path: ./worker.yml\n", ["./worker.yml"]),
+        (
+            "include:\n  - path: [./a.yml, ./b.yml]\n  - ./c.yml\n",
+            ["./a.yml", "./b.yml", "./c.yml"],
+        ),
+    ],
+)
+def test_get_included_files(tmp_path, include, expected):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(include + "services:\n  web:\n    image: nginx:1.27\n")
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    assert scanner.get_included_files() == expected
+
+
+@pytest.mark.parametrize(
+    "include, policy, expected_exit",
+    [
+        (INCLUDE_ENTRY, "fail", 3),
+        (INCLUDE_ENTRY, "warn", 0),
+        ("", "fail", 0),
+    ],
+)
+def test_cli_reports_included_files_as_a_gap(
+    tmp_path, mocker, capsys, include, policy, expected_exit
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(include + "services:\n  web:\n    image: nginx:1.27\n")
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    service_scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    service_scanner.return_value.run_image_only_scan.return_value = {
+        "image_scan": {"success": True, "output": ""},
+        "json_data": [],
+    }
+    mocker.patch.dict("os.environ")
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-epss", "--json", "--fail-on", "critical"]
+    argv += ["--incomplete-policy", policy, "--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    assert exit_code == expected_exit
+    assert completeness["complete"] is not bool(include)
+    if include:
+        (gap,) = completeness["gaps"]
+        assert gap["impact"] == "detection"
+        assert "./worker.yml" in gap["message"]
 
 
 def test_compose_image_findings_name_their_image(tmp_path, mocker):
