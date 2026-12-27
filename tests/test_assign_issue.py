@@ -89,7 +89,8 @@ class StaleWorkflowTests(unittest.TestCase):
 
     def test_claimable_labels_are_exempt_from_stale(self):
         workflow = YAML(typ="safe").load(SCRIPTS.parent / "workflows" / "stale.yml")
-        options = workflow["jobs"]["stale"]["steps"][0]["with"]
+        steps = workflow["jobs"]["stale"]["steps"]
+        options = next(s["with"] for s in steps if s.get("uses", "").startswith("actions/stale@"))
         exempt = {label.strip() for label in options["exempt-issue-labels"].split(",")}
         self.assertEqual(assign.OPEN_LABELS - exempt, set())
 
