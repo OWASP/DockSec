@@ -273,7 +273,12 @@ def fix_plan(plan) -> None:
         for item in plan.package_upgrades:
             ids = ", ".join(item["ids"])
             more = "" if item["finding_count"] <= len(item["ids"]) else f" +{item['finding_count'] - len(item['ids'])}"
-            _line(Text.assemble(("  > ", "dim"), (item["command"], "green")))
+            command = Text.assemble(("  > ", "dim"), (item["command"], "green"))
+            # In a compose run the same package can need a different version in
+            # each image, so say which image the command is for.
+            if item.get("image"):
+                command.append(f"  ({item['image']})", style="dim")
+            _line(command)
             # The commands are ordered by priority, which is invisible in a long
             # list unless each row says which tier put it there.
             priority = item.get("priority")
@@ -292,7 +297,9 @@ def fix_plan(plan) -> None:
         console.print()
         _line(Text("Dockerfile changes", style="bold cyan"))
         for edit in plan.dockerfile_edits:
-            location = f" (line {edit['line']})" if edit.get("line") else ""
+            lines = ", ".join(str(line) for line in edit["lines"])
+            label = "lines" if len(edit["lines"]) > 1 else "line"
+            location = f" ({label} {lines})" if lines else ""
             _line(
                 Text.assemble(
                     ("  - ", "cyan"),
@@ -306,13 +313,13 @@ def fix_plan(plan) -> None:
         console.print()
         _line(Text("Compose changes", style="bold cyan"))
         for edit in plan.compose_edits:
-            service = f" ({edit['service']})" if edit.get("service") else ""
+            services = f" ({', '.join(edit['services'])})" if edit["services"] else ""
             _line(
                 Text.assemble(
                     ("  - ", "cyan"),
                     (f"[{edit['severity']}] ", "dim"),
                     (edit["instruction"], "default"),
-                    (service, "dim"),
+                    (services, "dim"),
                 )
             )
 

@@ -86,6 +86,24 @@ All notable changes to DockSec are documented in this file.
   built but the container could not start. The line now stays as it is, the
   finding is listed under **Needs review**, and the re-scan still counts it. A
   Dockerfile without a `USER` line still gets a new user and a `USER` line. (#356)
+- **`--fix` no longer adds a placeholder `HEALTHCHECK`.** The inserted
+  `CMD [ -d /proc/1 ] || exit 1` only checked that PID 1 exists, yet the re-scan
+  counted DS026 as resolved. DS026 is now listed under **Needs review** in
+  `--fix` and `--fix --dry-run`, with a reminder to add a check of the
+  application's readiness, and the Dockerfile is left unchanged. (#360)
+
+- **A Compose scan gives each image its own package fix command.** When two
+  images carried the same package on different releases, the fix plan printed
+  one command with the fixed version from only one of them, which could be a
+  version the other image's release does not have. Upgrades are now grouped by
+  package and image, and each command in a Compose run names its image. A
+  single-image scan prints the same commands as before. (#388)
+
+- **The fix plan names every service and line a change is for.** When a rule
+  fired on several Compose services or Dockerfile lines, its one line in the
+  plan named only the first, and the total below counted one finding. A reader
+  could fix one service and be told that everything was resolved. The line now
+  lists them all, and the total counts every finding. (#391)
 
 - **Findings without a severity rating are no longer dropped without a word.**
   DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
