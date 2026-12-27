@@ -96,6 +96,13 @@ All notable changes to DockSec are documented in this file.
   package and image, and each command in a Compose run names its image. A
   single-image scan prints the same commands as before. (#388)
 
+- **A Compose scan finds sensitive host mounts in every spelling.** `/`, `/etc`
+  and the other sensitive directories were only recognised in the short volume
+  syntax, so the same mount written with `type: bind` and `source:`, or with a
+  trailing slash, gave no finding. Both syntaxes are now read, and
+  `/run/docker.sock` counts as the Docker socket like `/var/run/docker.sock`.
+  (#402)
+
 - **The fix plan names every service and line a change is for.** When a rule
   fired on several Compose services or Dockerfile lines, its one line in the
   plan named only the first, and the total below counted one finding. A reader
