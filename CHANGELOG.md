@@ -86,6 +86,11 @@ All notable changes to DockSec are documented in this file.
   so the analysis only ran if the scanned file or its results contained it. It now
   sends the answer format with the request instead. (#362)
 
+- **The AI analysis is no longer told that a skipped or failed scan found nothing.**
+  Without an image, the prompt said "No package vulnerabilities were found", so
+  the model could describe unchecked packages as clean. It now says that no image
+  was scanned, and it lists any scan that failed. (#413)
+
 - **A Compose file with a top-level `include:` is no longer reported as a complete
   scan.** Included files are not scanned, and the scan now records a detection gap
   that names them. `--incomplete-policy fail` exits 3; the default policy still
