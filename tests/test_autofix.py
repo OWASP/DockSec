@@ -192,6 +192,68 @@ class TestHealthcheckIsNotApplied(unittest.TestCase):
             self.assertIn("http://localhost:8080/health", new_content)
 
 
+class TestWholeInstructions(unittest.TestCase):
+    """--fix used to look at single lines, so it could edit the wrong place (#406)."""
+
+    def _fix(self, content, rule="DS002"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan([rule]))
+            return result, Path(path).read_text()
+
+    def test_multi_line_healthcheck_is_not_split(self):
+        healthcheck = "HEALTHCHECK --interval=30s \\\n  CMD python -c \"print('ok')\"\n"
+        content = f"FROM python:3.12-slim\nCMD [\"python\", \"/app.py\"]\n{healthcheck}"
+        _, after = self._fix(content)
+        self.assertIn(healthcheck, after)
+        self.assertLess(after.index("USER appuser"), after.index("CMD [\"python\""))
+
+    def test_user_goes_into_the_last_stage(self):
+        for name, first_stage in {
+            "CMD in an earlier stage": "FROM node:22 AS dev\nCMD [\"npm\", \"start\"]\n",
+            "USER in an earlier stage": "FROM node:22 AS dev\nUSER node\n",
+            "USER root in an earlier stage": "FROM node:22 AS dev\nUSER root\n",
+        }.items():
+            with self.subTest(name):
+                result, after = self._fix(f"{first_stage}FROM nginx:1.27\nCOPY site /site\n")
+                self.assertTrue(after.startswith(first_stage + "FROM nginx:1.27\n"))
+                self.assertIn("USER appuser", after)
+                self.assertEqual(result.skipped, [])
+
+    def test_user_inherited_from_an_earlier_stage_counts(self):
+        """`FROM base` keeps the user of `base`, which may not be able to run useradd."""
+        stages = "FROM node:22 AS Base\nUSER {}\nFROM alpine AS other\nFROM base\nCMD [\"app\"]\n"
+        result, after = self._fix(stages.format("node"))
+        self.assertEqual(after, stages.format("node"))
+        self.assertEqual(result.skipped, [])
+
+        result, after = self._fix(stages.format("root"))
+        self.assertEqual(after, stages.format("root"))
+        self.assertIn("line 2 sets 'USER root'", result.skipped[0]["reason"])
+
+    def test_add_with_an_option_before_a_url_is_left_alone(self):
+        remote = "ADD --chmod=755 https://example.com/tool /usr/bin/tool\n"
+        _, after = self._fix(f"FROM alpine\nADD --chown=1:1 app.sh /app.sh\n{remote}", "DL3020")
+        self.assertEqual(after, f"FROM alpine\nCOPY --chown=1:1 app.sh /app.sh\n{remote}")
+
+    def test_add_with_a_url_on_the_next_line_is_left_alone(self):
+        content = "FROM alpine\nADD \\\n  https://example.com/tool /usr/bin/tool\n"
+        _, after = self._fix(content, "DL3020")
+        self.assertEqual(after, content)
+
+    def test_line_with_only_a_backslash_does_not_crash(self):
+        _, after = self._fix("FROM alpine\n\\\n\nCMD [\"app\"]\n")
+        self.assertLess(after.index("USER appuser"), after.index("CMD"))
+
+    def test_unclosed_heredoc_is_listed_for_review(self):
+        content = "FROM alpine\nRUN <<EOF\necho hi\n"
+        for rule in ("DS002", "DL3020"):
+            with self.subTest(rule):
+                result, after = self._fix(content, rule)
+                self.assertEqual(after, content)
+                self.assertIn("never closed", result.skipped[0]["reason"])
+
+
 class TestAptNoRecommends(unittest.TestCase):
     def test_flag_is_added(self):
         lines = ["RUN apt-get update && apt-get install -y curl\n"]

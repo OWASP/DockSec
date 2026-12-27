@@ -17,7 +17,7 @@ docksec Dockerfile --scan-only --fix             # apply
 
 | Change | Rule |
 | --- | --- |
-| Create a non-root user and switch to it before `CMD`/`ENTRYPOINT`, when there is no `USER` line | DS002, DL3002 |
+| Create a non-root user and switch to it before `CMD`/`ENTRYPOINT` in the last build stage, when that stage has or inherits no `USER` line | DS002, DL3002 |
 | Convert `ADD` to `COPY` for local paths | DS005, DL3020 |
 | Add `--no-install-recommends` to `apt-get install` | DS029 |
 | Pin a `:latest` base image | DS001 |
