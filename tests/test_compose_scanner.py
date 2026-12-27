@@ -597,3 +597,53 @@ def test_extends_still_flags_explicit_privileged(tmp_path):
     assert "compose-privileged" in app_ids
     assert "compose-writable-root-fs" not in app_ids
     assert any(s["service"] == "app" for s in scanner.extended_services)
+
+
+
+
+
+
+def test_extends_with_plain_default_network_service_still_flags_segmentation(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+services:
+  app:
+    extends:
+      file: base.yml
+      service: base
+  db:
+    image: postgres:15-alpine
+"""
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+    ids = {f["VulnerabilityID"] for f in findings}
+    assert "compose-no-network-segmentation" in ids
+
+
+def test_extends_with_explicit_latest_image_is_still_flagged(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+services:
+  base:
+    image: alpine:3.20
+    read_only: true
+  app:
+    extends:
+      service: base
+    image: nginx:latest
+"""
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+    app_ids = {
+        f["VulnerabilityID"]
+        for f in findings
+        if f["Target"].startswith(f"{compose.name}:app:")
+    }
+    assert "compose-latest-or-untagged-image" in app_ids
+    assert "compose-writable-root-fs" not in app_ids
