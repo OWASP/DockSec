@@ -21,6 +21,10 @@ All notable changes to DockSec are documented in this file.
   default stays CycloneDX, so existing runs do not change. Passing
   `--sbom-format` without `--sbom` exits 2. (#254)
 
+- **Added Docker Compose security rules to the website.** All 17 rules now
+  have their own pages, with details on what they check, why they matter,
+  examples of risky configurations, and how to fix them. (#314)
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key
@@ -60,6 +64,18 @@ All notable changes to DockSec are documented in this file.
   of them, also in the HTML, PDF, JSON and Markdown reports. Add `UNKNOWN` to
   `--severity` to list every one. The score and `--fail-on` are unchanged, and
   `--update-baseline` leaves unrated findings out. (#274)
+
+- **`--baseline` no longer reports old findings as new when only the image tag or
+  a compose line number changed.** The image name, the OS version and the service
+  still count, so a finding in another image, OS release or service stays new.
+  **This accepts more than before:** a finding saved for one tag is now accepted
+  for every tag of that image on the same OS version, and a compose finding on
+  any line of its service. This also applies to files saved by older versions,
+  and DockSec prints a line when it reads one. New files have a `version` key. (#340)
+
+- **An invalid baseline file now exits 2 before the scan, with a message that
+  names the file.** It used to fail after the scan with an internal error and
+  exit 3. (#340)
 
 - **`docksec --compose` now honours `--offline` for every service.** Per-service
   scans ignored `--offline`, so Trivy updated its database and images missing
