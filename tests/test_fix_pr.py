@@ -1,8 +1,65 @@
-"""Tests for the open_fix_pr context guards."""
+"""Tests for the open_fix_pr context guards and the fixes-branch flow. No test makes a real
+   API call -- urlopen is always mocked.
+"""
 
+import io
+import json
+from urllib.error import HTTPError
 import pytest
 
 from docksec.fix_pr import FixPR, FixPRContextError
+
+class FakeResponse:
+    """Stand-in for urllib's response: _api only uses .status and .read()."""
+
+    def __init__(self, payload=None, status=200):
+        self.status = status
+        self._payload = payload
+
+    def read(self):
+        return json.dumps(self._payload if self._payload is not None else {}).encode()
+
+def test_ensure_branch_creates_when_missing(monkeypatch):
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.method, req.full_url, json.loads(req.data) if req.data else None))
+        if "/git/ref/heads/" in req.full_url:
+            raise HTTPError(req.full_url, 404, "Not Found", {},
+                            io.BytesIO(b'{"message":"Not Found"}'))
+
+        return FakeResponse({"ref": "refs/heads/docksec/fixes"}, status=201)
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    fp.ensure_branch("abc123sha")
+
+    posts = [c for c in calls if c[0] == "POST"]
+    assert len(posts) == 1
+    assert posts[0][1] == "https://api.github.com/repos/owner/repo/git/refs"
+    assert posts[0][2] == {"ref": "refs/heads/docksec/fixes", "sha": "abc123sha"}
+
+def test_ensure_branch_noop_when_exists(monkeypatch):
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.method, req.full_url, json.loads(req.data) if req.data else None))
+        if "/git/ref/heads/" in req.full_url:
+            return FakeResponse({"object": {"sha": "existing"}}, status=200)
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    fp.ensure_branch("abc123sha")
+
+    posts = [c for c in calls if c[0] == "POST"]
+    assert posts == []
+    assert len(calls) == 1
 
 def test_refuses_pull_request_event(monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")

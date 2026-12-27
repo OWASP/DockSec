@@ -6,18 +6,24 @@ Dockerfile and opens or updates a pull request. That capability must only run
 where the workflow is trusted -- ``push``, ``schedule`` and
 ``workflow_dispatch``. Pull-request events are refused: the PR's code is
 untrusted and could run with the repository's write token.
+
+The REST flow (ensure_branch, ...) drives the fix PR through the GitHub API
+with stdlib urllib only -- no gh CLI, no token in argv or URLs.
 """
 
 import os
-
+import json
+from urllib.request import urlopen, Request
+from urllib.error import HTTPError
 
 class FixPRContextError(Exception):
     """Raised when fix-PR mode is running in an untrusted or incomplete context"""
 
 
 ALLOWED_EVENTS = frozenset({"push", "schedule", "workflow_dispatch"})
-
-
+API_BASE = "https://api.github.com"
+FIXES_BRANCH = "docksec/fixes"
+FIXES_BRANCH_ENCODED = "docksec%2Ffixes"
 
 class FixPR:
     """
@@ -44,8 +50,8 @@ class FixPR:
         if self.event_name is None:
             raise FixPRContextError(
                 "GITHUB_EVENT_NAME is not set: fix-PR mode must run inside a GitHub Actions workflow"
-            )
-        
+                )
+
         if self.event_name == "pull_request":
             raise FixPRContextError(
                 "open_fix_pr refuses pull_request events: PR code is untrusted "
@@ -66,3 +72,45 @@ class FixPR:
             raise FixPRContextError(
                 "GITHUB_TOKEN is not set or empty: the workflow must map it with GITHUB_TOKEN: ${{ github.token }}"
             )
+
+    def _api(self, method, path, payload=None):
+        """
+        Low-level GitHub API call. Returns (status, parsed_json).
+
+        Raises:
+            HTTPError: propagated from urlopen for 4xx,5xx responses.
+        """
+
+        url = API_BASE + path
+        req = Request(
+            url,
+            data=json.dumps(payload).encode() if payload is not None else None,
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/vnd.github+json",
+            },
+            method=method
+        )
+        resp = urlopen(req, timeout=30)
+        status = resp.status
+        body = json.loads(resp.read())
+
+        return (status, body)
+
+    def ensure_branch(self, base_sha):
+        """
+        Create the docksec/fixes branch from base_sha if it does not exist.
+
+        Args:
+            base_sha: SHA of the commit the new branch should point at.
+        """
+
+        try:
+            self._api("GET", f"/repos/{self.repository}/git/ref/heads/{FIXES_BRANCH_ENCODED}")
+
+        except HTTPError as e:
+            if e.code == 404:
+                self._api("POST", f"/repos/{self.repository}/git/refs",
+                {"ref": f"refs/heads/{FIXES_BRANCH}", "sha": base_sha})
+            else:
+                raise
