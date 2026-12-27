@@ -181,7 +181,7 @@ class ComposeScanner:
         volumes = config.get('volumes', [])
         if not isinstance(volumes, list):
             return
-        sensitive = {'/', '/etc', '/root', '/var/run', '/proc', '/sys'}
+        sensitive = {'/', '/etc', '/root', '/run', '/var/run', '/proc', '/sys'}
         for vol in volumes:
             source, _ = _parse_volume(vol) or ('', False)
             if not source.startswith('/'):

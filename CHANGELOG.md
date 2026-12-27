@@ -170,6 +170,11 @@ All notable changes to DockSec are documented in this file.
   they were saved. Save them again with `--update-baseline` to use them elsewhere.
   (#415)
 
+- **A Compose scan reports a mount of `/run`, not only of `/var/run`.** On
+  current Linux distributions both are the same directory, and it holds the
+  Docker socket. `compose-sensitive-host-mount` and `chain-exposed-host-mount`
+  now cover both. (#423)
+
 - **An invalid baseline file now exits 2 before the scan, with a message that
   names the file.** It used to fail after the scan with an internal error and
   exit 3. (#340)
