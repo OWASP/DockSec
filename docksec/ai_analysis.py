@@ -30,6 +30,7 @@ import json
 from typing import Dict, List, Optional
 
 from docksec.enums import Severity
+from docksec.findings import is_package_finding
 from docksec.utils import get_custom_logger
 
 logger = get_custom_logger(__name__)
@@ -97,11 +98,8 @@ def _severity_sort_key(finding: Dict):
 
 
 def _format_vulnerabilities(vulnerabilities: List[Dict]) -> str:
-    """Render package CVEs, most severe first, with fix and exploitation data."""
-    package_vulns = [
-        v for v in vulnerabilities
-        if str(v.get("VulnerabilityID", "")).upper().startswith("CVE-")
-    ]
+    """Render package vulnerabilities, most severe first, with fix and exploitation data."""
+    package_vulns = [v for v in vulnerabilities if is_package_finding(v)]
     if not package_vulns:
         return "No package vulnerabilities were found."
 

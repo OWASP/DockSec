@@ -84,6 +84,13 @@ All notable changes to DockSec are documented in this file.
   that downloads a file into a `COPY` when an option came before the URL. It now
   works on whole instructions and on the last stage. A Dockerfile with a heredoc
   that is never closed is listed under **Needs review**. (#406)
+
+- **The AI analysis now sees package vulnerabilities that have no CVE.** Trivy
+  reports these with a `GHSA-` or `GMS-` ID. The prompt only listed `CVE-` IDs,
+  so an image with just a critical `GHSA-` finding was described to the model as
+  having no package vulnerabilities. The note about findings without a fixed
+  version now counts them too. (#408)
+
 - **`--fix` no longer changes an explicit `USER root` or `USER 0`.** It used to
   switch the line to `appuser` without creating that user, so the image still
   built but the container could not start. The line now stays as it is, the

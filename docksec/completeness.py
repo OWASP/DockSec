@@ -21,6 +21,8 @@ import re
 import subprocess
 from typing import Dict, List, Optional
 
+from docksec.findings import is_package_finding
+
 DETECTION = "detection"
 REMEDIATION = "remediation"
 
@@ -242,8 +244,7 @@ def build(
     vulnerabilities = results.get("json_data") or []
     unfixable = sum(
         1 for v in vulnerabilities
-        if str(v.get("VulnerabilityID", "")).upper().startswith("CVE-")
-        and not v.get("FixedVersion")
+        if is_package_finding(v) and not v.get("FixedVersion")
     )
     if unfixable:
         completeness.remediation_gap(
