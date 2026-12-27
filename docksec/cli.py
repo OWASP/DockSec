@@ -161,6 +161,35 @@ def _apply_disabled_rules(results, disabled_rules, output):
     return removed
 
 
+def _filter_unrated(results, list_all):
+    """Count image findings with no severity rating and drop the unlikely ones.
+
+    Unless ``list_all`` is set, only those with a high EPSS score stay listed.
+    The counts are kept in ``results`` for the completeness notes.
+    Dockerfile rules are left alone: --severity never applied to them.
+    """
+    from docksec import epss as epss_mod
+    from docksec.enums import Severity
+
+    def is_unrated(finding):
+        return (Severity.rank(finding.get("Severity")) == 0
+                and finding.get("PkgName") != "dockerfile")
+
+    findings = results.get("json_data") or []
+    unrated = [f for f in findings if is_unrated(f)]
+    low = epss_mod.priority_rank(epss_mod.LOW_PRIORITY)
+    listed = [
+        f for f in unrated
+        if list_all or epss_mod.priority_rank(f.get("Priority")) > low
+    ]
+    results["unrated_count"] = len(unrated)
+    results["unrated_listed"] = len(listed)
+    results["unrated_unscored"] = sum(f.get("EPSS") is None for f in unrated)
+    if unrated:
+        # SARIF uses the first finding for each CVE. Put rated ones first.
+        findings[:] = [f for f in findings if not is_unrated(f)] + listed
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The parser of the scan CLI."""
     from docksec.enums import LLMProvider
@@ -374,6 +403,11 @@ def main() -> None:
             severity = ','.join(severity_list)
             output.info(f"Widened scan severity to {severity} to satisfy --fail-on {args.fail_on}")
 
+    # Always fetch unrated findings as well. Without them, a vulnerability that
+    # no source has rated yet is dropped by Trivy and never mentioned.
+    list_unrated = Severity.UNKNOWN.value in severity_list
+    scan_severity = severity if list_unrated else f"{severity},UNKNOWN"
+
     # Resolve report formats and output directory.
     from docksec.config import RESULTS_DIR
     valid_formats = ["json", "csv", "pdf", "html", "markdown"]
@@ -463,9 +497,11 @@ def main() -> None:
         print("Example: docksec --image-only -i myapp:latest")
         sys.exit(2)
     
-    # In scan-only mode, if no image is provided, we'll only run Dockerfile analysis
-    if args.scan_only and not args.image and not args.compose:
-        output.info("No image provided for scan-only mode. Running Dockerfile analysis only.")
+    # A scan-only run without an image is a complete Dockerfile-only scan, not a
+    # missing input, so the default output says nothing about it here; --verbose
+    # adds the hint for anyone who meant to scan an image as well.
+    if args.scan_only and not args.image and not args.compose and args.verbose:
+        output.info("Scanning the Dockerfile only; pass -i/--image to scan an image too.")
     
     # Determine which tools to run
     if args.compose:
@@ -612,7 +648,7 @@ def main() -> None:
                     offline=args.offline
                 )
                 output.info(f"Scanning Compose file: {args.compose}")
-                results = orchestrator.run_full_scan(severity)
+                results = orchestrator.run_full_scan(scan_severity)
 
                 # We need a scanner instance just for scoring and reporting
                 scanner = DockerSecurityScanner(None, None, results_dir=output_dir, scan_only=not run_ai, offline=args.offline)
@@ -633,10 +669,10 @@ def main() -> None:
                 if args.image_only:
                     # Image-only scan - skip Dockerfile analysis
                     output.info(f"Scanning Docker image: {args.image}")
-                    results = scanner.run_image_only_scan(severity)
+                    results = scanner.run_image_only_scan(scan_severity)
                 else:
                     # Full scan including Dockerfile
-                    results = scanner.run_full_scan(severity)
+                    results = scanner.run_full_scan(scan_severity)
 
             # End-of-life base images. Added before suppressions and disabled
             # rules, so DOCKSEC-EOL-BASE can be waived like any other finding.
@@ -722,6 +758,9 @@ def main() -> None:
                     results["json_data"], cache_dir=scanner.RESULTS_DIR, enabled=True
                 )
             results["epss_enabled"] = epss_enabled
+
+            # After EPSS, which decides which unrated findings are listed.
+            _filter_unrated(results, list_all=list_unrated)
 
             # Record what this scan could not determine, before anything
             # renders it.
@@ -925,6 +964,13 @@ def _verify_images(output, args, trust_policy, results):
     return [check.image for check in checks if check.reason_kind == provenance.FAILED]
 
 
+def _report_manual_fixes(output, needs_review):
+    """Say that --fix changed nothing and list what is left to do by hand."""
+    output.info("No automatically applicable changes for this Dockerfile.")
+    for edit in needs_review[:5]:
+        output.detail(f"  - {edit.get('instruction')} ({edit.get('reason')})")
+
+
 def _apply_autofix(output, args, results):
     """Apply the safe subset of the fix plan to the Dockerfile.
 
@@ -942,9 +988,7 @@ def _apply_autofix(output, args, results):
     applicable, needs_review = autofix.plan_edits(plan)
     if not applicable:
         output.section("Automatic fixes")
-        output.info("No automatically applicable changes for this Dockerfile.")
-        for edit in needs_review[:5]:
-            output.detail(f"  - {edit.get('instruction')} ({edit.get('reason')})")
+        _report_manual_fixes(output, needs_review)
         return None
 
     if not args.dry_run and not args.force:
@@ -970,7 +1014,10 @@ def _apply_autofix(output, args, results):
         return False
 
     if not result.applied:
-        output.info("Nothing to change: the applicable fixes are already in place.")
+        if result.skipped:
+            _report_manual_fixes(output, result.skipped)
+        else:
+            output.info("Nothing to change: the applicable fixes are already in place.")
         return None
 
     if args.dry_run:
@@ -1155,8 +1202,11 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
     vulnerabilities = results.get("json_data", [])
     counts = output.count_by_severity(vulnerabilities)
 
+    # The table is all that --quiet leaves, so it counts unlisted ones too.
+    unlisted = results.get("unrated_count", 0) - results.get("unrated_listed", 0)
+
     output.section("Results")
-    output.severity_table(counts)
+    output.severity_table({**counts, "UNKNOWN": counts.get("UNKNOWN", 0) + unlisted})
     output.score(getattr(scanner, "analysis_score", None))
     output.priority_summary(epss_mod.counts_by_priority(vulnerabilities))
 
@@ -1210,7 +1260,7 @@ def _quick_take_lines(results, counts, run_ai):
     lines = []
 
     vulnerabilities = results.get("json_data", [])
-    total_vulns = sum(counts.get(sev, 0) for sev in ("CRITICAL", "HIGH", "MEDIUM", "LOW"))
+    total_vulns = sum(counts.values())
     if total_vulns:
         crit, high = counts.get("CRITICAL", 0), counts.get("HIGH", 0)
         lines.append(f"{total_vulns} security findings ({crit} critical, {high} high)")

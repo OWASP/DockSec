@@ -1,4 +1,5 @@
 import os
+import re
 from typing import Dict, List, Any
 from pathlib import Path
 
@@ -307,7 +308,7 @@ class ComposeScanner:
 
     def _check_latest_or_untagged_image(self, service: str, config: dict, default_line: int):
         image = config.get('image', '')
-        if image and (':' not in image or image.endswith(':latest')):
+        if image and _image_is_latest_or_untagged(image):
             self._add_finding(
                 "compose-latest-or-untagged-image", Severity.MEDIUM, "Latest or Untagged Image",
                 "image uses :latest or has no tag.",
@@ -383,6 +384,45 @@ class ComposeScanner:
             return {}
         return self.data.get('services', {})
 
+    def get_included_files(self) -> List[str]:
+        """Return the paths named by the top-level ``include:`` key.
+
+        Each entry is a path, or a mapping whose ``path`` is one path or a list.
+        """
+        include = (self.data or {}).get('include') or []
+        paths: List[Any] = []
+        for entry in include if isinstance(include, list) else [include]:
+            path = entry.get('path') if isinstance(entry, dict) else entry
+            paths.extend(path if isinstance(path, list) else [path])
+        return [str(path) for path in paths if path]
+
+
+def _expects_local_dockerfile(build: Any) -> bool:
+    """Whether ``build:`` names a Dockerfile that has to be on this machine.
+
+    A remote context has its own, and ``dockerfile_inline`` needs no file.
+    """
+    context = build
+    if isinstance(build, dict):
+        if build.get('dockerfile_inline'):
+            return False
+        context = build.get('context', '.')
+    return not re.match(r'[a-z][a-z0-9+.-]*://|git@|github\.com/', str(context), re.IGNORECASE)
+
+
+def _image_is_latest_or_untagged(image: str) -> bool:
+    """Whether an image reference has no tag or uses ``:latest``.
+
+    A registry port is also a colon, so only the last path component can carry
+    a tag. A digest pins the image and is not treated as untagged.
+    """
+
+    if '@' in image:
+        return False
+    last = image.rsplit('/', 1)[-1]
+    return ':' not in last or last.endswith(':latest')
+
+
 class ComposeOrchestrator:
     def __init__(self, compose_path: str, scan_only: bool = False, offline: bool = False):
         self.compose_path = compose_path
@@ -413,6 +453,7 @@ class ComposeOrchestrator:
         image_outputs = []
         all_success = True
         failed_services = []
+        missing_dockerfiles: List[Dict[str, str]] = []
         
         for service_name, config in services.items():
             if not isinstance(config, dict):
@@ -429,6 +470,8 @@ class ComposeOrchestrator:
                     context = build.get('context', '.')
                     dockerfile = build.get('dockerfile', 'Dockerfile')
                     dockerfile_path = os.path.join(context, dockerfile)
+                if dockerfile_path:
+                    dockerfile_path = os.path.expanduser(dockerfile_path)
                     
             if dockerfile_path and not os.path.isfile(dockerfile_path):
                 # Try relative to compose file
@@ -437,6 +480,13 @@ class ComposeOrchestrator:
                 if os.path.isfile(alt_path):
                     dockerfile_path = alt_path
                 else:
+                    # Recorded also when the service has an image: the image is
+                    # scanned, but the build never was.
+                    if _expects_local_dockerfile(build):
+                        missing_dockerfiles.append({
+                            "service": service_name,
+                            "path": os.path.normpath(dockerfile_path)
+                        })
                     dockerfile_path = None
                     
             if not dockerfile_path and not image_name:
@@ -478,9 +528,11 @@ class ComposeOrchestrator:
                     if res['image_scan']['output']:
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
-                        # Tag findings with service name
+                        # Tag findings with service name, and with the image so
+                        # the fix plan keeps each image's upgrades apart (#388)
                         for f in res['json_data']:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
+                            f['Image'] = image_name
                         all_findings.extend(res['json_data'])
                 else:
                     # Both
@@ -507,6 +559,7 @@ class ComposeOrchestrator:
                     if res.get('json_data'):
                         for f in res['json_data']:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
+                            f['Image'] = image_name
                         all_findings.extend(res['json_data'])
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
@@ -531,8 +584,10 @@ class ComposeOrchestrator:
             'json_data': all_findings,
             'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             'image_name': "Multiple Services",
+            'missing_dockerfiles': missing_dockerfiles,
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
-            'total_services': len(services)
+            'total_services': len(services),
+            'included_files': self.scanner.get_included_files()
         }

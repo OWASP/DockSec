@@ -9,8 +9,8 @@ Two kinds of gap are tracked, because they mean different things to a reader:
 - **detection**: a scanner did not run or failed, so findings may be missing.
   The absence of findings is not evidence of their absence.
 - **remediation**: findings were detected, but the data needed to act on them
-  (fix versions, EPSS scores) was unavailable. The list is complete; the advice
-  attached to it is not.
+  (fix versions, severity ratings, EPSS scores) was unavailable. The list is
+  complete; the advice attached to it is not.
 
 Coverage notes are separate: they state what DockSec does not examine at all,
 regardless of whether anything failed, so an evaluator is not left inferring
@@ -204,6 +204,16 @@ def build(
             f"Dockerfile analysis is incomplete: {error}",
         )
 
+    missing_dockerfiles = results.get("missing_dockerfiles") or []
+    if missing_dockerfiles:
+        # Not "does not exist": the path can hold a variable DockSec does not resolve.
+        paths = ", ".join(f"{m['service']}: {m['path']}" for m in missing_dockerfiles)
+        completeness.detection_gap(
+            "COMPOSE_DOCKERFILE_NOT_FOUND",
+            f"The Dockerfile of {len(missing_dockerfiles)} compose service(s) "
+            f"could not be found ({paths}); their builds were not inspected.",
+        )
+
     failed_services = results.get("failed_services") or []
     if failed_services:
         names = []
@@ -227,6 +237,15 @@ def build(
                 f"End-of-life dates could not be retrieved for {', '.join(failed)}, "
                 f"so those base images were not checked.",
             )
+
+    included_files = results.get("included_files") or []
+    if included_files:
+        completeness.detection_gap(
+            "COMPOSE_INCLUDE_NOT_SCANNED",
+            f"{len(included_files)} included compose file(s) were not scanned "
+            f"({', '.join(included_files)}); findings in their services may be "
+            f"missing.",
+        )
 
     image_scan = results.get("image_scan", {})
     if not image_scan.get("skipped") and not image_scan.get("success"):
@@ -260,6 +279,21 @@ def build(
             f"{unfixable} finding(s) have no fixed version available upstream; "
             f"no upgrade will resolve them yet.",
         )
+
+    unrated = results.get("unrated_count") or 0
+    if unrated:
+        message = (
+            f"{unrated} finding(s) have no severity rating yet, so the score "
+            f"and --fail-on do not count them."
+        )
+        listed = results.get("unrated_listed") or 0
+        if listed < unrated:
+            message += (
+                f" DockSec lists {listed} of them, and "
+                f"{results.get('unrated_unscored') or 0} have no EPSS score. "
+                f"Add UNKNOWN to --severity to list them all."
+            )
+        completeness.remediation_gap("NO_SEVERITY_RATING", message)
 
     if epss_enabled and epss_candidates and not epss_annotated:
         completeness.remediation_gap(

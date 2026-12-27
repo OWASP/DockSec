@@ -1,7 +1,9 @@
+import json
 import re
 from pathlib import Path
 
 import pytest
+from docksec import cli
 from docksec.compose_scanner import (
     RULE_DOC_BASE_URL,
     ComposeOrchestrator,
@@ -177,6 +179,31 @@ services:
     assert len(port_findings) == 1
     assert "6379" in port_findings[0]['Description']
 
+
+@pytest.mark.parametrize(
+    ("image", "expected_finding"),
+    [
+        ("registry:5000/app", True),
+        ("registry:5000/app:latest", True),
+        ("registry:5000/app:1.2", False),
+        ("app", True),
+        ("app:latest", True),
+        ("app:1.2", False),
+        ("app@sha256:" + "a" * 64, False),
+    ],
+)
+def test_latest_or_untagged_image_handles_registry_port(
+    tmp_path, image, expected_finding
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  app:\n    image: {image}\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert ("compose-latest-or-untagged-image" in finding_ids) is expected_finding
+
+
 def test_line_numbers(vulnerable_compose_file):
     scanner = ComposeScanner(vulnerable_compose_file)
     scanner.parse()
@@ -253,6 +280,93 @@ def test_compose_orchestrator_unparseable_file_reports_zero_services(tmp_path):
     assert results['total_services'] == 0
 
 
+@pytest.mark.parametrize(
+    "build, expected",
+    [
+        ("{context: ., dockerfile: Dockerfile.missing}", "Dockerfile.missing"),
+        ("./api", str(Path("api", "Dockerfile"))),
+        ("{context: ./api}", str(Path("api", "Dockerfile"))),
+        ("{context: ./here}", None),
+        ("./here", None),
+        ("~/here", None),
+        # Not resolved, so the build was not inspected.
+        ("'${DIR:-./here}'", str(Path("${DIR:-.", "here}", "Dockerfile"))),
+        # These have no Dockerfile of their own on this machine to look for.
+        ("https://github.com/example/app.git#main", None),
+        ("{context: 'git@github.com:example/app.git'}", None),
+        ("{context: ., dockerfile_inline: FROM alpine}", None),
+    ],
+)
+@pytest.mark.parametrize("image", ["", "    image: example/api:1.0\n"])
+def test_missing_dockerfile_is_recorded(tmp_path, mocker, build, expected, image):
+    mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    mocker.patch.dict("os.environ", HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    (tmp_path / "here").mkdir()
+    (tmp_path / "here" / "Dockerfile").write_text("FROM alpine:3.20\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  api:\n    build: {build}\n{image}")
+
+    results = ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
+
+    missing = [{"service": "api", "path": expected}] if expected else []
+    assert results["missing_dockerfiles"] == missing
+
+
+@pytest.mark.parametrize("image", ["", "    image: example/api:1.0\n"])
+@pytest.mark.parametrize(
+    "dockerfile, policy, expected_exit",
+    [
+        ("Dockerfile.missing", "fail", 3),
+        ("Dockerfile.missing", "warn", 0),
+        ("Dockerfile", "fail", 0),
+    ],
+)
+def test_cli_reports_a_missing_dockerfile_as_a_gap(
+    tmp_path, mocker, capsys, image, dockerfile, policy, expected_exit
+):
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.20\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  web:\n    image: nginx:1.27\n"
+        f"  api:\n    build:\n      context: .\n      dockerfile: {dockerfile}\n{image}"
+    )
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
+    ok = {"success": True, "output": ""}
+    scanner.scan_dockerfile.return_value = (True, "")
+    scanner.run_image_only_scan.return_value = {"image_scan": ok, "json_data": []}
+    scanner.run_full_scan.return_value = {
+        "dockerfile_scan": ok, "image_scan": ok, "json_data": []
+    }
+    mocker.patch.dict("os.environ")
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-epss", "--json", "--fail-on", "critical"]
+    argv += ["--incomplete-policy", policy, "--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    assert exit_code == expected_exit
+    if dockerfile == "Dockerfile":
+        assert completeness["complete"]
+    else:
+        (gap,) = completeness["gaps"]
+        assert gap["impact"] == "detection"
+        assert "api: Dockerfile.missing" in gap["message"]
+
+
 def test_compose_orchestrator_passes_offline_to_service_scanners(valid_compose_file, mocker):
     mock_scanner = mocker.patch('docksec.compose_scanner.DockerSecurityScanner')
     mock_scanner.return_value.run_image_only_scan.return_value = {
@@ -289,3 +403,104 @@ def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
     reasons = {entry['service']: entry['reason'] for entry in results['failed_services']}
     assert set(reasons) == {'web', 'db'}
     assert all('--offline forbids pulling' in r for r in reasons.values())
+
+
+INCLUDE_ENTRY = "include:\n  - ./worker.yml\n"
+
+
+@pytest.mark.parametrize(
+    "include, expected",
+    [
+        ("", []),
+        ("include: []\n", []),
+        (INCLUDE_ENTRY, ["./worker.yml"]),
+        ("include:\n  - path: ./worker.yml\n", ["./worker.yml"]),
+        (
+            "include:\n  - path: [./a.yml, ./b.yml]\n  - ./c.yml\n",
+            ["./a.yml", "./b.yml", "./c.yml"],
+        ),
+    ],
+)
+def test_get_included_files(tmp_path, include, expected):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(include + "services:\n  web:\n    image: nginx:1.27\n")
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    assert scanner.get_included_files() == expected
+
+
+@pytest.mark.parametrize(
+    "include, policy, expected_exit",
+    [
+        (INCLUDE_ENTRY, "fail", 3),
+        (INCLUDE_ENTRY, "warn", 0),
+        ("", "fail", 0),
+    ],
+)
+def test_cli_reports_included_files_as_a_gap(
+    tmp_path, mocker, capsys, include, policy, expected_exit
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(include + "services:\n  web:\n    image: nginx:1.27\n")
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    service_scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    service_scanner.return_value.run_image_only_scan.return_value = {
+        "image_scan": {"success": True, "output": ""},
+        "json_data": [],
+    }
+    mocker.patch.dict("os.environ")
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-epss", "--json", "--fail-on", "critical"]
+    argv += ["--incomplete-policy", policy, "--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    assert exit_code == expected_exit
+    assert completeness["complete"] is not bool(include)
+    if include:
+        (gap,) = completeness["gaps"]
+        assert gap["impact"] == "detection"
+        assert "./worker.yml" in gap["message"]
+
+
+def test_compose_image_findings_name_their_image(tmp_path, mocker):
+    """The fix plan keys package upgrades on the image, so each service's
+    image findings must say which image they came from (#388)."""
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.21\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n    image: postgres:15-alpine\n"
+        "  app:\n    build: .\n    image: umami:latest\n"
+    )
+
+    def finding():
+        return {"VulnerabilityID": "CVE-0000-0001", "PkgName": "busybox",
+                "FixedVersion": "1.0", "Target": "img (alpine)"}
+
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
+    ok = {"success": True, "output": "out"}
+    scanner.run_image_only_scan.side_effect = lambda *a, **k: {
+        "image_scan": ok, "json_data": [finding()]}
+    scanner.run_full_scan.side_effect = lambda *a, **k: {
+        "dockerfile_scan": ok, "image_scan": ok, "json_data": [finding()]}
+
+    results = ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
+
+    tagged = {
+        (f["Target"].split(" ")[0], f["Image"])
+        for f in results["json_data"] if f.get("PkgName") == "busybox"
+    }
+    assert tagged == {("db", "postgres:15-alpine"), ("app", "umami:latest")}
