@@ -193,6 +193,123 @@ def test_install_trivy_unpacks_the_windows_zip(monkeypatch, tmp_path):
     assert (tmp_path / "trivy.exe").read_bytes() == binary
 
 
+def _serve_trivy(monkeypatch, asset, payload):
+    """Serve `payload` as the Trivy `asset`, with a checksums file for it."""
+    tag = f"v{installer.TRIVY_VERSION}"
+    checksums = f"{hashlib.sha256(payload).hexdigest()}  {asset}"
+    return _serve(
+        monkeypatch,
+        {
+            _url(asset, "aquasecurity/trivy", tag): payload,
+            _url(
+                f"trivy_{installer.TRIVY_VERSION}_checksums.txt",
+                "aquasecurity/trivy",
+                tag,
+            ): checksums.encode(),
+        },
+    )
+
+
+def test_missing_archive_member_fails_install(monkeypatch, tmp_path, capsys):
+    """A tar without `trivy` is reported, not raised as KeyError."""
+    _no_tool_installed(monkeypatch, "Linux", "aarch64")
+    asset = f"trivy_{installer.TRIVY_VERSION}_Linux-ARM64.tar.gz"
+    _serve_trivy(monkeypatch, asset, _tar_gz("NOT-trivy", b"x"))
+
+    assert installer.install_trivy(tmp_path) is False
+
+    assert list(tmp_path.iterdir()) == []
+    assert "trivy is missing from the archive" in capsys.readouterr().err
+
+
+def test_a_windows_zip_without_the_exe_is_a_failed_install(
+    monkeypatch, tmp_path, capsys
+):
+    """A zip without `trivy.exe` is reported, not raised as KeyError."""
+    _no_tool_installed(monkeypatch, "Windows", "AMD64")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("NOT-trivy.exe", b"MZ")
+    asset = f"trivy_{installer.TRIVY_VERSION}_windows-64bit.zip"
+    _serve_trivy(monkeypatch, asset, buffer.getvalue())
+
+    assert installer.install_trivy(tmp_path) is False
+
+    assert "trivy.exe is missing from the archive" in capsys.readouterr().err
+
+
+def test_a_corrupt_archive_fails_the_install(monkeypatch, tmp_path, capsys):
+    """A payload that is not an archive fails the install, not crashes."""
+    _no_tool_installed(monkeypatch, "Linux", "aarch64")
+    asset = f"trivy_{installer.TRIVY_VERSION}_Linux-ARM64.tar.gz"
+    _serve_trivy(monkeypatch, asset, b"not a tar archive")
+
+    failed = installer._install("Trivy", installer.install_trivy, tmp_path)
+
+    assert failed is False
+
+    assert "Trivy install failed" in capsys.readouterr().err
+
+
+def test_another_version_on_path_gets_the_pinned_one_beside_it(
+    monkeypatch, tmp_path, capsys
+):
+    """A 2.12.0 on PATH is not taken for the pinned 2.15.1."""
+    monkeypatch.setattr(installer.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(installer.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(
+        installer,
+        "tool_version",
+        lambda command: "Haskell Dockerfile Linter 2.12.0",
+    )
+    binary = b"#!/bin/sh\necho hadolint\n"
+    asset = "hadolint-linux-arm64"
+    tag = f"v{installer.HADOLINT_VERSION}"
+    checksums = f"{hashlib.sha256(binary).hexdigest()} *{asset}"
+    requested = _serve(
+        monkeypatch,
+        {
+            _url(asset, tag=tag): binary,
+            _url("checksums.sha256", tag=tag): checksums.encode(),
+        },
+    )
+
+    assert installer.install_hadolint(tmp_path) is True
+
+    assert requested, "the pinned build should have been downloaded"
+    assert (tmp_path / "hadolint").read_bytes() == binary
+    printed = capsys.readouterr().out
+    assert "2.12.0" in printed
+    assert installer.HADOLINT_VERSION in printed
+
+
+def test_pinned_version_on_path_is_not_downloaded(monkeypatch, tmp_path):
+    monkeypatch.setattr(installer.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(installer.platform, "machine", lambda: "aarch64")
+    pinned = installer.HADOLINT_VERSION
+    monkeypatch.setattr(
+        installer,
+        "tool_version",
+        lambda command: f"Haskell Dockerfile Linter {pinned}",
+    )
+    downloads = []
+    monkeypatch.setattr(
+        installer, "download_verified", lambda *args: downloads.append(args)
+    )
+
+    assert installer.install_hadolint(tmp_path) is True
+
+    assert downloads == []
+
+
+def test_names_version_needs_the_whole_version():
+    installed = "Haskell Dockerfile Linter 2.15.1"
+    newer = "Haskell Dockerfile Linter 2.15.10"
+    assert installer.names_version(installed, "2.15.1")
+    assert not installer.names_version(newer, "2.15.1")
+    assert not installer.names_version("", "2.15.1")
+
+
 def test_unsupported_arch_installs_nothing(monkeypatch, tmp_path, capsys):
     _no_tool_installed(monkeypatch, "Linux", "ppc64le")
 

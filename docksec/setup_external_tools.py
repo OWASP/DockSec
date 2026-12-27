@@ -10,6 +10,7 @@ import hashlib
 import io
 import os
 import platform
+import re
 import subprocess
 import sys
 import tarfile
@@ -66,14 +67,21 @@ def tool_version(command):
     return result.stdout.strip()
 
 
-def installed_version(target, name):
-    """The version of `name` already in `target`, or "" when it is not there.
+def names_version(line, pinned):
+    """Whether a version line names `pinned`, not a 2.15.10 for 2.15.1."""
+    pattern = rf"(?<![\d.]){re.escape(pinned)}(?![\d.])"
+    return re.search(pattern, line) is not None
 
-    A tool this installer put in a directory that is not on PATH yet answers
-    no to a PATH check, so every run downloaded and overwrote it again.
+
+def running_version(target, name):
+    """The version line of `name` in `target` or on PATH, else "".
+
+    A tool this installer put in a directory that is not on PATH yet answers no
+    to a PATH check, so `target` is asked first, by its full path.
     """
     binary = target / name
-    return tool_version(str(binary)) if binary.exists() else ""
+    in_target = tool_version(str(binary)) if binary.exists() else ""
+    return in_target or tool_version(name)
 
 
 def install_dir():
@@ -147,11 +155,15 @@ def _install(name, install, target):
     """Run one installer, reporting a failed download instead of a traceback.
 
     urllib.error.URLError and HTTPError are OSError subclasses, so this covers
-    a dead connection, a 404 and an unwritable directory alike.
+    a dead connection, a 404 and an unwritable directory alike. An archive that
+    is corrupt rather than missing a member raises outside OSError --
+    tarfile.TarError covers ReadError and CompressionError, and BadZipFile and
+    KeyError are separate -- so those are reported the same way rather than
+    crashing main and skipping the other tool.
     """
     try:
         return install(target)
-    except OSError as error:
+    except (OSError, tarfile.TarError, zipfile.BadZipFile, KeyError) as error:
         print(f"  error: {name} install failed: {error}", file=sys.stderr)
         return False
 
@@ -159,10 +171,15 @@ def _install(name, install, target):
 def install_hadolint(target):
     """Install Hadolint into `target` from a verified release."""
     name = "hadolint.exe" if get_os_type() == "windows" else "hadolint"
-    version = installed_version(target, name) or tool_version("hadolint")
-    if version:
-        print(f"Hadolint is already installed: {version}")
+    found = running_version(target, name)
+    if names_version(found, HADOLINT_VERSION):
+        print(f"Hadolint {found} is already installed")
         return True
+    if found:
+        print(
+            f"Hadolint {found} is installed but not {HADOLINT_VERSION}; "
+            f"installing {HADOLINT_VERSION} into {target}"
+        )
 
     machine = platform.machine().lower()
     asset = _HADOLINT_ASSET.get((get_os_type(), _ARCH_ALIAS.get(machine, "")))
@@ -190,10 +207,15 @@ def install_hadolint(target):
 def install_trivy(target):
     """Install Trivy from a verified release into `target`. Returns success."""
     name = "trivy.exe" if get_os_type() == "windows" else "trivy"
-    version = installed_version(target, name) or tool_version("trivy")
-    if version:
-        print(f"Trivy is already installed: {version}")
+    found = running_version(target, name)
+    if names_version(found, TRIVY_VERSION):
+        print(f"Trivy {found} is already installed")
         return True
+    if found:
+        print(
+            f"Trivy {found} is installed but not {TRIVY_VERSION}; "
+            f"installing {TRIVY_VERSION} into {target}"
+        )
 
     machine = platform.machine().lower()
     suffix = _TRIVY_ASSET.get((get_os_type(), _ARCH_ALIAS.get(machine, "")))
@@ -216,14 +238,27 @@ def install_trivy(target):
 
     if asset.endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            binary_name, data = "trivy.exe", archive.read("trivy.exe")
+            binary_name = "trivy.exe"
+            try:
+                data = archive.read(binary_name)
+            except KeyError:
+                print(
+                    f"  error: {binary_name} is missing from the archive",
+                    file=sys.stderr,
+                )
+                return False
     else:
         binary_name = "trivy"
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-            member = archive.extractfile(binary_name)
+            try:
+                member = archive.extractfile(binary_name)
+            except KeyError:
+                # extractfile raises for a name the archive does not hold; the
+                # None it returns is only for a member with no content.
+                member = None
             if member is None:
                 print(
-                    "  error: trivy is missing from the archive",
+                    f"  error: {binary_name} is missing from the archive",
                     file=sys.stderr,
                 )
                 return False
