@@ -207,7 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--image-only', action='store_true', help='Scan only the Docker image without Dockerfile analysis')
     parser.add_argument('--provider', choices=LLMProvider.values(),
                        help='LLM provider to use (default: openai, can also set LLM_PROVIDER env var)')
-    parser.add_argument('--model', help='Model name to use (e.g., gpt-4o, claude-haiku-4-5, gemini-3.8-flash, llama3.1)')
+    parser.add_argument('--model', help='Model name to use (e.g., gpt-6-luna, claude-haiku-4-5, gemini-3.8-flash, llama3.1)')
     parser.add_argument('--compact-output', action='store_true', help='Use compact output format (less verbose)')
     parser.add_argument('--severity', help='Comma-separated severity levels to scan for (default: CRITICAL,HIGH; or set DOCKSEC_DEFAULT_SEVERITY)')
     parser.add_argument('--fail-on', dest='fail_on', metavar='SEVERITY', help='Exit with code 1 if any finding is at or above this severity (CRITICAL, HIGH, MEDIUM, or LOW)')
@@ -1027,20 +1027,14 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
     should still deliver them when the optional analysis layer is unavailable.
     """
     from docksec import ai_analysis
-    from docksec.config_manager import get_config
-    from docksec.enums import LLMProvider
     from docksec.utils import CorrelatedAnalysis, get_llm
 
     try:
         llm = get_llm()
-        provider = get_config().llm_provider
-
-        # OpenAI needs json_mode for reliable structured output; the others do
-        # better with LangChain's default tool-calling path.
-        if provider == LLMProvider.OPENAI:
-            structured = llm.with_structured_output(CorrelatedAnalysis, method="json_mode")
-        else:
-            structured = llm.with_structured_output(CorrelatedAnalysis)
+        # LangChain's default sends the answer format with the request for every
+        # provider. OpenAI's json_mode does not, and it rejects a prompt that
+        # never mentions JSON.
+        structured = llm.with_structured_output(CorrelatedAnalysis)
 
         context = ai_analysis.build_context(
             file_content, file_type, results=results, compose_data=compose_data

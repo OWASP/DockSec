@@ -73,6 +73,19 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The default OpenAI model is now `gpt-6-luna`, replacing `gpt-4o`.** OpenAI
+  shuts down `gpt-4o` on 14 January 2027. DockSec keeps any model you chose
+  yourself with `--model`, `LLM_MODEL` or `.docksec.yml`, so change it if that is
+  `gpt-4o`. A model set directly in `DocksecConfig` is also no longer replaced
+  when the provider is not OpenAI. DockSec now sends `LLM_TEMPERATURE` only to
+  `gpt-3.5` and `gpt-4` models, because `gpt-6-luna` rejects any value except its
+  own default. (#362)
+
+- **AI analysis with OpenAI no longer fails with "messages must contain the word
+  'json'".** DockSec used an OpenAI mode that rejects a prompt without that word,
+  so the analysis only ran if the scanned file or its results contained it. It now
+  sends the answer format with the request instead. (#362)
+
 - **A Compose file with a top-level `include:` is no longer reported as a complete
   scan.** Included files are not scanned, and the scan now records a detection gap
   that names them. `--incomplete-policy fail` exits 3; the default policy still
