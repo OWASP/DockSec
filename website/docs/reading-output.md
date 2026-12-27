@@ -21,7 +21,10 @@ Security Score  28.6 / 100   POOR
 
 The score is deterministic and versioned (`score_version` in `--json`). The
 same inputs always produce the same number, because a score that drifts between
-identical runs cannot be defended in a CI gate or a compliance review.
+identical runs cannot be defended in a CI gate or a compliance review. Priority
+tiers are not a scoring input: EPSS and KEV annotation change the fix order
+below, never the score, so whether the KEV feed was reachable or served from
+cache cannot move the number.
 
 Read it as **exposure**, not as a grade on your work.
 

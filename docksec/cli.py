@@ -730,8 +730,11 @@ def main() -> None:
 
             # CISA KEV, after EPSS so a known-exploited CVE is forced to
             # Fix Now whatever its EPSS tier, and still after waivers and
-            # before scoring. Only the public feed is downloaded; nothing
-            # about the scan is sent. --no-kev disables it, --offline
+            # before scoring. Priority is not a scoring input (the
+            # calculator reads Severity and rule IDs only), so feed or
+            # cache state cannot move the score. Only the public feed is
+            # downloaded; nothing about the scan is sent. --no-kev
+            # disables it, --offline
             # restricts it to the cached feed, and --no-epss does not imply
             # it: confirmed exploitation is a separate signal from the
             # EPSS prediction, so each has its own switch.
