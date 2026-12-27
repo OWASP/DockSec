@@ -48,12 +48,12 @@ docker run --rm -v "$PWD":/work -w /work ghcr.io/owasp/docksec:latest Dockerfile
 The image is multi-arch (amd64, arm64), also published as `owasp/docksec`, and
 carries a build provenance attestation
 (`gh attestation verify oci://ghcr.io/owasp/docksec:latest --repo OWASP/DockSec`).
-Pin a version such as `ghcr.io/owasp/docksec:2026.12.25` in CI.
+Pin a version such as `ghcr.io/owasp/docksec:2026.12.26` in CI.
 
 Or add the GitHub Action:
 
 ```yaml
-- uses: OWASP/DockSec@v2026.12.25
+- uses: OWASP/DockSec@v2026.12.26
   with:
     dockerfile: Dockerfile
     scan_only: 'true'
@@ -70,6 +70,7 @@ docksec Dockerfile --scan-only --fail-on high      # exit 1 on HIGH or above, fo
 docksec Dockerfile --scan-only --sarif             # SARIF for GitHub Code Scanning
 docksec Dockerfile --scan-only --fix --dry-run     # preview the safe automatic fixes
 docksec -i myapp:latest --image-only --offline     # air-gapped, local Trivy DB only
+docksec --export-vex waivers.vex.json -i myapp:latest  # waivers as an OpenVEX document
 docksec doctor                                     # check the local setup
 docksec completion bash                            # shell completion (bash, zsh, fish)
 docksec Dockerfile --scan-only --audit-log audit.ndjson  # append-only audit evidence per scan run
@@ -89,8 +90,8 @@ Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-re
   how many findings each resolves. `--fix` applies the safe subset and keeps a
   `.bak`.
 - **Built for CI.** `--fail-on` exit codes, baseline mode that gates only on new
-  findings, waivers with a reason and an expiry, `--json`, SARIF and a
-  CycloneDX SBOM.
+  findings, waivers with a reason and an expiry, `--json`, SARIF, a CycloneDX
+  or SPDX SBOM, and an OpenVEX export of the waivers.
 - **Honest output.** A deterministic 0-100 score, and coverage notes that say
   what the scan could not check.
 - **Local first.** No telemetry. Secrets are redacted before anything reaches an

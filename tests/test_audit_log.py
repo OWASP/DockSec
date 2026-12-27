@@ -915,6 +915,44 @@ def test_print_config_schema_with_audit_log_writes_record(
     assert records[0]["error"] is None
 
 
+def test_export_vex_with_audit_log_writes_utility_record(
+    tmp_path, monkeypatch
+):
+    (tmp_path / ".docksec-ignore.yml").write_text(
+        "ignores:\n"
+        "  - id: CVE-2023-45853\n"
+        "    reason: zlib vendor fix pending\n"
+        "    expires: 2027-01-31\n"
+        "    justification: vulnerable_code_not_present\n",
+        encoding="utf-8",
+    )
+    audit_path = tmp_path / "audit.ndjson"
+    vex_path = tmp_path / "waivers.vex.json"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "docksec",
+            "--export-vex",
+            str(vex_path),
+            "-i",
+            "nginx:latest",
+            "--audit-log",
+            str(audit_path),
+        ],
+    )
+    main()
+    assert json.loads(vex_path.read_text(encoding="utf-8"))["statements"]
+    records = _read_records(audit_path)
+    assert len(records) == 1
+    assert records[0]["exit_code"] == 0
+    # A utility run, not a full scan that found nothing.
+    assert records[0]["scan_mode"] == "utility"
+    assert records[0]["completeness"]["complete"] is True
+    assert records[0]["error"] is None
+
+
 def test_build_record_coerces_and_validates_types():
     record = audit_log.build_record(
         version="test",

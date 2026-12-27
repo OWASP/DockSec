@@ -6,6 +6,14 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
+- **`--verify-images` checks who signed your base images.** It verifies the cosign
+  signature and SLSA provenance of every `FROM` image and of the `-i` image
+  against a `trust_policy` in `.docksec.yml`. A signer outside the policy is HIGH
+  (`image-unexpected-signer`) and an image with neither is MEDIUM
+  (`image-unsigned`). Both count for `--fail-on`, waivers and the score.
+  Expected signers for distroless and Chainguard images are built in. Off by
+  default, and it needs cosign. (#280)
+
 - **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
   Trivy, Hadolint, Docker, the AI provider, the results directory and the
   repository config files, with a fix for anything not OK. `--json` is available
@@ -33,10 +41,14 @@ All notable changes to DockSec are documented in this file.
   as `--provider` and the comma-separated `--format`, files and subcommands. See
   the CLI reference for how to install it. (#290)
 
-- **Shell completion for bash, zsh and fish.** `docksec completion bash|zsh|fish`
-  prints a script generated from the CLI parser. It completes flags, values such
-  as `--provider` and the comma-separated `--format`, files and subcommands. See
-  the CLI reference for how to install it. (#290)
+- **`--sbom-format {cyclonedx,spdx}` chooses the format `--sbom` writes.** `spdx`
+  writes an SPDX JSON document (`<image>.spdx.json`), also produced by Trivy. The
+  default stays CycloneDX, so existing runs do not change. Passing
+  `--sbom-format` without `--sbom` exits 2. (#254)
+
+- **Added Docker Compose security rules to the website.** All 17 rules now
+  have their own pages, with details on what they check, why they matter,
+  examples of risky configurations, and how to fix them. (#314)
 
 ### Removed
 
@@ -70,6 +82,25 @@ All notable changes to DockSec are documented in this file.
   also gains a GitHub Actions page with an example workflow. (#318)
 
 ### Fixed
+
+- **Findings without a severity rating are no longer dropped without a word.**
+  DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
+  score are listed in the priority tiers, and the completeness notes count all
+  of them, also in the HTML, PDF, JSON and Markdown reports. Add `UNKNOWN` to
+  `--severity` to list every one. The score and `--fail-on` are unchanged, and
+  `--update-baseline` leaves unrated findings out. (#274)
+
+- **`--baseline` no longer reports old findings as new when only the image tag or
+  a compose line number changed.** The image name, the OS version and the service
+  still count, so a finding in another image, OS release or service stays new.
+  **This accepts more than before:** a finding saved for one tag is now accepted
+  for every tag of that image on the same OS version, and a compose finding on
+  any line of its service. This also applies to files saved by older versions,
+  and DockSec prints a line when it reads one. New files have a `version` key. (#340)
+
+- **An invalid baseline file now exits 2 before the scan, with a message that
+  names the file.** It used to fail after the scan with an internal error and
+  exit 3. (#340)
 
 - **`docksec --compose` now honours `--offline` for every service.** Per-service
   scans ignored `--offline`, so Trivy updated its database and images missing
@@ -125,6 +156,15 @@ All notable changes to DockSec are documented in this file.
 - **Links and the demo GIF in the README were broken on the PyPI project page.**
   Relative links resolved against pypi.org, so all 9 now point at GitHub. The
   PyPI page shows the fix starting with the next release. (#326)
+
+## 2026.12.26
+
+### Changed
+
+- **DockSec `2026.12.26` is released, and `pyproject.toml`, the examples and
+  the website pin it.** The per-pull-request list for this release is in the
+  [v2026.12.26 release notes](https://github.com/OWASP/DockSec/releases/tag/v2026.12.26).
+  (#328, #368)
 
 ## 2026.12.25
 

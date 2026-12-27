@@ -37,6 +37,12 @@ docksec Dockerfile --scan-only --baseline .docksec-baseline.json --update-baseli
 docksec Dockerfile --scan-only --fail-on high --baseline .docksec-baseline.json
 ```
 
+Image tags and compose line numbers are not part of the comparison, so tagging
+every build differently does not make old findings count as new. The image name
+and the OS version are. Use one baseline file per image, and after a base image
+update (Debian 12.8 to 12.9, or 11 to 12) review the findings and save the
+baseline again.
+
 ## Committing the policy instead of the flags
 
 Repeating flags across pipelines drifts. A `.docksec.yml` at the repository root
@@ -104,9 +110,9 @@ score and its `score_version`, waivers and disabled rules that were applied
 (IDs and counts), the completeness status, and the exit code. With `--fix`
 it also records the files edited and the findings count before and after.
 Failed scans and `--fail-on` gate failures still append a record, as
-does `--print-config-schema` when combined with `--audit-log`; that
-record is marked `"scan_mode": "utility"` with a complete completeness
-status, since no scan ran. Each record also carries `findings_total`
+do `--print-config-schema` and `--export-vex` when combined with
+`--audit-log`; those records are marked `"scan_mode": "utility"` with a
+complete completeness status, since no scan ran. Each record also carries `findings_total`
 and an `error` category (`null` on success), and with `--fix` the
 `fix` object records its status, `dry_run`, files edited, findings
 before/after, `edits_applied` and the rules applied.
