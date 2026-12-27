@@ -78,6 +78,11 @@ All notable changes to DockSec are documented in this file.
   built but the container could not start. The line now stays as it is, the
   finding is listed under **Needs review**, and the re-scan still counts it. A
   Dockerfile without a `USER` line still gets a new user and a `USER` line. (#356)
+- **`--fix` no longer adds a placeholder `HEALTHCHECK`.** The inserted
+  `CMD [ -d /proc/1 ] || exit 1` only checked that PID 1 exists, yet the re-scan
+  counted DS026 as resolved. DS026 is now listed under **Needs review** in
+  `--fix` and `--fix --dry-run`, with a reminder to add a check of the
+  application's readiness, and the Dockerfile is left unchanged. (#360)
 
 - **Findings without a severity rating are no longer dropped without a word.**
   DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS

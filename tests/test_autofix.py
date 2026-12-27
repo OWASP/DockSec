@@ -146,25 +146,50 @@ class TestFixCommand(unittest.TestCase):
         self.assertEqual([edit["rule"] for edit in shown.args[2]], ["DS002"])
 
 
-class TestAddHealthcheck(unittest.TestCase):
-    def test_healthcheck_is_inserted_before_cmd(self):
-        lines = ["FROM alpine\n", "CMD [\"app\"]\n"]
-        result, _ = autofix._add_healthcheck(lines)
-        joined = "".join(result)
-        self.assertIn("HEALTHCHECK", joined)
-        self.assertLess(joined.index("HEALTHCHECK"), joined.index("CMD ["))
+class TestHealthcheckIsNotApplied(unittest.TestCase):
+    """DockSec cannot know what this service considers healthy. A generic
+    HEALTHCHECK would make DS026 pass while checking nothing useful, so the
+    rule stays a manual item instead (#360)."""
+
+    NO_HEALTHCHECK = "FROM alpine:3.20\nCMD [\"sleep\", \"infinity\"]\n"
+
+    def test_ds026_is_listed_for_review_not_applied(self):
+        applicable, needs_review = autofix.plan_edits(_plan(["DS026"]))
+        self.assertEqual(applicable, [])
+        self.assertEqual([edit["rule"] for edit in needs_review], ["DS026"])
+        self.assertIn("ready", needs_review[0]["reason"])
+
+    def test_fix_does_not_add_a_healthcheck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, self.NO_HEALTHCHECK)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS026"]))
+            self.assertEqual(result.applied, [])
+            self.assertFalse(result.changed)
+            self.assertEqual(Path(path).read_text(), self.NO_HEALTHCHECK)
+            self.assertIsNone(result.backup_path)
+            self.assertIn("DS026", [edit["rule"] for edit in result.skipped])
+
+    def test_dry_run_does_not_add_a_healthcheck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, self.NO_HEALTHCHECK)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS026"]), dry_run=True)
+            self.assertEqual(result.applied, [])
+            self.assertNotIn("HEALTHCHECK", result.new_content)
+            self.assertEqual(result.diff(), "")
 
     def test_existing_healthcheck_is_left_alone(self):
-        lines = ["FROM alpine\n", "HEALTHCHECK CMD true\n", "CMD [\"app\"]\n"]
-        result, description = autofix._add_healthcheck(lines)
-        self.assertEqual(result, lines)
-        self.assertIsNone(description)
-
-    def test_inserted_healthcheck_tells_the_user_to_replace_it(self):
-        """DockSec cannot know what this service considers healthy, so the
-        placeholder must say so rather than look authoritative."""
-        result, _ = autofix._add_healthcheck(["FROM alpine\n", "CMD [\"app\"]\n"])
-        self.assertIn("replace this", "".join(result).lower())
+        content = (
+            "FROM alpine:3.20\n"
+            "HEALTHCHECK CMD wget -qO- http://localhost:8080/health || exit 1\n"
+            "CMD [\"app\"]\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS002", "DS026"]))
+            self.assertEqual([edit["edit_kind"] for edit in result.applied], ["add_user"])
+            new_content = Path(path).read_text()
+            self.assertEqual(new_content.count("HEALTHCHECK"), 1)
+            self.assertIn("http://localhost:8080/health", new_content)
 
 
 class TestAptNoRecommends(unittest.TestCase):
@@ -265,7 +290,7 @@ class TestApplyToDockerfile(unittest.TestCase):
             self.assertEqual(Path(result.backup_path).read_text(), self.CONTENT)
 
     def test_applying_twice_is_a_no_op(self):
-        """Re-running must not stack duplicate USER or HEALTHCHECK lines."""
+        """Re-running must not stack duplicate USER lines."""
         with tempfile.TemporaryDirectory() as tmp:
             path = _write(tmp, self.CONTENT)
             autofix.apply_to_dockerfile(path, _plan(["DS002", "DS026"]))
