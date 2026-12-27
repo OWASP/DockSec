@@ -73,14 +73,17 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
-- **Compose services using `extends` are no longer evaluated as if no settings
-  were inherited.** DockSec does not resolve `extends` (same-file or
-  `extends.file`), so it previously reported misleading findings such as a
-  missing `read_only: true` on services that inherit it. Those services are now
-  skipped during Compose rule evaluation, recorded in `extended_services`, and
-  flagged with a `COMPOSE_EXTENDS_UNRESOLVED` detection gap.
-  `--incomplete-policy fail` exits 3; the default policy still only warns.
-  (#386)
+- **Compose services using `extends` are no longer evaluated against
+  absence-based rules as if no settings were inherited.** DockSec does not
+  resolve `extends` (same-file or `extends.file`), so it previously reported
+  misleading findings such as a missing `read_only: true` or default-network
+  segmentation on services that inherit them. Presence-based checks declared
+  directly on the service (e.g. `privileged: true`) still run, while
+  absence-based rules and the default-network segmentation check are skipped.
+  Those services are recorded in `extended_services` and flagged with a
+  `COMPOSE_EXTENDS_UNRESOLVED` detection gap. `--incomplete-policy fail` exits
+  3; the default policy still only warns. (#386)
+
 
 
 - **`--fix` no longer changes an explicit `USER root` or `USER 0`.** It used to

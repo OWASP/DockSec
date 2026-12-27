@@ -548,3 +548,52 @@ def test_cli_reports_extends_as_a_gap(tmp_path, mocker, capsys, policy, expected
     (gap,) = [g for g in completeness["gaps"] if g["code"] == "COMPOSE_EXTENDS_UNRESOLVED"]
     assert gap["impact"] == "detection"
     assert "app (base)" in gap["message"]
+
+
+
+def test_extends_suppresses_no_network_segmentation_finding(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+services:
+  app:
+    extends:
+      file: base.yml
+      service: base
+"""
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+    ids = {f["VulnerabilityID"] for f in findings}
+    assert "compose-no-network-segmentation" not in ids
+
+
+
+
+def test_extends_still_flags_explicit_privileged(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+        services:
+            base:
+                image: alpine:3.20
+                read_only: true
+            app:
+                extends:
+                    service: base
+                privileged: true
+        """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+
+    app_ids = {
+        f["VulnerabilityID"]
+        for f in findings
+        if f["Target"].startswith(f"{compose.name}:app:")
+    }
+    assert "compose-privileged" in app_ids
+    assert "compose-writable-root-fs" not in app_ids
+    assert any(s["service"] == "app" for s in scanner.extended_services)

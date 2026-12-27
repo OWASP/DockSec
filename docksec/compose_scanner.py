@@ -128,7 +128,7 @@ class ComposeScanner:
                 self._check_missing_healthcheck(service_name, service_config, service_line)
             
             
-        if all_services_default_network and services:
+        if all_services_default_network and services and not self.extended_services:
             self._add_finding(
                 "compose-no-network-segmentation", Severity.LOW, "No Network Segmentation",
                 "All services sit on the default network with no segmentation.",

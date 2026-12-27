@@ -208,7 +208,7 @@ def build(
         completeness.detection_gap(
             "COMPOSE_EXTENDS_UNRESOLVED",
             f"{len(extended_services)} compose service(s) use 'extends' "
-            f"({details}); DockSec does not resolve 'extends' so their rule checks were skipped.",
+            f"({details}); DockSec does not resolve 'extends' so absence-based rule checks were skipped.",
         )
 
 
