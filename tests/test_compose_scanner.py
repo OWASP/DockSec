@@ -542,3 +542,29 @@ def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
 def test_other_mounts_are_not_sensitive_host_mounts(tmp_path, volume):
     ids = _rule_ids(tmp_path, f"{{image: 'app:1', volumes: [{volume}]}}")
     assert not [i for i in ids if i.endswith("-mount")]
+
+
+@pytest.mark.parametrize("setting, rule_id", [
+    ("cap_add: [SYS_ADMIN]", "compose-dangerous-capabilities"),
+    ("cap_add: [CAP_SYS_ADMIN]", "compose-dangerous-capabilities"),
+    ("cap_add: [cap_net_admin]", "compose-dangerous-capabilities"),
+    ("security_opt: ['seccomp:unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['seccomp=unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['apparmor=unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['no-new-privileges:false']", "compose-no-new-privileges"),
+    ("security_opt: ['no-new-privileges=false']", "compose-no-new-privileges"),
+])
+def test_every_spelling_of_an_option_is_found(tmp_path, setting, rule_id):
+    """Only one spelling was compared, so the others could pass (#403)."""
+    assert rule_id in _rule_ids(tmp_path, f"{{image: 'app:1', {setting}}}")
+
+
+@pytest.mark.parametrize("setting, rule_id", [
+    ("cap_add: [CAP_NET_BIND_SERVICE]", "compose-dangerous-capabilities"),
+    ("security_opt: ['seccomp=./profile.json']", "compose-disabled-security-opt"),
+    ("security_opt: ['no-new-privileges:true']", "compose-no-new-privileges"),
+    ("security_opt: ['no-new-privileges=true']", "compose-no-new-privileges"),
+    ("security_opt: [no-new-privileges]", "compose-no-new-privileges"),
+])
+def test_safe_options_are_not_reported(tmp_path, setting, rule_id):
+    assert rule_id not in _rule_ids(tmp_path, f"{{image: 'app:1', {setting}}}")
