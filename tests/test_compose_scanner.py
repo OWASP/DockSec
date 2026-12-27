@@ -519,6 +519,8 @@ def _rule_ids(tmp_path, service_yaml):
     ("{type: bind, source: /, target: /host}", "compose-sensitive-host-mount"),
     ("{type: bind, source: /etc, target: /e, read_only: true}", "compose-sensitive-host-mount"),
     ("/etc/:/e", "compose-sensitive-host-mount"),
+    ("/run:/r", "compose-sensitive-host-mount"),
+    ("{type: bind, source: /run/, target: /r}", "compose-sensitive-host-mount"),
     ("/var/run/docker.sock:/s", "compose-docker-socket-mount"),
     ("/run/docker.sock:/s", "compose-docker-socket-mount"),
     ("{type: bind, source: /run/docker.sock, target: /s}", "compose-docker-socket-mount"),
@@ -537,7 +539,9 @@ def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
     "/etc",
     "./etc:/etc",
     "/srv/data:/data",
+    "/srv/run:/r",
     "{type: bind, source: /etcetera, target: /e}",
+    "{type: bind, source: /running, target: /r}",
 ])
 def test_other_mounts_are_not_sensitive_host_mounts(tmp_path, volume):
     ids = _rule_ids(tmp_path, f"{{image: 'app:1', volumes: [{volume}]}}")

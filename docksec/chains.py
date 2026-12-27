@@ -24,9 +24,9 @@ from docksec.enums import Severity
 
 # Sensitive host paths that expose host credentials, configuration, or kernel
 # interfaces when bind-mounted into a container. "/" matches only the root mount
-# itself; the others also match subpaths (except /var/run/docker.sock, which is
+# itself; the others also match subpaths (except the Docker socket, which is
 # handled separately by chain-exposed-escape-path).
-SENSITIVE_HOST_PREFIXES = ("/etc", "/root", "/var/run", "/proc", "/sys")
+SENSITIVE_HOST_PREFIXES = ("/etc", "/root", "/run", "/var/run", "/proc", "/sys")
 
 # Ports whose exposure means the service speaks a protocol worth attacking
 # directly: databases, caches, brokers, admin interfaces.
@@ -168,9 +168,9 @@ def _normalize_posix_path(path: str) -> str:
 def _is_sensitive_host_path(source: str) -> bool:
     """Return True for sensitive host paths, excluding the Docker socket."""
     normalized = _normalize_posix_path(source)
-    # Docker socket mounts fall under /var/run, but chain-exposed-escape-path
-    # already covers them on internet-facing services.
-    if normalized == "/var/run/docker.sock" or normalized.startswith("/var/run/docker.sock/"):
+    # Docker socket mounts fall under /run or /var/run, but
+    # chain-exposed-escape-path already covers them on internet-facing services.
+    if (normalized.removeprefix("/var") + "/").startswith("/run/docker.sock/"):
         return False
     if normalized == "/":
         return True
