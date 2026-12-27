@@ -117,6 +117,13 @@ All notable changes to DockSec are documented in this file.
   any line of its service. This also applies to files saved by older versions,
   and DockSec prints a line when it reads one. New files have a `version` key. (#340)
 
+- **A committed `--baseline` file now works for Dockerfile findings on other
+  machines and in CI.** The file held the absolute path of the Dockerfile, so in
+  any other folder every old finding counted as new. The path is now stored
+  relative to the baseline file. Existing files keep working in the folder where
+  they were saved. Save them again with `--update-baseline` to use them elsewhere.
+  (#415)
+
 - **An invalid baseline file now exits 2 before the scan, with a message that
   names the file.** It used to fail after the scan with an internal error and
   exit 3. (#340)

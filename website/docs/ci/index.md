@@ -43,6 +43,10 @@ and the OS version are. Use one baseline file per image, and after a base image
 update (Debian 12.8 to 12.9, or 11 to 12) review the findings and save the
 baseline again.
 
+Dockerfile paths are stored relative to the baseline file, so a committed
+baseline works on every machine and in CI. If you move the baseline file or the
+Dockerfile, save the baseline again.
+
 ## Committing the policy instead of the flags
 
 Repeating flags across pipelines drifts. A `.docksec.yml` at the repository root
