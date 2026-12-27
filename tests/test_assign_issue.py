@@ -5,12 +5,11 @@ rules that decide what the bots do with what they read.
 """
 
 import importlib.util
+import re
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-
-from ruamel.yaml import YAML
 
 SCRIPTS = Path(__file__).parent.parent / ".github" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -88,10 +87,10 @@ class StaleWorkflowTests(unittest.TestCase):
     """The stale workflow must not close issues the bot still offers."""
 
     def test_claimable_labels_are_exempt_from_stale(self):
-        workflow = YAML(typ="safe").load(SCRIPTS.parent / "workflows" / "stale.yml")
-        steps = workflow["jobs"]["stale"]["steps"]
-        options = next(s["with"] for s in steps if s.get("uses", "").startswith("actions/stale@"))
-        exempt = {label.strip() for label in options["exempt-issue-labels"].split(",")}
+        workflow = (SCRIPTS.parent / "workflows" / "stale.yml").read_text(encoding="utf-8")
+        match = re.search(r"^\s*exempt-issue-labels:(.*)$", workflow, re.MULTILINE)
+        self.assertIsNotNone(match, "stale.yml has no exempt-issue-labels line")
+        exempt = {label.strip() for label in match.group(1).split(",")}
         self.assertEqual(assign.OPEN_LABELS - exempt, set())
 
 
