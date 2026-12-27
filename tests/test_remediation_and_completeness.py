@@ -70,6 +70,32 @@ class TestUpgradeCommands(unittest.TestCase):
         self.assertIn("1.1.1w", command)
 
 
+class TestPackageManagerHint(unittest.TestCase):
+    def test_the_detected_os_decides_and_not_the_image_name(self):
+        cases = {
+            "payment-adapter:1.4 (alpine 3.22.8)": "apk add --no-cache",
+            "web (payment-adapter:1.4 (alpine 3.22.8))": "apk add --no-cache",
+            "debian-mirror:2 (alpine 3.22.8)": "apk add --no-cache",
+            "captcha:1 (redhat 9.4)": "yum update -y",
+            "amazonlinux:2023 (amazon 2023.5 (Amazon Linux))": "yum update -y",
+            "python:3.12-slim (debian 12.4)": "apt-get install",
+            # No command is known for this family, so none is guessed.
+            "node-tools:1 (opensuse-leap 15.6)": "upgrade ",
+            "adapter/package-lock.json": "npm install",
+            "alpine-ski/requirements.txt": "pip install",
+            "adapter (Node.js)": "npm install",
+            "adapter (app/requirements.txt)": "pip install",
+        }
+        for target, command in cases.items():
+            with self.subTest(target=target):
+                plan = build_plan([{
+                    "VulnerabilityID": "CVE-1", "Severity": "HIGH", "PkgName": "busybox",
+                    "InstalledVersion": "1.37.0-r12", "FixedVersion": "1.37.0-r13",
+                    "Target": target,
+                }])
+                self.assertTrue(plan.package_upgrades[0]["command"].startswith(command))
+
+
 class TestFixPlan(unittest.TestCase):
     def test_one_command_per_package_not_per_cve(self):
         """Eight CVEs against tar produced eight `npm install tar@...` lines."""
