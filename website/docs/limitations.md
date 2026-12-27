@@ -23,6 +23,17 @@ Exploit chain detection reasons over a Docker Compose topology. It does not
 cover Kubernetes manifests, Helm charts, or chains spanning a Dockerfile and a
 Compose file. A single-service Compose file has no cross-service chain to find.
 
+## Compose extends is not resolved
+
+DockSec reads each Compose service as written in the YAML file and does not
+resolve `extends` (same-file or `extends.file`). Because inherited settings
+such as `read_only: true` are not merged, DockSec skips Compose rule evaluation
+for any service that uses `extends` instead of reporting findings that may be
+wrong. Those services are recorded in `extended_services` and flagged with a
+`COMPOSE_EXTENDS_UNRESOLVED` detection gap so the scan does not appear fully
+evaluated.
+
+
 ## Offline mode has a precondition
 
 `--offline` uses the Trivy database already on disk and skips the update. There

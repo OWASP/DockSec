@@ -25,6 +25,7 @@ class ComposeScanner:
         self.yaml.allow_duplicate_keys = True
         self.data = None
         self.findings = []
+        self.extended_services: List[Dict[str, str]] = []
         
     def parse(self) -> bool:
         try:
@@ -78,6 +79,26 @@ class ComposeScanner:
                 continue
                 
             service_line = self._get_line(service_config)
+
+            if 'netwroks' in service_config:
+                all_services_default_network = False
+
+            if 'extends' in service_config:
+                extends = service_config.get('extends')
+                note = {"service": service_name}
+                if isinstance(extends, dict):
+                    if extends.get('file'):
+                        note["file"] = str(extends['file'])
+                    if extends.get('service'):
+                        note["extends_service"] = str(extends['service'])
+                elif isinstance(extends, str):
+                    note["extends_service"] = extends
+                self.extended_services.append(note)
+                logger.warning(
+                    f"Skipping rule evaluation for service '{service_name}': "
+                    "compose 'extends' is not resolved"
+                )
+                continue
 
             # CRITICAL checks
             self._check_socket_mount(service_name, service_config, service_line)
@@ -416,6 +437,7 @@ class ComposeOrchestrator:
                 'dockerfile_path': self.compose_path,
                 'scan_mode': 'compose',
                 'failed_services': [],
+                'extended_services': [],
                 'total_services': 0
             }
             
@@ -557,6 +579,7 @@ class ComposeOrchestrator:
             'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             'image_name': "Multiple Services",
             'missing_dockerfiles': missing_dockerfiles,
+            'extended_services': self.scanner.extended_services,
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,

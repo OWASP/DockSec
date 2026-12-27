@@ -378,3 +378,65 @@ def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
     reasons = {entry['service']: entry['reason'] for entry in results['failed_services']}
     assert set(reasons) == {'web', 'db'}
     assert all('--offline forbids pulling' in r for r in reasons.values())
+
+
+
+def test_extends_same_file_skips_false_read_only_finding(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+            """
+            services:
+                base:
+                    image: alpine:3.20
+                    read_only: true
+                app:
+                    extends:
+                        service: base
+            """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+
+    app_findings = [f for f in findings if f["Target"].startswith(f"{compose.name}:app:")]
+    assert app_findings == []
+    assert any(s["service"] == "app" and s.get("extends_service") == "base" for s in scanner.extended_services)
+
+
+def test_extends_with_file_recorded_as_gap(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+        services:
+            app:
+                extends:
+                    file: base.yml
+                    service: base
+        """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+
+    assert [f for f in findings if f["Target"].startswith(f"{compose.name}:app:")] == []
+    assert scanner.extended_services == [
+        {"service": "app", "file": "base.yml", "extends_service": "base"}
+    ]
+
+
+def test_service_without_extends_still_flags_missing_read_only(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+        services:
+            app:
+                image: alpine:3.20
+        """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+
+    rule_ids = [f["VulnerabilityID"] for f in findings if f["Target"].startswith(f"{compose.name}:app:")]
+    assert "compose-writable-root-fs" in rule_ids
+    assert scanner.extended_services == []
