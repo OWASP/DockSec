@@ -6,6 +6,14 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
+- **`--verify-images` checks who signed your base images.** It verifies the cosign
+  signature and SLSA provenance of every `FROM` image and of the `-i` image
+  against a `trust_policy` in `.docksec.yml`. A signer outside the policy is HIGH
+  (`image-unexpected-signer`) and an image with neither is MEDIUM
+  (`image-unsigned`). Both count for `--fail-on`, waivers and the score.
+  Expected signers for distroless and Chainguard images are built in. Off by
+  default, and it needs cosign. (#280)
+
 - **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
   Trivy, Hadolint, Docker, the AI provider, the results directory and the
   repository config files, with a fix for anything not OK. `--json` is available
