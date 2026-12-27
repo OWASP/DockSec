@@ -90,3 +90,34 @@ def test_report_results_lists_written_formats():
     assert "JSON" in rendered and "PDF" in rendered
     assert "CSV" not in rendered  # empty path is not listed
     assert "/tmp/out" in rendered
+
+
+def test_fix_plan_names_the_image_of_each_command_in_compose_runs():
+    """The same package can need a different version in each image (#388)."""
+    from docksec.remediation import build_plan
+
+    def vuln(image, fixed):
+        return {
+            "VulnerabilityID": "CVE-0000-0001", "PkgName": "busybox",
+            "InstalledVersion": "1.37.0-r31", "FixedVersion": fixed,
+            "Severity": "HIGH", "Target": f"svc ({image} (alpine))", "Image": image,
+        }
+
+    text = _capture(output.fix_plan, build_plan([
+        vuln("umami:latest", "1.37.0-r35"), vuln("postgres:15-alpine", "1.38.0-r12"),
+    ]))
+    assert "apk add --no-cache busybox=1.37.0-r35  (umami:latest)" in text
+    assert "apk add --no-cache busybox=1.38.0-r12  (postgres:15-alpine)" in text
+
+
+def test_fix_plan_names_no_image_for_a_single_image_scan():
+    from docksec.remediation import build_plan
+
+    finding = {
+        "VulnerabilityID": "CVE-0000-0001", "PkgName": "busybox",
+        "InstalledVersion": "1.37.0-r31", "FixedVersion": "1.37.0-r35",
+        "Severity": "HIGH", "Target": "alpine:3.21 (alpine 3.21.3)",
+    }
+    text = _capture(output.fix_plan, build_plan([finding]))
+    command_line = next(line for line in text.splitlines() if "apk add" in line)
+    assert command_line.strip() == "> apk add --no-cache busybox=1.37.0-r35"

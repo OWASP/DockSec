@@ -525,9 +525,11 @@ class ComposeOrchestrator:
                     if res['image_scan']['output']:
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
-                        # Tag findings with service name
+                        # Tag findings with service name, and with the image so
+                        # the fix plan keeps each image's upgrades apart (#388)
                         for f in res['json_data']:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
+                            f['Image'] = image_name
                         all_findings.extend(res['json_data'])
                 else:
                     # Both
@@ -554,6 +556,7 @@ class ComposeOrchestrator:
                     if res.get('json_data'):
                         for f in res['json_data']:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
+                            f['Image'] = image_name
                         all_findings.extend(res['json_data'])
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")

@@ -86,6 +86,14 @@ Fix commands
       Fix Now  CRITICAL - 3.5.1 -> 3.5.7  (CVE-2025-15467, +6)
 ```
 
+In a `--compose` run each command names the image it is for, because two
+images can need different versions of the same package:
+
+```text
+  > apk add --no-cache busybox=1.36.1-r31  (alpine:3.20.0)
+  > apk add --no-cache busybox=1.37.0-r24  (alpine:3.22.0)
+```
+
 The block ends with an explicit completion claim:
 
 ```text
