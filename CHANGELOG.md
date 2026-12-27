@@ -58,6 +58,13 @@ All notable changes to DockSec are documented in this file.
 
 ### Changed
 
+- **The external scanner installer downloads pinned Trivy and Hadolint
+  releases instead of installing them with `apt-get`, so it no longer needs
+  root.** Every download is checked against the sha256 published with the
+  release, a tool that fails to install now exits non-zero instead of
+  reporting success, and on Windows the binary is `hadolint.exe` with a
+  `setx` PATH hint rather than a bash one. (#304)
+
 - **`setuptools` is no longer a runtime dependency, and `requirements.txt` is
   removed.** `pyproject.toml` is now the only dependency list. When installing
   from a source checkout, use `pip install .[ai]` instead of `pip install -r
