@@ -626,6 +626,315 @@ class TestAIDockerfileChecks(unittest.TestCase):
             [(AI_UNVERIFIED_DOWNLOAD_RULE, 2)],
         )
 
+    def test_scan_dockerfile_findings_reports_unreadable_file_error(self):
+        from unittest.mock import patch
+        from docksec.findings import scan_dockerfile_findings
+
+        with (
+            patch("docksec.findings.run_hadolint", return_value=(True, [], None)),
+            patch("docksec.findings.run_trivy_config", return_value=(True, [], None)),
+        ):
+            findings, errors = scan_dockerfile_findings(
+                "/nonexistent/docksec/Dockerfile"
+            )
+        self.assertEqual(findings, [])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Could not read Dockerfile for AI checks", errors[0])
+
+    def test_multiple_unverified_downloads_in_single_run_emit_separate_findings(self):
+        dockerfile = (
+            "FROM python:3.12-slim\n"
+            f"RUN curl -fsSL {self._HF_BASE}/org/a/resolve/main/a.safetensors -o /models/a.safetensors "
+            f"&& curl -fsSL {self._HF_BASE}/org/b/resolve/main/b.safetensors -o /models/b.safetensors\n"
+        )
+        findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+        self.assertEqual(
+            [f["VulnerabilityID"] for f in findings],
+            [AI_UNVERIFIED_DOWNLOAD_RULE, AI_UNVERIFIED_DOWNLOAD_RULE],
+        )
+
+    def test_checksum_ordering_and_target_matching_edge_cases(self):
+        sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        must_flag = [
+            # Checksum before download must not verify a later download.
+            (
+                f"RUN echo '{sha}  /models/m.safetensors' | sha256sum -c - "
+                f"&& curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors -o /models/m.safetensors"
+            ),
+            # Unrelated manifest in /tmp does not verify /models/m.safetensors.
+            (
+                f"RUN curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors -o /models/m.safetensors "
+                "&& sha256sum -c /tmp/other.sha256"
+            ),
+            # Second download without matching checksum is still flagged.
+            (
+                f"RUN curl -fsSL {self._HF_BASE}/org/a/resolve/main/a.safetensors -o /models/a.safetensors "
+                f"&& echo '{sha}  /models/a.safetensors' | sha256sum -c - "
+                f"&& curl -fsSL {self._HF_BASE}/org/b/resolve/main/b.safetensors -o /models/b.safetensors"
+            ),
+            # Commented-out checksum does not verify.
+            (
+                f"RUN curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors -o /models/m.safetensors "
+                "# && sha256sum -c /models/SHA256SUMS"
+            ),
+            # Subshell cd must not leak outer cwd.
+            (
+                f"RUN cd /models && (cd /tmp && curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "-o m.safetensors) && sha256sum -c /models/SHA256SUMS"
+            ),
+            # Non-model file inline checksum under --local-dir must not clear hf download.
+            (
+                "RUN huggingface-cli download org/model --local-dir /models "
+                f"&& echo '{sha}  /models/README.md' | sha256sum -c -"
+            ),
+            # Parent/root --local-dir must not match arbitrary paths.
+            (
+                "RUN huggingface-cli download org/model --local-dir / "
+                f"&& echo '{sha}  /models/model.safetensors' | sha256sum -c -"
+            ),
+            (
+                "RUN huggingface-cli download org/model --local-dir .. "
+                f"&& echo '{sha}  ../model.safetensors' | sha256sum -c -"
+            ),
+        ]
+        for line in must_flag:
+            with self.subTest(must_flag=line):
+                dockerfile = f"FROM python:3.12-slim\n{line}\n"
+                findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+                self.assertEqual(
+                    [f["VulnerabilityID"] for f in findings],
+                    [AI_UNVERIFIED_DOWNLOAD_RULE],
+                )
+
+        must_pass = [
+            (
+                f"RUN cd /models && curl -fsSLO {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                f"&& echo '{sha}  m.safetensors' | sha256sum -c -"
+            ),
+            (
+                f"RUN cd /models && curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "-o m.safetensors && sha256sum -c SHA256SUMS"
+            ),
+            (
+                f"RUN wget -qO /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -c -"
+            ),
+            (
+                f"RUN wget -P /models {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -c -"
+            ),
+            (
+                "RUN huggingface-cli download org/model --local-dir /models "
+                f"&& echo '{sha}  /models/model.safetensors' | sha256sum -c -"
+            ),
+        ]
+        for line in must_pass:
+            with self.subTest(must_pass=line):
+                dockerfile = f"FROM python:3.12-slim\n{line}\n"
+                findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+                self.assertEqual(findings, [])
+
+    def test_brace_groups_inline_stdin_and_curl_option_edge_cases(self):
+        sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        must_flag = [
+            # Brace group { cd /tmp; ...; } must not leak outer /models cwd.
+            (
+                f"RUN cd /models && {{ cd /tmp; curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "-o m.safetensors; } && sha256sum -c /models/SHA256SUMS"
+            ),
+            # echo ... | sha256sum -c /tmp/other.sha256 ignores stdin, so m.safetensors is unverified.
+            (
+                f"RUN curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors -o /models/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -c /tmp/other.sha256"
+            ),
+            # Redirections (2>&1, > /dev/null) and b2sum -l 256 must not be treated as manifest paths in cwd.
+            (
+                f"RUN curl -fsSLO {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "&& sha256sum -c /tmp/other.sha256 2>&1"
+            ),
+            (
+                f"RUN cd /models && curl -fsSLO {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "&& sha256sum -c /tmp/other.sha256 > /dev/null"
+            ),
+            (
+                f"RUN curl -fsSLO {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "&& b2sum -l 256 -c /tmp/other.sha256"
+            ),
+            # Uppercase -C is not --check, and -cMANIFEST is not stdin.
+            (
+                f"RUN curl -fsSLO {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                f"&& echo '{sha}  m.safetensors' | sha256sum -C -"
+            ),
+            (
+                f"RUN curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors -o /models/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -cMANIFEST"
+            ),
+            # Bundled -cl 256 (b2sum) and -ca 256 (shasum) must not fabricate cwd manifest paths.
+            (
+                f"RUN cd /models && curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "-o /models/m.safetensors && b2sum -cl 256 /tmp/other.sha256"
+            ),
+            (
+                f"RUN cd /models && curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "-o /models/m.safetensors && shasum -ca 256 /tmp/other.sha256"
+            ),
+            # curl -fsSLOo /tmp/evil.safetensors writes to /tmp, not /models/m.safetensors.
+            (
+                f"RUN cd /models && curl -fsSLOo /tmp/evil.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "&& sha256sum -c /models/SHA256SUMS"
+            ),
+            # Quoted operators inside -H or echo must not be split into fake checksum steps.
+            (
+                f'RUN curl -fsSL -o /models/m.safetensors -H "X-Note: a; sha256sum -c /models/SHA256SUMS" '
+                f"{self._HF_BASE}/org/m/resolve/main/m.safetensors"
+            ),
+            (
+                f"RUN curl -fsSL -o /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                '&& echo "foo && sha256sum -c /models/SHA256SUMS"'
+            ),
+            # curl --output-dir writes outside cwd, so cwd manifest must not verify it.
+            (
+                f"RUN cd /models && curl --output-dir /tmp -O {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "&& sha256sum -c /models/SHA256SUMS"
+            ),
+            # curl --url=<url> must still be detected as an unverified model download.
+            (
+                f"RUN curl --url={self._HF_BASE}/org/m/resolve/main/m.safetensors -o /tmp/m.safetensors"
+            ),
+            # Checksum failure swallowed by || true must not count as verified.
+            (
+                f"RUN curl -fsSL -o /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "&& sha256sum -c /models/SHA256SUMS || true"
+            ),
+            (
+                f"RUN curl -fsSL -o /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -c - || true"
+            ),
+            # Wrapped, conditional, and piped curl calls must still be detected.
+            (
+                f"RUN if true; then curl -fsSL -o /tmp/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors; fi"
+            ),
+            (
+                f"RUN timeout 60 curl -fsSL -o /tmp/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors"
+            ),
+            (
+                f"RUN env curl -fsSL -o /tmp/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors"
+            ),
+            # Manifest checksum piped to cat/true discards exit code in /bin/sh.
+            (
+                f"RUN curl -fsSL -o /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "&& sha256sum -c /models/SHA256SUMS | cat"
+            ),
+            (
+                f"RUN curl -fsSL -o /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "&& sha256sum -c /models/SHA256SUMS | true"
+            ),
+        ]
+        for line in must_flag:
+            with self.subTest(must_flag=line):
+                dockerfile = f"FROM python:3.12-slim\n{line}\n"
+                findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+                self.assertEqual(
+                    [f["VulnerabilityID"] for f in findings],
+                    [AI_UNVERIFIED_DOWNLOAD_RULE],
+                )
+
+        must_pass = [
+            # Attached manifest without slash/dot and clustered flags before path.
+            (
+                f"RUN cd /models && curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "-o /models/m.safetensors && sha256sum -cSHA256SUMS"
+            ),
+            (
+                f"RUN curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "-o /models/m.safetensors && sha256sum -cs/models/SHA256SUMS"
+            ),
+            # curl proxy/header URLs and -OO must not shift URL-to-output pairing.
+            (
+                f"RUN curl -fsSL -x {'http'}://proxy.internal:8080 -H 'Referer: {self._EXAMPLE_BASE}' "
+                f"{self._HF_BASE}/org/m/resolve/main/m.safetensors -o /models/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -c -"
+            ),
+            (
+                f"RUN curl -fsSL -OO {self._HF_BASE}/org/a/resolve/main/a.safetensors "
+                f"{self._HF_BASE}/org/b/resolve/main/b.safetensors "
+                f"&& echo '{sha}  a.safetensors' | sha256sum -c - "
+                f"&& echo '{sha}  b.safetensors' | sha256sum -c -"
+            ),
+            # Command substitution $(...) must not reset cwd.
+            (
+                f"RUN cd /models && EXPECTED=$(cat /tmp/hash) "
+                f"&& curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors -o m.safetensors "
+                '&& echo "$EXPECTED  m.safetensors" | sha256sum -c -'
+            ),
+            # --local-dir . with relative cwd matches relative model file and manifest.
+            (
+                "RUN huggingface-cli download org/model --local-dir . "
+                f"&& echo '{sha}  model.safetensors' | sha256sum -c -"
+            ),
+            (
+                "RUN huggingface-cli download org/model --local-dir . "
+                "&& sha256sum -c SHA256SUMS"
+            ),
+            # Clustered inline checksum flags (-cw -) and attached curl/wget value opts.
+            (
+                f"RUN curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors -o /models/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -cw -"
+            ),
+            (
+                f"RUN curl -XPOST -x{'http'}://proxy:8080 -o /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -c -"
+            ),
+            (
+                f'RUN wget --header="Referer: {self._HF_BASE}/org/x/resolve/main/x.safetensors" '
+                f"{self._EXAMPLE_BASE}/readme.txt"
+            ),
+            (
+                f"RUN wget -UOPERA {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                f"&& echo '{sha}  m.safetensors' | sha256sum -c -"
+            ),
+            # Clustered curl short flags with value opts not at index 0 (-fsSLXPOST, -fsSLx, -fsSLH, -fsSLOo).
+            (
+                f"RUN curl -fsSLXPOST -o /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -c -"
+            ),
+            (
+                f"RUN curl -fsSLx {'http'}://proxy:8080 -o /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -c -"
+            ),
+            (
+                f'RUN curl -fsSLH"X-Foo: bar" -o /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors '
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -c -"
+            ),
+            (
+                f"RUN curl -fsSLOo /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                f"&& echo '{sha}  /models/m.safetensors' | sha256sum -c -"
+            ),
+            # Valid bundled b2sum -cl256 / shasum -ca256 targeting the download directory.
+            (
+                f"RUN cd /models && curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "-o /models/m.safetensors && b2sum -cl256 /models/BLAKE2SUMS"
+            ),
+            (
+                f"RUN cd /models && curl -fsSL {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "-o /models/m.safetensors && shasum -ca256 /models/SHA256SUMS"
+            ),
+            # wget with -U curl must still be parsed as wget, and curl --output-dir matching manifest passes.
+            (
+                f"RUN wget -U curl -O /models/m.safetensors {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "&& sha256sum -c /models/SHA256SUMS"
+            ),
+            (
+                f"RUN curl --output-dir=/models -O {self._HF_BASE}/org/m/resolve/main/m.safetensors "
+                "&& sha256sum -c /models/SHA256SUMS"
+            ),
+        ]
+        for line in must_pass:
+            with self.subTest(must_pass=line):
+                dockerfile = f"FROM python:3.12-slim\n{line}\n"
+                findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+                self.assertEqual(findings, [])
+
 
 if __name__ == "__main__":
     unittest.main()
