@@ -10,6 +10,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from ruamel.yaml import YAML
+
 SCRIPTS = Path(__file__).parent.parent / ".github" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
@@ -80,6 +82,16 @@ class StaleTests(unittest.TestCase):
     def test_a_comment_from_the_assignee_resets_the_clock(self):
         recent = T0 + timedelta(days=12)
         self.assertIsNone(assign.stale_action(T0, recent, False, T0 + timedelta(days=15)))
+
+
+class StaleWorkflowTests(unittest.TestCase):
+    """The stale workflow must not close issues the bot still offers."""
+
+    def test_claimable_labels_are_exempt_from_stale(self):
+        workflow = YAML(typ="safe").load(SCRIPTS.parent / "workflows" / "stale.yml")
+        options = workflow["jobs"]["stale"]["steps"][0]["with"]
+        exempt = {label.strip() for label in options["exempt-issue-labels"].split(",")}
+        self.assertEqual(assign.OPEN_LABELS - exempt, set())
 
 
 class PullRequestLinkTests(unittest.TestCase):
