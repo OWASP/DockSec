@@ -398,7 +398,7 @@ _CHECKSUM_TOOLS = frozenset(
 _CHECKSUM_SHORT_FLAGS = frozenset("bcqstwzUp0")
 _REDIR_OP_ONLY_RE = re.compile(r"^(?:[0-9]+)?(?:>>|>|<<|<|&>|&>>)$")
 _INLINE_CHECKSUM_ECHO_RE = re.compile(
-    r"""\becho\s+['"]?\s*(?:[0-9a-fA-F]{32,128}|\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*))\s+\*?([^\s'"|&;]+)['"]?\s*\|\s*(?:\S+/)?(?:sha256sum|sha512sum|sha1sum|md5sum|b2sum|shasum)\b[^;&|\n]*?(?:-[bcqstwzUp0]*c[bcqstwzUp0]*|--check)(?:\s+(?:-[a-zA-Z0-9-]+|--[a-zA-Z0-9-]+(?:=\S+)?|(?:(?<=-a\s)|(?<=--algorithm\s)|(?<=-l\s)|(?<=--length\s))\d+))*(?:\s+(?:['"]?(?:-|\/dev\/stdin)['"]?))?\s*$"""
+    r"""\becho\s+['"]?\s*(?:[0-9a-fA-F]{32,128}|\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*))\s+\*?([^\s'"|&;]+)['"]?\s*\|\s*(?:\S+/)?(?:sha256sum|sha512sum|sha1sum|md5sum|b2sum|shasum)\b[^;&|\n]*?(?:-[bcqstwzUp0]*c[bcqstwzUp0]*|--check)(?:\s+(?:-[a-zA-Z0-9][a-zA-Z0-9-]*|--[a-zA-Z0-9][a-zA-Z0-9-]*(?:=\S+)?|(?:(?<=-a\s)|(?<=--algorithm\s)|(?<=-l\s)|(?<=--length\s))\d+))*(?:\s+(?:['"]?(?:-|\/dev\/stdin)['"]?))?\s*$"""
 )
 _CURL_VALUE_OPTS = frozenset(
     {
