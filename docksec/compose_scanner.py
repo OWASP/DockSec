@@ -383,6 +383,18 @@ class ComposeScanner:
             return {}
         return self.data.get('services', {})
 
+    def get_included_files(self) -> List[str]:
+        """Return the paths named by the top-level ``include:`` key.
+
+        Each entry is a path, or a mapping whose ``path`` is one path or a list.
+        """
+        include = (self.data or {}).get('include') or []
+        paths: List[Any] = []
+        for entry in include if isinstance(include, list) else [include]:
+            path = entry.get('path') if isinstance(entry, dict) else entry
+            paths.extend(path if isinstance(path, list) else [path])
+        return [str(path) for path in paths if path]
+
 class ComposeOrchestrator:
     def __init__(self, compose_path: str, scan_only: bool = False, offline: bool = False):
         self.compose_path = compose_path
@@ -534,5 +546,6 @@ class ComposeOrchestrator:
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
-            'total_services': len(services)
+            'total_services': len(services),
+            'included_files': self.scanner.get_included_files()
         }

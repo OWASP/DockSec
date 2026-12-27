@@ -200,6 +200,15 @@ def build(
             f"({', '.join(names)}); their images were not inspected.",
         )
 
+    included_files = results.get("included_files") or []
+    if included_files:
+        completeness.detection_gap(
+            "COMPOSE_INCLUDE_NOT_SCANNED",
+            f"{len(included_files)} included compose file(s) were not scanned "
+            f"({', '.join(included_files)}); findings in their services may be "
+            f"missing.",
+        )
+
     image_scan = results.get("image_scan", {})
     if not image_scan.get("skipped") and not image_scan.get("success"):
         completeness.detection_gap(
