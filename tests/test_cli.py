@@ -1284,5 +1284,42 @@ class TestInstallSkillDispatch(unittest.TestCase):
             mock_install.assert_called_once()
 
 
+class TestDockerfileOnlyNotice(unittest.TestCase):
+    """A Dockerfile-only scan is complete, so it no longer reads as a missing input."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.dockerfile = os.path.join(self.test_dir, "Dockerfile")
+        with open(self.dockerfile, "w") as handle:
+            handle.write("FROM ubuntu:latest\n")
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def _notices(self, extra: list) -> str:
+        """Every info line printed before the scan starts, as one string."""
+        from docksec.cli import main
+
+        argv = ["docksec", self.dockerfile, "--scan-only", *extra]
+        with patch.object(sys, "argv", argv), patch(
+            "docksec.output.info"
+        ) as info, patch(
+            "docksec.docker_scanner.DockerSecurityScanner", side_effect=SystemExit(0)
+        ):
+            with self.assertRaises(SystemExit):
+                main()
+        return " ".join(str(call.args[0]) for call in info.call_args_list)
+
+    def test_no_missing_input_notice_by_default(self):
+        notices = self._notices([])
+        self.assertNotIn("No image provided", notices)
+
+    def test_verbose_adds_the_image_hint(self):
+        notices = self._notices(["--verbose"])
+        self.assertIn("Scanning the Dockerfile only", notices)
+
+
 if __name__ == '__main__':
     unittest.main()
