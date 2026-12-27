@@ -66,6 +66,12 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The default OpenAI model is now `gpt-6-luna`, replacing `gpt-4o`.** OpenAI
+  shuts down `gpt-4o` on 14 January 2027. DockSec keeps any model you chose
+  yourself with `--model`, `LLM_MODEL` or `.docksec.yml`, so change it if that is
+  `gpt-4o`. A model set directly in `DocksecConfig` is also no longer replaced
+  when the provider is not OpenAI. (#362)
+
 - **Findings without a severity rating are no longer dropped without a word.**
   DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
   score are listed in the priority tiers, and the completeness notes count all
