@@ -378,3 +378,34 @@ def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
     reasons = {entry['service']: entry['reason'] for entry in results['failed_services']}
     assert set(reasons) == {'web', 'db'}
     assert all('--offline forbids pulling' in r for r in reasons.values())
+
+
+def test_compose_image_findings_name_their_image(tmp_path, mocker):
+    """The fix plan keys package upgrades on the image, so each service's
+    image findings must say which image they came from (#388)."""
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.21\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n    image: postgres:15-alpine\n"
+        "  app:\n    build: .\n    image: umami:latest\n"
+    )
+
+    def finding():
+        return {"VulnerabilityID": "CVE-0000-0001", "PkgName": "busybox",
+                "FixedVersion": "1.0", "Target": "img (alpine)"}
+
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
+    ok = {"success": True, "output": "out"}
+    scanner.run_image_only_scan.side_effect = lambda *a, **k: {
+        "image_scan": ok, "json_data": [finding()]}
+    scanner.run_full_scan.side_effect = lambda *a, **k: {
+        "dockerfile_scan": ok, "image_scan": ok, "json_data": [finding()]}
+
+    results = ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
+
+    tagged = {
+        (f["Target"].split(" ")[0], f["Image"])
+        for f in results["json_data"] if f.get("PkgName") == "busybox"
+    }
+    assert tagged == {("db", "postgres:15-alpine"), ("app", "umami:latest")}
