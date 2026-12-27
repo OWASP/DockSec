@@ -144,6 +144,15 @@ All notable changes to DockSec are documented in this file.
   Relative links resolved against pypi.org, so all 9 now point at GitHub. The
   PyPI page shows the fix starting with the next release. (#326)
 
+## 2026.12.26
+
+### Changed
+
+- **DockSec `2026.12.26` is released, and `pyproject.toml`, the examples and
+  the website pin it.** The per-pull-request list for this release is in the
+  [v2026.12.26 release notes](https://github.com/OWASP/DockSec/releases/tag/v2026.12.26).
+  (#328, #368)
+
 ## 2026.12.25
 
 ### Added

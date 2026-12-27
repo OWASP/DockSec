@@ -1,4 +1,5 @@
 """Unit tests for DockerSecurityScanner class."""
+import importlib.util
 import unittest
 import os
 import tempfile
@@ -183,6 +184,16 @@ class TestDockerSecurityScanner(unittest.TestCase):
         
         hadolint_instructions = scanner._get_tool_installation_instructions('hadolint')
         self.assertIn('Hadolint', hadolint_instructions)
+        
+        # The hint names the asset for an arm64 host too, not just x86_64.
+        self.assertIn("hadolint-Linux-arm64", hadolint_instructions)
+        
+        # Both hints name the installer path that exists: the module, not a
+        # script at the repository root.
+        for instructions in (trivy_instructions, hadolint_instructions):
+            self.assertIn("python -m docksec.setup_external_tools", instructions)
+            self.assertNotIn("python setup_external_tools.py", instructions)
+        self.assertIsNotNone(importlib.util.find_spec("docksec.setup_external_tools"))
         
         # Test unknown tool
         unknown_instructions = scanner._get_tool_installation_instructions('unknown')
