@@ -496,9 +496,11 @@ def main() -> None:
         print("Example: docksec --image-only -i myapp:latest")
         sys.exit(2)
     
-    # In scan-only mode, if no image is provided, we'll only run Dockerfile analysis
-    if args.scan_only and not args.image and not args.compose:
-        output.info("No image provided for scan-only mode. Running Dockerfile analysis only.")
+    # A scan-only run without an image is a complete Dockerfile-only scan, not a
+    # missing input, so the default output says nothing about it here; --verbose
+    # adds the hint for anyone who meant to scan an image as well.
+    if args.scan_only and not args.image and not args.compose and args.verbose:
+        output.info("Scanning the Dockerfile only; pass -i/--image to scan an image too.")
     
     # Determine which tools to run
     if args.compose:
@@ -929,6 +931,13 @@ def _verify_images(output, args, trust_policy, results):
     return [check.image for check in checks if check.reason_kind == provenance.FAILED]
 
 
+def _report_manual_fixes(output, needs_review):
+    """Say that --fix changed nothing and list what is left to do by hand."""
+    output.info("No automatically applicable changes for this Dockerfile.")
+    for edit in needs_review[:5]:
+        output.detail(f"  - {edit.get('instruction')} ({edit.get('reason')})")
+
+
 def _apply_autofix(output, args, results):
     """Apply the safe subset of the fix plan to the Dockerfile.
 
@@ -946,9 +955,7 @@ def _apply_autofix(output, args, results):
     applicable, needs_review = autofix.plan_edits(plan)
     if not applicable:
         output.section("Automatic fixes")
-        output.info("No automatically applicable changes for this Dockerfile.")
-        for edit in needs_review[:5]:
-            output.detail(f"  - {edit.get('instruction')} ({edit.get('reason')})")
+        _report_manual_fixes(output, needs_review)
         return None
 
     if not args.dry_run and not args.force:
@@ -974,7 +981,10 @@ def _apply_autofix(output, args, results):
         return False
 
     if not result.applied:
-        output.info("Nothing to change: the applicable fixes are already in place.")
+        if result.skipped:
+            _report_manual_fixes(output, result.skipped)
+        else:
+            output.info("Nothing to change: the applicable fixes are already in place.")
         return None
 
     if args.dry_run:

@@ -46,7 +46,7 @@ services:
 
 A managed database that is intentionally exposed and protected by a firewall or security
 group outside the compose file. The rule cannot see that layer, so suppress it with a
-[waiver](../../README.md#ignoring-findings-waivers) recording where the protection lives.
+[waiver](https://owasp.github.io/DockSec/docs/configuration#waivers) recording where the protection lives.
 
 ## Suppressing this rule
 

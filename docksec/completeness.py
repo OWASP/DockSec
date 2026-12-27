@@ -185,6 +185,16 @@ def build(
             f"Dockerfile analysis is incomplete: {error}",
         )
 
+    missing_dockerfiles = results.get("missing_dockerfiles") or []
+    if missing_dockerfiles:
+        # Not "does not exist": the path can hold a variable DockSec does not resolve.
+        paths = ", ".join(f"{m['service']}: {m['path']}" for m in missing_dockerfiles)
+        completeness.detection_gap(
+            "COMPOSE_DOCKERFILE_NOT_FOUND",
+            f"The Dockerfile of {len(missing_dockerfiles)} compose service(s) "
+            f"could not be found ({paths}); their builds were not inspected.",
+        )
+
     failed_services = results.get("failed_services") or []
     if failed_services:
         names = []
