@@ -153,6 +153,97 @@ class TestLoadSaveBaseline(unittest.TestCase):
         ]
         self.assertEqual(baseline.new_findings({"json_data": [known] + new}, saved), new)
 
+    def _save_and_load(self, target, saved_in, loaded_in, pkg="dockerfile"):
+        """Save a finding in one checkout and load the baseline in another."""
+        finding = {"VulnerabilityID": "DL3006", "PkgName": pkg, "Severity": "HIGH"}
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.realpath(d)
+            for checkout in (saved_in, loaded_in):
+                os.makedirs(os.path.join(root, checkout, "ci"), exist_ok=True)
+            path = os.path.join(root, saved_in, "ci", "baseline.json")
+            before = {**finding, "Target": target.format(repo=os.path.join(root, saved_in))}
+            after = {**finding, "Target": target.format(repo=os.path.join(root, loaded_in))}
+            baseline.save_baseline(path, {"json_data": [before]})
+            with open(path) as f:
+                content = f.read()
+            copy = os.path.join(root, loaded_in, "ci", "baseline.json")
+            with open(copy, "w") as f:
+                f.write(content)
+            new = baseline.new_findings({"json_data": [after]}, baseline.load_baseline(copy))
+            return new, content, root
+
+    def test_dockerfile_finding_is_known_in_another_checkout(self):
+        for target, pkg in [
+            ("{repo}/Dockerfile", "dockerfile"),
+            ("{repo}/ci/Dockerfile", "dockerfile"),
+            ("{repo}/my app (old)/Dockerfile", "dockerfile"),
+            ("{repo}/a|b/Dockerfile", "dockerfile"),
+            ("{repo}/ci/..data/Dockerfile", "dockerfile"),
+            ("web ({repo}/web/Dockerfile)", "dockerfile"),
+            ("{repo}/Dockerfile", "ghcr.io/org/base"),
+        ]:
+            for saved_in, loaded_in in [("alice", "alice"), ("alice", "builds/42/repo")]:
+                with self.subTest(target=target, pkg=pkg, loaded_in=loaded_in):
+                    new, content, root = self._save_and_load(target, saved_in, loaded_in, pkg)
+                    self.assertEqual(new, [])
+                    self.assertNotIn(root, content)
+
+    def test_dockerfile_in_another_folder_is_new(self):
+        saved = {"VulnerabilityID": "DL3006", "PkgName": "dockerfile", "Severity": "HIGH"}
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.realpath(d)
+            path = os.path.join(root, "baseline.json")
+            baseline.save_baseline(path, {"json_data": [{**saved, "Target": f"{root}/api/Dockerfile"}]})
+            others = [
+                {**saved, "Target": target}
+                for target in (
+                    f"{root}/web/Dockerfile", f"{root}/Dockerfile", f"{root}/api/Dockerfile.dev",
+                    f"{root}/x/api/Dockerfile", f"web ({root}/api/Dockerfile)",
+                )
+            ]
+            self.assertEqual(
+                baseline.new_findings({"json_data": others}, baseline.load_baseline(path)), others
+            )
+
+    def test_baseline_path_without_a_folder_or_through_a_symlink(self):
+        finding = {"VulnerabilityID": "DL3006", "PkgName": "dockerfile", "Severity": "HIGH"}
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.realpath(d)
+            os.mkdir(os.path.join(root, "repo"))
+            os.symlink(os.path.join(root, "repo"), os.path.join(root, "link"))
+            finding["Target"] = f"{root}/repo/Dockerfile"
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(os.path.join(root, "link"))
+            for path in ("b.json", "./b.json", f"{root}/link/b.json", f"{root}/repo/b.json"):
+                with self.subTest(path=path):
+                    baseline.save_baseline(path, {"json_data": [finding]})
+                    with open(path) as f:
+                        self.assertEqual(json.load(f)["fingerprints"], ["DL3006|./Dockerfile|dockerfile"])
+                    self.assertEqual(
+                        baseline.new_findings({"json_data": [finding]}, baseline.load_baseline(path)), []
+                    )
+
+    def test_load_accepts_absolute_paths_from_an_older_version(self):
+        for target in ("/repo/Dockerfile", "web (/repo/web/Dockerfile)"):
+            for data in ({}, {"version": 2}):
+                with self.subTest(target=target, data=data):
+                    loaded, _ = self._load({**data, "fingerprints": [f"CVE-1|{target}|dockerfile"]})
+                    self.assertEqual(loaded, [_fingerprint(target, "dockerfile")])
+
+    def test_save_does_not_change_what_is_not_a_file_path(self):
+        for target, pkg in [
+            ("api:1 (alpine 3.22.8)", "openssl"), ("web (nginx:1.27 (debian 12.8))", "openssl"),
+            ("app/package-lock.json", "lodash"), ("usr/bin/api", "stdlib"),
+            ("compose.yml:web:3", "docker-compose"), ("", ""),
+        ]:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "baseline.json")
+                finding = {"VulnerabilityID": "CVE-1", "Target": target, "PkgName": pkg, "Severity": "HIGH"}
+                baseline.save_baseline(path, {"json_data": [finding]})
+                with open(path) as f:
+                    self.assertEqual(json.load(f)["fingerprints"], [_fingerprint(target, pkg)])
+                self.assertEqual(baseline.load_baseline(path), [_fingerprint(target, pkg)])
+
     def test_load_rejects_a_file_that_is_not_a_baseline(self):
         for data in (
             [], None, "a|b|c", {"fingerprints": 5}, {"fingerprints": "a|b|c"},

@@ -8,6 +8,7 @@ try:
 except ImportError:
     raise ImportError("ruamel.yaml is required for compose scanning. Install with: pip install ruamel.yaml")
 
+from docksec.chains import _normalize_posix_path, _parse_volume
 from docksec.enums import Severity
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
@@ -122,7 +123,8 @@ class ComposeScanner:
             return
         for i, vol in enumerate(volumes):
             vol_str = str(vol)
-            if '/var/run/docker.sock' in vol_str:
+            # Also matches /var/run/docker.sock, which is the same socket.
+            if '/run/docker.sock' in vol_str:
                 line = self._get_line(volumes, default_line)
                 if hasattr(volumes, 'lc') and hasattr(volumes.lc, 'data') and volumes.lc.data:
                     # Try to get specific item line
@@ -179,13 +181,16 @@ class ComposeScanner:
         volumes = config.get('volumes', [])
         if not isinstance(volumes, list):
             return
-        sensitive = ['/:', '/etc:', '/root:', '/var/run:', '/proc:', '/sys:']
+        sensitive = {'/', '/etc', '/root', '/var/run', '/proc', '/sys'}
         for vol in volumes:
-            vol_str = str(vol)
-            if any(vol_str.startswith(s) for s in sensitive):
+            source, _ = _parse_volume(vol) or ('', False)
+            if not source.startswith('/'):
+                continue
+            path = _normalize_posix_path(source)
+            if path in sensitive:
                 self._add_finding(
                     "compose-sensitive-host-mount", Severity.CRITICAL, "Sensitive Host Mount",
-                    f"Bind mount of sensitive host directory: {vol_str.split(':')[0]}.",
+                    f"Bind mount of sensitive host directory: {path}.",
                     "Scope to a specific subpath and mount read-only where possible.",
                     service, self._get_line(volumes, default_line)
                 )
@@ -308,7 +313,7 @@ class ComposeScanner:
 
     def _check_latest_or_untagged_image(self, service: str, config: dict, default_line: int):
         image = config.get('image', '')
-        if image and (':' not in image or image.endswith(':latest')):
+        if image and _image_is_latest_or_untagged(image):
             self._add_finding(
                 "compose-latest-or-untagged-image", Severity.MEDIUM, "Latest or Untagged Image",
                 "image uses :latest or has no tag.",
@@ -384,6 +389,18 @@ class ComposeScanner:
             return {}
         return self.data.get('services', {})
 
+    def get_included_files(self) -> List[str]:
+        """Return the paths named by the top-level ``include:`` key.
+
+        Each entry is a path, or a mapping whose ``path`` is one path or a list.
+        """
+        include = (self.data or {}).get('include') or []
+        paths: List[Any] = []
+        for entry in include if isinstance(include, list) else [include]:
+            path = entry.get('path') if isinstance(entry, dict) else entry
+            paths.extend(path if isinstance(path, list) else [path])
+        return [str(path) for path in paths if path]
+
 
 def _expects_local_dockerfile(build: Any) -> bool:
     """Whether ``build:`` names a Dockerfile that has to be on this machine.
@@ -396,6 +413,19 @@ def _expects_local_dockerfile(build: Any) -> bool:
             return False
         context = build.get('context', '.')
     return not re.match(r'[a-z][a-z0-9+.-]*://|git@|github\.com/', str(context), re.IGNORECASE)
+
+
+def _image_is_latest_or_untagged(image: str) -> bool:
+    """Whether an image reference has no tag or uses ``:latest``.
+
+    A registry port is also a colon, so only the last path component can carry
+    a tag. A digest pins the image and is not treated as untagged.
+    """
+
+    if '@' in image:
+        return False
+    last = image.rsplit('/', 1)[-1]
+    return ':' not in last or last.endswith(':latest')
 
 
 class ComposeOrchestrator:
@@ -563,5 +593,6 @@ class ComposeOrchestrator:
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
-            'total_services': len(services)
+            'total_services': len(services),
+            'included_files': self.scanner.get_included_files()
         }

@@ -73,6 +73,18 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **A Compose file with a top-level `include:` is no longer reported as a complete
+  scan.** Included files are not scanned, and the scan now records a detection gap
+  that names them. `--incomplete-policy fail` exits 3; the default policy still
+  only warns. (#355)
+
+- **`--fix` no longer edits the wrong line.** It looked at single lines, so it
+  could insert the new user in the middle of a multi-line `HEALTHCHECK`, add it to
+  an earlier build stage while the final image still ran as root, or turn an `ADD`
+  that downloads a file into a `COPY` when an option came before the URL. It now
+  works on whole instructions and on the last stage. A Dockerfile with a heredoc
+  that is never closed is listed under **Needs review**. (#406)
+
 - **The AI analysis now sees package vulnerabilities that have no CVE.** Trivy
   reports these with a `GHSA-` or `GMS-` ID. The prompt only listed `CVE-` IDs,
   so an image with just a critical `GHSA-` finding was described to the model as
@@ -96,6 +108,13 @@ All notable changes to DockSec are documented in this file.
   version the other image's release does not have. Upgrades are now grouped by
   package and image, and each command in a Compose run names its image. A
   single-image scan prints the same commands as before. (#388)
+
+- **A Compose scan finds sensitive host mounts in every spelling.** `/`, `/etc`
+  and the other sensitive directories were only recognised in the short volume
+  syntax, so the same mount written with `type: bind` and `source:`, or with a
+  trailing slash, gave no finding. Both syntaxes are now read, and
+  `/run/docker.sock` counts as the Docker socket like `/var/run/docker.sock`.
+  (#402)
 
 - **The fix plan names every service and line a change is for.** When a rule
   fired on several Compose services or Dockerfile lines, its one line in the
@@ -122,6 +141,13 @@ All notable changes to DockSec are documented in this file.
   for every tag of that image on the same OS version, and a compose finding on
   any line of its service. This also applies to files saved by older versions,
   and DockSec prints a line when it reads one. New files have a `version` key. (#340)
+
+- **A committed `--baseline` file now works for Dockerfile findings on other
+  machines and in CI.** The file held the absolute path of the Dockerfile, so in
+  any other folder every old finding counted as new. The path is now stored
+  relative to the baseline file. Existing files keep working in the folder where
+  they were saved. Save them again with `--update-baseline` to use them elsewhere.
+  (#415)
 
 - **An invalid baseline file now exits 2 before the scan, with a message that
   names the file.** It used to fail after the scan with an internal error and
