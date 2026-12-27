@@ -169,7 +169,7 @@ class ComposeScanner:
             return
         dangerous = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'ALL'}
         for cap in cap_add:
-            if str(cap).upper() in dangerous:
+            if str(cap).upper().removeprefix('CAP_') in dangerous:
                 self._add_finding(
                     "compose-dangerous-capabilities", Severity.CRITICAL, "Dangerous Capabilities",
                     f"cap_add includes {cap}.",
@@ -288,13 +288,22 @@ class ComposeScanner:
                     service, self._get_line(ports, default_line)
                 )
 
+    @staticmethod
+    def _split_security_opt(opt) -> tuple:
+        """Split a security option into (name, value).
+
+        Docker accepts both ``seccomp:unconfined`` and ``seccomp=unconfined``.
+        """
+        name, _, value = str(opt).strip().lower().replace('=', ':', 1).partition(':')
+        return name, value
+
     def _check_disabled_security_opt(self, service: str, config: dict, default_line: int):
         sec_opt = config.get('security_opt', [])
         if not isinstance(sec_opt, list):
             return
         for opt in sec_opt:
-            opt_str = str(opt).lower()
-            if 'apparmor:unconfined' in opt_str or 'seccomp:unconfined' in opt_str:
+            name, value = self._split_security_opt(opt)
+            if name in ('apparmor', 'seccomp') and value == 'unconfined':
                 self._add_finding(
                     "compose-disabled-security-opt", Severity.HIGH, "Disabled Security Options",
                     "security_opt sets apparmor:unconfined or seccomp:unconfined.",
@@ -359,7 +368,11 @@ class ComposeScanner:
     def _check_no_new_privileges(self, service: str, config: dict, default_line: int):
         sec_opt = config.get('security_opt', [])
         if isinstance(sec_opt, list):
-            has_no_new_privs = any('no-new-privileges:true' in str(opt).lower() for opt in sec_opt)
+            # Without a value the option is on.
+            has_no_new_privs = any(
+                self._split_security_opt(opt) in (('no-new-privileges', 'true'), ('no-new-privileges', ''))
+                for opt in sec_opt
+            )
             if not has_no_new_privs:
                 self._add_finding(
                     "compose-no-new-privileges", Severity.LOW, "Missing No-New-Privileges",
