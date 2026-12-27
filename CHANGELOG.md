@@ -73,6 +73,12 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **`--fix` no longer changes an explicit `USER root` or `USER 0`.** It used to
+  switch the line to `appuser` without creating that user, so the image still
+  built but the container could not start. The line now stays as it is, the
+  finding is listed under **Needs review**, and the re-scan still counts it. A
+  Dockerfile without a `USER` line still gets a new user and a `USER` line. (#356)
+
 - **Findings without a severity rating are no longer dropped without a word.**
   DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
   score are listed in the priority tiers, and the completeness notes count all
