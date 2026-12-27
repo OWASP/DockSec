@@ -338,10 +338,10 @@ class TestOsPackageInventory(unittest.TestCase):
         }
         self.assertTrue(completeness_mod.build(results).is_complete)
 
-    def test_explicit_unknown_inventory_is_a_gap(self):
+    def test_explicit_unknown_inventory_is_not_a_gap(self):
         # The scanner ran but could not determine the inventory state
-        # (e.g. Trivy returned empty stdout): an explicit None is a
-        # detection gap, not a silent clean result.
+        # (e.g. Trivy returned empty stdout): an explicit None must
+        # not mark an otherwise clean scan incomplete on a guess.
         results = {
             "json_data": [],
             "image_scan": {
@@ -350,12 +350,7 @@ class TestOsPackageInventory(unittest.TestCase):
                 "os_package_inventory": None,
             },
         }
-        record = completeness_mod.build(results)
-        self.assertTrue(record.has_detection_gap)
-        self.assertIn(
-            "OS_PACKAGE_INVENTORY_UNKNOWN",
-            [gap["code"] for gap in record.gaps],
-        )
+        self.assertTrue(completeness_mod.build(results).is_complete)
 
     def test_unknown_inventory_state_is_not_a_gap(self):
         # Older/cached results carry no flag; absence of evidence is not

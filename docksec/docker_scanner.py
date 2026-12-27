@@ -476,9 +476,11 @@ class DockerSecurityScanner:
         json_success, json_data = self.scan_image_json(severity)
         if json_success:
             results['json_data'] = json_data
-            results['image_scan']['os_package_inventory'] = getattr(
-                self, '_os_package_inventory', None
-            )
+        # Recorded even when the JSON pass failed after parsing the
+        # report, so a confirmed flag is never lost on this path.
+        results['image_scan']['os_package_inventory'] = getattr(
+            self, '_os_package_inventory', None
+        )
 
         # Cache results
         if self.use_cache:
@@ -735,8 +737,9 @@ class DockerSecurityScanner:
             
             if not result.stdout:
                 # No report to evaluate: inventory stays explicitly
-                # unknown (None) so completeness records a gap instead
-                # of presenting a silent clean result.
+                # unknown (None). Completeness only reports a
+                # confirmed absence, so this alone does not mark an
+                # otherwise clean scan incomplete.
                 self._os_package_inventory = None
                 return True, []
 
@@ -1016,9 +1019,11 @@ class DockerSecurityScanner:
             json_success, json_data = self.scan_image_json(severity)
             if json_success:
                 results['json_data'].extend(json_data)
-                results['image_scan']['os_package_inventory'] = getattr(
-                    self, '_os_package_inventory', None
-                )
+            # Recorded even when the JSON pass failed after parsing
+            # the report, so a confirmed flag is never lost.
+            results['image_scan']['os_package_inventory'] = getattr(
+                self, '_os_package_inventory', None
+            )
 
             # Cache results
             if self.use_cache:

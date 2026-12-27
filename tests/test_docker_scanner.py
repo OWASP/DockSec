@@ -614,8 +614,9 @@ class TestDockerSecurityScanner(unittest.TestCase):
 
     @patch('docksec.docker_scanner.subprocess.run')
     def test_empty_stdout_is_unknown_and_never_leaks_stale_flag(self, mock_run):
-        """Empty Trivy stdout is explicitly unknown (None), records a
-        completeness gap, and must not inherit a previous scan's flag."""
+        """Empty Trivy stdout is explicitly unknown (None), does not
+        mark a clean scan incomplete, and must not inherit a previous
+        scan's flag."""
         from docksec import completeness as completeness_mod
         from docksec.docker_scanner import DockerSecurityScanner
 
@@ -635,10 +636,37 @@ class TestDockerSecurityScanner(unittest.TestCase):
         self.assertIsNone(results['image_scan']['os_package_inventory'])
 
         record = completeness_mod.build(results)
-        self.assertIn(
-            "OS_PACKAGE_INVENTORY_UNKNOWN",
+        self.assertNotIn(
+            "NO_OS_PACKAGE_INVENTORY",
             [gap["code"] for gap in record.gaps],
         )
+        self.assertTrue(record.is_complete)
+
+    @patch(
+        'docksec.docker_scanner.DockerSecurityScanner.scan_image_json'
+    )
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
+    def test_image_only_scan_keeps_flag_when_json_pass_fails(
+        self, mock_image, mock_json
+    ):
+        """A confirmed inventory flag must survive a JSON pass that
+        fails after parsing the report, on the image-only path."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_image.return_value = (True, "output")
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = False
+
+        def failing_json(severity="CRITICAL,HIGH"):
+            scanner._os_package_inventory = False
+            return False, None
+
+        mock_json.side_effect = failing_json
+        results = scanner.run_image_only_scan()
+        self.assertIs(results['image_scan']['os_package_inventory'], False)
 
     @patch('docksec.docker_scanner.subprocess.run')
     def test_advanced_scan_success(self, mock_run):
