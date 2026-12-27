@@ -647,3 +647,27 @@ services:
     }
     assert "compose-latest-or-untagged-image" in app_ids
     assert "compose-writable-root-fs" not in app_ids
+
+
+
+
+def test_segmentation_check_runs_once_after_all_services(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+services:
+  web:
+    image: nginx:1.27
+  api:
+    image: alpine:3.20
+    networks:
+      - internal
+networks:
+  internal: {}
+"""
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+    seg = [f for f in findings if f["VulnerabilityID"] == "compose-no-network-segmentation"]
+    assert seg == []

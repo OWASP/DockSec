@@ -69,16 +69,18 @@ class ComposeScanner:
             return self.findings
 
         services = self.data.get('services', {})
+        services = self.data.get('services', {})
         if not isinstance(services, dict):
             return self.findings
 
+        self.extended_services = []
         plain_service_count = 0
         all_plain_default_network = True
 
         for service_name, service_config in services.items():
             if not isinstance(service_config, dict):
                 continue
-                
+
             service_line = self._get_line(service_config)
 
             is_extended = 'extends' in service_config
@@ -86,9 +88,7 @@ class ComposeScanner:
                 plain_service_count += 1
                 if 'networks' in service_config:
                     all_plain_default_network = False
-
-            is_extended = 'extends' in service_config
-            if is_extended:
+            else:
                 extends = service_config.get('extends')
                 note = {"service": service_name}
                 if isinstance(extends, dict):
@@ -127,20 +127,18 @@ class ComposeScanner:
                 self._check_no_resource_limits(service_name, service_config, service_line)
                 self._check_writable_root_fs(service_name, service_config, service_line)
 
-
             # LOW checks
             if not is_extended:
                 self._check_no_new_privileges(service_name, service_config, service_line)
                 self._check_missing_healthcheck(service_name, service_config, service_line)
-            
-            
-            if all_plain_default_network and plain_service_count > 0:
-                self._add_finding(
-                    "compose-no-network-segmentation", Severity.LOW, "No Network Segmentation",
-                    "All services sit on the default network with no segmentation.",
-                    "Define separate networks and connect only services that must talk.",
-                    "global", self._get_line(services)
-                )
+
+        if all_plain_default_network and plain_service_count > 0:
+            self._add_finding(
+                "compose-no-network-segmentation", Severity.LOW, "No Network Segmentation",
+                "All services sit on the default network with no segmentation.",
+                "Define separate networks and connect only services that must talk.",
+                "global", self._get_line(services)
+            )
 
         return self.findings
 
