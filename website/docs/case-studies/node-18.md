@@ -1,9 +1,9 @@
 ---
-title: "node:18 - 2,200 findings, 9 that matter"
+title: "node:18 - 2,200 findings, 9 in Fix Now"
 sidebar_position: 1
 ---
 
-**2,200 findings. Nine of them matter this week.**
+**2,200 findings. Nine distinct CVEs in the Fix Now tier.**
 
 ```bash
 docksec -i node:18 --image-only --scan-only
@@ -34,8 +34,9 @@ choices are wrong.
 
 ## What DockSec does with it
 
-EPSS is exploitation data - the modelled probability that a CVE is exploited
-in the wild in the next 30 days - and it separates the list sharply:
+EPSS estimates exploitation likelihood over the next 30 days.
+The percentile describes a CVE's relative ranking among scored CVEs.
+The historical scan recorded these scores:
 
 ```
 CVE-2026-31431   HIGH   EPSS 0.999  (100th percentile)  linux-libc-dev
@@ -46,14 +47,16 @@ CVE-2025-15467   HIGH   EPSS 0.482  (98.8th)            libssl-dev
 CVE-2025-37924   HIGH   EPSS 0.207  (97.4th)            linux-libc-dev
 ```
 
-`CVE-2026-31431` sits at the 100th percentile: near-certain exploitation. It
-is rated HIGH, not CRITICAL, so a severity-sorted list puts it below 226
-CRITICAL findings that nobody is exploiting. **That inversion is the entire
-argument for this tool.**
+`CVE-2026-31431` was at the 100th percentile, with an estimated
+exploitation probability of 99.9%. It is rated HIGH, not CRITICAL,
+so a severity-only list places it below 226 CRITICAL findings.
+This illustrates how EPSS can change prioritisation without proving
+that any individual vulnerability is currently being exploited.
 
-Note what the ranking does *not* claim. EPSS says a CVE is being exploited
-somewhere, not that it is reachable in your image. DockSec does not prove
-reachability and says so in its coverage notes.
+EPSS does not confirm observed exploitation or prove that the
+vulnerability is reachable in your image. A low EPSS score also does
+not rule out exploitation. DockSec does not prove reachability and
+says so in its coverage notes.
 
 ## What to actually do
 
@@ -64,7 +67,7 @@ The ranked list makes the decision obvious:
    [`examples/dockerfile/Dockerfile.node-hardened`](https://github.com/OWASP/DockSec/tree/main/examples/dockerfile/Dockerfile.node-hardened).
 2. **If you cannot move yet**, `docksec --fix` and the printed `apt-get`
    commands resolve 1,712 of the 2,200, including all nine `Fix Now` CVEs.
-3. **Gate on the ones that matter**, not the total:
+3. **Gate on severity and new findings**, not the total:
    `docksec -i node:18 --image-only --fail-on high --baseline .docksec-baseline.json`
 
 ## The honest caveat

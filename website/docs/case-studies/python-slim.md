@@ -22,9 +22,10 @@ docksec -i python:3.12-slim --image-only --scan-only
 
 ## The interesting part
 
-This is a well-maintained image. There are no CRITICAL findings and nothing is
-being actively exploited - every finding lands in `Fix Soon`, none in
-`Fix Now`. The 44 HIGH findings concentrate in a handful of `util-linux`
+This is a well-maintained image. There are no CRITICAL findings,
+and every finding lands in `Fix Soon`, none in `Fix Now`.
+This does not establish that exploitation is absent.
+The 44 HIGH findings concentrate in a handful of `util-linux`
 packages (`libblkid1`, `libmount1`, `libuuid1`, `bsdutils` and friends) that
 Debian has not yet patched in the `slim` base.
 
@@ -54,8 +55,8 @@ is lying to you:
 
 ## A note on the score
 
-28.9 looks alarming for an image with nothing exploitable and nothing
-fixable. The score is severity-weighted and deterministic; it does not
+28.9 looks alarming for an image with no findings in `Fix Now`
+and no available fixes. The score is severity-weighted and deterministic; it does not
 discount a finding for being unfixable, because "you cannot fix it" and "it
 does not matter" are different statements.
 

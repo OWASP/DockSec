@@ -17,7 +17,8 @@
 
 DockSec scans Dockerfiles, images and Docker Compose stacks with Trivy, Hadolint
 and Docker Scout, then turns hundreds of findings into a short, ordered list:
-what is being exploited in the wild, which findings combine into an attack path,
+which CVEs have higher predicted exploitation likelihood, which findings
+combine into an attack path,
 and the exact change that fixes each one. An optional AI pass explains the
 results in plain English. Everything runs on your machine.
 
@@ -80,8 +81,8 @@ Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-re
 ## What you get
 
 - **Priority, not volume.** CVEs are ranked by severity and
-  [EPSS](https://www.first.org/epss/) exploitation likelihood, so the handful
-  being exploited now come first.
+  [EPSS](https://www.first.org/epss/) exploitation likelihood, prioritising
+  higher severity findings with higher predicted likelihood.
 - **Exploit chains.** Compose findings that combine into one attack path, such
   as a published port on a service that mounts the Docker socket, are reported
   as a single chain with the one change that breaks it.

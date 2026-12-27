@@ -14,8 +14,9 @@ A finding means the vulnerable version is present in the image. It does not
 mean the vulnerable code path is reachable, or that your application calls it.
 DockSec says so in its coverage notes on every run.
 
-EPSS narrows the list to what is being exploited *somewhere*. It does not tell
-you whether it is exploitable *in your image*.
+EPSS estimates future exploitation likelihood across scored CVEs.
+It does not confirm current exploitation, rule out exploitation for
+low-scoring CVEs, or establish exploitability in your image.
 
 ## Chains cover Compose only
 

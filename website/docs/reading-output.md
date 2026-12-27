@@ -27,7 +27,16 @@ Read it as **exposure**, not as a grade on your work.
 
 ## Priority
 
-The EPSS tiers. This is the block that answers "what do I do first".
+The EPSS tiers help determine which findings to prioritise.
+
+According to the [FIRST EPSS FAQ](https://www.first.org/epss/faq),
+the probability estimates the chance of observing exploitation activity
+over the next 30 days. The percentile ranks that probability relative
+to other scored CVEs.
+
+DockSec uses a percentile threshold of 0.90 (the 90th percentile),
+not a probability threshold of 90%. Neither value confirms current
+exploitation, and a low score does not rule it out.
 
 ```text
 Priority
@@ -37,10 +46,10 @@ Priority
 
 | Tier | Meaning |
 | --- | --- |
-| `Fix Now` | High impact **and** top-decile exploitation likelihood |
-| `Fix Soon` | High impact, but not currently being exploited widely |
-| `Monitor` | Lower impact or not rated yet, but exploitation is common |
-| `Low Priority` | Lower impact, exploitation uncommon |
+| `Fix Now` | CRITICAL or HIGH severity, EPSS percentile at least 0.90 |
+| `Fix Soon` | CRITICAL or HIGH severity, EPSS percentile below 0.90 |
+| `Monitor` | Other severities or unrated, EPSS percentile at least 0.90 |
+| `Low Priority` | Other severities or unrated, EPSS percentile below 0.90 |
 
 A finding with no EPSS data is left untiered rather than assigned an optimistic
 one - missing data is not evidence of low risk.
@@ -55,8 +64,8 @@ are.
 
 | Unrated finding | Default | With `UNKNOWN` in `--severity` |
 | --- | --- | --- |
-| High EPSS score | Listed as `Monitor` | Listed as `Monitor` |
-| Low EPSS score | Counted | Listed as `Low Priority` |
+| EPSS percentile at least 0.90 | Listed as `Monitor` | Listed as `Monitor` |
+| EPSS percentile below 0.90 | Counted | Listed as `Low Priority` |
 | No EPSS score | Counted | Listed without a tier |
 
 With `--no-epss` or `--offline` there are no EPSS scores, so by default every
