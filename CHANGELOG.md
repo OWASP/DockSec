@@ -81,6 +81,11 @@ All notable changes to DockSec are documented in this file.
   `gpt-3.5` and `gpt-4` models, because `gpt-6-luna` rejects any value except its
   own default. (#362)
 
+- **AI analysis with OpenAI no longer fails with "messages must contain the word
+  'json'".** DockSec used an OpenAI mode that rejects a prompt without that word,
+  so the analysis only ran if the scanned file or its results contained it. It now
+  sends the answer format with the request instead. (#362)
+
 - **`--fix` no longer changes an explicit `USER root` or `USER 0`.** It used to
   switch the line to `appuser` without creating that user, so the image still
   built but the container could not start. The line now stays as it is, the

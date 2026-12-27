@@ -1027,20 +1027,14 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
     should still deliver them when the optional analysis layer is unavailable.
     """
     from docksec import ai_analysis
-    from docksec.config_manager import get_config
-    from docksec.enums import LLMProvider
     from docksec.utils import CorrelatedAnalysis, get_llm
 
     try:
         llm = get_llm()
-        provider = get_config().llm_provider
-
-        # OpenAI needs json_mode for reliable structured output; the others do
-        # better with LangChain's default tool-calling path.
-        if provider == LLMProvider.OPENAI:
-            structured = llm.with_structured_output(CorrelatedAnalysis, method="json_mode")
-        else:
-            structured = llm.with_structured_output(CorrelatedAnalysis)
+        # LangChain's default sends the answer format with the request for every
+        # provider. OpenAI's json_mode does not, and it rejects a prompt that
+        # never mentions JSON.
+        structured = llm.with_structured_output(CorrelatedAnalysis)
 
         context = ai_analysis.build_context(
             file_content, file_type, results=results, compose_data=compose_data
