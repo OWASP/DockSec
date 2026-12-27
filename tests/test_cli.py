@@ -178,7 +178,7 @@ class TestCLI(unittest.TestCase):
         scanner.run_image_only_scan.return_value = {
             'json_data': [],
             'dockerfile_scan': {'skipped': True},
-            'image_scan': {'skipped': False},
+            'image_scan': {'skipped': False, 'success': True},
             'scan_mode': 'image_only',
         }
         scanner.get_security_score.return_value = 90.0
@@ -214,7 +214,7 @@ class TestCLI(unittest.TestCase):
         scanner.run_image_only_scan.return_value = {
             'json_data': [],
             'dockerfile_scan': {'skipped': True},
-            'image_scan': {'skipped': False},
+            'image_scan': {'skipped': False, 'success': True},
             'scan_mode': 'image_only',
         }
         scanner.get_security_score.return_value = 90.0
@@ -243,7 +243,7 @@ class TestCLI(unittest.TestCase):
         scanner.run_image_only_scan.return_value = {
             'json_data': [],
             'dockerfile_scan': {'skipped': True},
-            'image_scan': {'skipped': False},
+            'image_scan': {'skipped': False, 'success': True},
             'scan_mode': 'image_only',
         }
         scanner.get_security_score.return_value = 90.0
@@ -583,7 +583,7 @@ class TestFailOnGate(unittest.TestCase):
             scanner.run_image_only_scan.return_value = {
                 'json_data': [{"Severity": s} for s in findings],
                 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False},
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 80.0
@@ -905,7 +905,7 @@ class TestJsonOutput(unittest.TestCase):
             scanner.run_image_only_scan.return_value = {
                 'json_data': [{"Severity": s} for s in (findings or [])],
                 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False},
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 90.0
@@ -974,7 +974,7 @@ class TestSarifOutput(unittest.TestCase):
             scanner.run_image_only_scan.return_value = {
                 'json_data': [],
                 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False},
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 90.0
@@ -1033,7 +1033,7 @@ class TestBaselineGate(unittest.TestCase):
                     for i, s in enumerate(findings)
                 ],
                 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False},
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 80.0
@@ -1080,6 +1080,68 @@ class TestBaselineGate(unittest.TestCase):
             ["CRITICAL"], ['--baseline', self.baseline_path, '--fail-on', 'critical']
         )
         self.assertEqual(code, 1)
+    def test_incomplete_compose_scan_does_not_overwrite_baseline(self):
+        from docksec import baseline as baseline_mod
+        from docksec.cli import main
+
+        # Establish an existing baseline with a known finding.
+        baseline_mod.save_baseline(self.baseline_path, {
+            "json_data": [{
+                "VulnerabilityID": "CVE-2025-1234",
+                "Target": "app",
+                "PkgName": "openssl",
+                "Severity": "HIGH",
+            }]
+        })
+        with open(self.baseline_path, "rb") as f:
+            original_baseline = f.read()
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".yml", encoding="utf-8"
+        ) as compose_file:
+            compose_file.write(
+                "services:\n"
+                "  web:\n"
+                "    image: nginx:latest\n"
+            )
+            compose_file.flush()
+
+            argv = [
+                "docksec", "--compose", compose_file.name,
+                "--scan-only", "--offline",
+                "--baseline", self.baseline_path,
+                "--update-baseline",
+            ]
+
+            with patch("sys.argv", argv), \
+                patch("docksec.compose_scanner.ComposeOrchestrator") as compose_cls, \
+                patch("docksec.docker_scanner.DockerSecurityScanner") as scanner_cls, \
+                patch("docksec.cli._load_compose_topology", return_value={}):
+
+                compose_cls.return_value.run_full_scan.return_value = {
+                    "json_data": [],
+                    "failed_services": [{"service": "web"}],
+                    "total_services": 1,
+                    "scan_mode": "compose",
+                }
+
+                scanner = scanner_cls.return_value
+                scanner.get_security_score.return_value = 80.0
+                scanner.generate_all_reports.return_value = {}
+                scanner.RESULTS_DIR = "/tmp"
+
+                code = 0
+                try:
+                    main()
+                except SystemExit as exc:
+                    code = exc.code
+
+        self.assertEqual(code, 3)
+
+        with open(self.baseline_path, "rb") as f:
+            updated_baseline = f.read()
+
+        self.assertEqual(updated_baseline, original_baseline)
 
     def test_invalid_baseline_exits_2_without_scanning(self):
         for content in ('[]', '{"fingerprints": 5}', '{"fingerprints": ['):
@@ -1172,7 +1234,7 @@ class TestSbomAndOffline(unittest.TestCase):
             scanner.run_image_only_scan.return_value = {
                 'json_data': [],
                 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False},
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 90.0
@@ -1255,7 +1317,7 @@ class TestSbomAndOffline(unittest.TestCase):
             scanner.RESULTS_DIR = '/tmp'
             scanner.run_image_only_scan.return_value = {
                 'json_data': [], 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False}, 'scan_mode': 'image_only',
+                'image_scan': {'skipped': False, 'success': True}, 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 90.0
             scanner.generate_all_reports.return_value = {}
