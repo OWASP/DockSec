@@ -1,5 +1,6 @@
 """Tests for the `docksec mcp` server (#281)."""
 
+import json
 import os
 import sys
 
@@ -95,15 +96,34 @@ def test_scan_output_is_redacted(monkeypatch, workdir):
     assert secret not in str(result)
 
 
-def test_failed_scan_reports_the_cli_error(monkeypatch, workdir):
+INCOMPLETE = json.dumps(
+    {"scan_info": {"completeness": {"gaps": [{"message": "Trivy did not run"}]}}}
+)
+
+
+@pytest.mark.parametrize(
+    "code, stdout, stderr, error",
+    [
+        (3, "", "Missing required tools: hadolint", "exit 3.*hadolint"),
+        (3, INCOMPLETE, "", "exit 3.*Trivy did not run"),
+        (2, "", "error: unrecognized arguments", "exit 2.*unrecognized"),
+        (1, '{"vulnerabilities": []}', "", None),
+    ],
+)
+def test_only_complete_scans_are_results(
+    monkeypatch, workdir, code, stdout, stderr, error
+):
     def fake_run(args, **kwargs):
-        return mcp_server.subprocess.CompletedProcess(
-            args, 3, stdout="", stderr="Missing required tools: hadolint"
-        )
+        return mcp_server.subprocess.CompletedProcess(args, code, stdout, stderr)
 
     monkeypatch.setattr(mcp_server.subprocess, "run", fake_run)
-    with pytest.raises(ValueError, match="exit 3.*hadolint"):
-        mcp_server.run_scan("dockerfile", "Dockerfile", workdir)
+    if error is None:
+        assert mcp_server.run_scan("dockerfile", "Dockerfile", workdir) == json.loads(
+            stdout
+        )
+    else:
+        with pytest.raises(ValueError, match=error):
+            mcp_server.run_scan("dockerfile", "Dockerfile", workdir)
 
 
 def test_explain_finding():

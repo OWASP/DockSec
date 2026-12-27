@@ -95,12 +95,16 @@ def run_scan(kind: str, target: str, root: Path) -> Dict[str, Any]:
         ) from exc
     try:
         payload = json.loads(completed.stdout)
-    except json.JSONDecodeError as exc:
-        stderr = redact_content(completed.stderr)[0][-MAX_ERROR_CHARS:]
-        raise ValueError(
-            f"Scan failed (exit {completed.returncode}): {stderr}"
-        ) from exc
-    return _redact(payload)
+    except json.JSONDecodeError:
+        payload = None
+    # Exit 1 means findings at or above --fail-on, which is still a result.
+    # Exit 3 means the scan could not look, which is not the same as clean.
+    if completed.returncode in (0, 1) and payload is not None:
+        return _redact(payload)
+    gaps = (payload or {}).get("scan_info", {}).get("completeness", {}).get("gaps", [])
+    reason = "; ".join(gap["message"] for gap in gaps) or completed.stderr
+    reason = redact_content(reason)[0][-MAX_ERROR_CHARS:]
+    raise ValueError(f"Scan failed (exit {completed.returncode}): {reason}")
 
 
 def explain_finding(finding_id: str) -> Dict[str, Any]:
