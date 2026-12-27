@@ -235,6 +235,36 @@ def test_html_no_unfilled_placeholders(
     assert "}}" not in content
 
 
+def test_html_shows_an_unrated_box_only_when_needed(tmp_path):
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    for severity, shown in (("UNKNOWN", True), ("LOW", False)):
+        path = rg.generate_html_report(make_results([{"Severity": severity}]))
+        with open(path, encoding="utf-8") as f:
+            assert ('severity-label">Unrated' in f.read()) is shown
+
+
+def test_reports_mention_unlisted_unrated_findings(tmp_path, monkeypatch):
+    from fpdf import FPDF
+
+    class PlainPDF(FPDF):
+        def __init__(self):
+            super().__init__()
+            self.set_compression(False)
+
+    monkeypatch.setattr("docksec.report_generator.FPDF", PlainPDF)
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    gap = {"code": "NO_SEVERITY_RATING", "message": "29 unrated findings"}
+    results = {**make_results([]), "completeness": {"gaps": [gap]}}
+    paths = rg.generate_all_reports(
+        results, formats=["json", "pdf", "html", "markdown"]
+    )
+    for path in paths.values():
+        with open(path, "rb") as f:
+            content = f.read()
+        assert gap["message"].encode() in content, path
+        assert b"No vulnerabilities found" not in content, path
+
+
 def test_html_special_characters_are_escaped(tmp_path):
     vuln = {
         "VulnerabilityID": "CVE-2023-9999",
@@ -779,3 +809,31 @@ def test_cyclonedx_report_handles_1_4_tools_list(tmp_path):
 def test_cyclonedx_report_rejects_invalid_json(tmp_path):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
     assert rg.generate_cyclonedx_report("not json {", tool_version="1.0") == ""
+
+
+# ---------- SPDX SBOM TESTS ----------
+
+
+def test_spdx_report_writes_file_and_credits_docksec(tmp_path):
+    rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
+    trivy_sbom = {
+        "spdxVersion": "SPDX-2.3",
+        "creationInfo": {
+            "creators": ["Organization: aquasecurity", "Tool: trivy-0.77.0"],
+            "created": "2026-01-01T00:00:00Z",
+        },
+        "packages": [{"name": "openssl", "versionInfo": "1.1.1"}],
+    }
+    path = rg.generate_spdx_report(json.dumps(trivy_sbom), "9.9.9")
+    assert path.endswith(".spdx.json")
+    with open(path, encoding="utf-8") as f:
+        written = json.load(f)
+    # DockSec is the only addition; the rest of Trivy's document is untouched.
+    trivy_sbom["creationInfo"]["creators"].append("Tool: DockSec-9.9.9")
+    assert written == trivy_sbom
+
+
+def test_spdx_report_rejects_invalid_json(tmp_path):
+    rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
+    assert rg.generate_spdx_report("not json {", tool_version="1.0") == ""
+    assert os.listdir(tmp_path) == []

@@ -55,7 +55,8 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && (inputs.dry_run || vars.AGENTS_ENABLED == 'true')) ||
       (github.event_name == 'workflow_run' && vars.AGENTS_ENABLED == 'true' &&
-       github.event.workflow_run.event == 'pull_request')
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -849,6 +849,45 @@ def _main_impl(audit_state: _AuditState) -> int:
                        f"from {ignore_path} to {args.export_vex}")
         return 0
 
+    # --export-vex turns the ignore-file waivers into an OpenVEX document and
+    # exits: there is nothing to scan, only the triage decisions to translate.
+    # It runs after the config load so an ignore_file set in .docksec.yml is
+    # the same file the scan would apply.
+    if args.export_vex:
+        import json as _json
+        from docksec import vex
+        from docksec.ignore import (IgnoreFileError, find_default_ignore_file,
+                                    load_ignore_file)
+        ignore_path = args.ignore_file or find_default_ignore_file()
+        if not ignore_path:
+            output.error("--export-vex needs an ignore file: pass "
+                         "--ignore-file FILE or add .docksec-ignore.yml")
+            sys.exit(2)
+        products = vex.product_identifiers(args.image, args.dockerfile)
+        if not products:
+            output.error("--export-vex needs a product: pass -i IMAGE or a "
+                         "Dockerfile path")
+            sys.exit(2)
+        try:
+            entries, ignore_warnings = load_ignore_file(ignore_path, strict=True)
+            document, vex_warnings = vex.build_vex_document(entries, products)
+        except IgnoreFileError as exc:
+            output.error(str(exc))
+            sys.exit(2)
+        for warning in ignore_warnings + vex_warnings:
+            output.warn(warning)
+        try:
+            with open(args.export_vex, 'w', encoding='utf-8') as handle:
+                _json.dump(document, handle, indent=2)
+                handle.write("\n")
+        except OSError as exc:
+            output.error(f"Cannot write OpenVEX document to "
+                         f"'{args.export_vex}': {exc}")
+            sys.exit(2)
+        output.success(f"Wrote {len(document['statements'])} VEX statement(s) "
+                       f"from {ignore_path} to {args.export_vex}")
+        return
+
     # Set provider and model from CLI args if provided (overrides env vars)
     if args.provider:
         os.environ["LLM_PROVIDER"] = args.provider
@@ -961,6 +1000,20 @@ def _main_impl(audit_state: _AuditState) -> int:
         output.error("--sbom-format requires --sbom")
         sys.exit(2)
 
+    # Read the baseline before the scan, so that an invalid file fails at once.
+    baseline_fingerprints = []
+    if args.baseline and args.fail_on and not args.update_baseline:
+        from docksec import baseline as baseline_mod
+        try:
+            baseline_fingerprints = baseline_mod.load_baseline(args.baseline)
+        except (OSError, ValueError) as exc:
+            output.error(str(exc))
+            sys.exit(2)
+
+    if args.sbom_format and not args.sbom:
+        output.error("--sbom-format requires --sbom")
+        sys.exit(2)
+
     # --fix edits a Dockerfile in place, so it needs one. Compose changes alter
     # runtime topology and are deliberately never applied automatically.
     if args.fix:
@@ -1009,9 +1062,11 @@ def _main_impl(audit_state: _AuditState) -> int:
         print("Example: docksec --image-only -i myapp:latest")
         return 2
     
-    # In scan-only mode, if no image is provided, we'll only run Dockerfile analysis
-    if args.scan_only and not args.image and not args.compose:
-        output.info("No image provided for scan-only mode. Running Dockerfile analysis only.")
+    # A scan-only run without an image is a complete Dockerfile-only scan, not a
+    # missing input, so the default output says nothing about it here; --verbose
+    # adds the hint for anyone who meant to scan an image as well.
+    if args.scan_only and not args.image and not args.compose and args.verbose:
+        output.info("Scanning the Dockerfile only; pass -i/--image to scan an image too.")
     
     # Determine which tools to run
     if args.compose:
@@ -1492,6 +1547,13 @@ def _verify_images(output, args, trust_policy, results):
     return [check.image for check in checks if check.reason_kind == provenance.FAILED]
 
 
+def _report_manual_fixes(output, needs_review):
+    """Say that --fix changed nothing and list what is left to do by hand."""
+    output.info("No automatically applicable changes for this Dockerfile.")
+    for edit in needs_review[:5]:
+        output.detail(f"  - {edit.get('instruction')} ({edit.get('reason')})")
+
+
 def _apply_autofix(output, args, results, audit_state=None):
     """Apply the safe subset of the fix plan to the Dockerfile.
 
@@ -1530,11 +1592,8 @@ def _apply_autofix(output, args, results, audit_state=None):
     applicable, needs_review = autofix.plan_edits(plan)
     if not applicable:
         output.section("Automatic fixes")
-        output.info("No automatically applicable changes for this Dockerfile.")
-        for edit in needs_review[:5]:
-            output.detail(f"  - {edit.get('instruction')} ({edit.get('reason')})")
+        _report_manual_fixes(output, needs_review)
         return None, info
-
     if not args.dry_run and not args.force:
         dirty = autofix.working_tree_is_dirty(dockerfile)
         if dirty:
@@ -1589,7 +1648,10 @@ def _apply_autofix(output, args, results, audit_state=None):
         return False, info
 
     if not result.applied:
-        output.info("Nothing to change: the applicable fixes are already in place.")
+      if result.skipped:
+        _report_manual_fixes(output, result.skipped)
+      else:        
+            output.info("Nothing to change: the applicable fixes are already in place.")
         info["status"] = "no_changes"
         info["files_edited"] = []
         info["edits_applied"] = 0

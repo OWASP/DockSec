@@ -1,4 +1,5 @@
 """Unit tests for DockerSecurityScanner class."""
+import importlib.util
 import unittest
 import os
 import tempfile
@@ -184,6 +185,16 @@ class TestDockerSecurityScanner(unittest.TestCase):
         hadolint_instructions = scanner._get_tool_installation_instructions('hadolint')
         self.assertIn('Hadolint', hadolint_instructions)
         
+        # The hint names the asset for an arm64 host too, not just x86_64.
+        self.assertIn("hadolint-Linux-arm64", hadolint_instructions)
+        
+        # Both hints name the installer path that exists: the module, not a
+        # script at the repository root.
+        for instructions in (trivy_instructions, hadolint_instructions):
+            self.assertIn("python -m docksec.setup_external_tools", instructions)
+            self.assertNotIn("python setup_external_tools.py", instructions)
+        self.assertIsNotNone(importlib.util.find_spec("docksec.setup_external_tools"))
+        
         # Test unknown tool
         unknown_instructions = scanner._get_tool_installation_instructions('unknown')
         self.assertIn('unknown', unknown_instructions)
@@ -222,6 +233,14 @@ class TestDockerSecurityScanner(unittest.TestCase):
         mock_ui.detail.assert_called()
         combined_output = ' '.join(str(call) for call in mock_ui.detail.call_args_list)
         self.assertIn('CRITICAL', combined_output)
+
+    @patch('docksec.docker_scanner.ui')
+    def test_compact_summary_names_unrated_findings(self, mock_ui):
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner._print_compact_vulnerability_summary([{'Severity': 'HIGH'}, {'Severity': 'UNKNOWN'}])
+        mock_ui.detail.assert_any_call("  Vulnerabilities: HIGH: 1 | UNKNOWN: 1 | Total: 2")
 
     def test_scan_results_cache_initialization(self):
         """Test ScanResultsCache initialization."""
@@ -443,6 +462,29 @@ class TestDockerSecurityScanner(unittest.TestCase):
         self.assertTrue(success)
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]['VulnerabilityID'], "CVE-1")
+
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_generate_sbom_requests_the_chosen_trivy_format(self, mock_run):
+        """The SBOM format decides the value after Trivy's --format flag."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_run.return_value = Mock(returncode=0, stdout="{}", stderr="")
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+
+        for call_args, trivy_format in [
+            ([], "cyclonedx"),  # no argument keeps the original behaviour
+            (["cyclonedx"], "cyclonedx"),
+            (["spdx"], "spdx-json"),
+        ]:
+            with self.subTest(call_args=call_args):
+                self.assertEqual(scanner.generate_sbom(*call_args), "{}")
+                self.assertEqual(
+                    mock_run.call_args.args[0],
+                    ["trivy", "image", "--format", trivy_format,
+                     "--no-progress", "--skip-version-check", "--quiet",
+                     "test:latest"],
+                )
 
     @patch('docksec.docker_scanner.subprocess.run')
     def test_run_image_only_scan(self, mock_run):

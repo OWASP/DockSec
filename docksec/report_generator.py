@@ -121,6 +121,13 @@ class ReportGenerator:
             "severity_counts": self._count_by_severity(json_results),
         }
         
+        if results.get("completeness"):
+            report_data["scan_info"]["completeness"] = results["completeness"]
+
+        # Add signature checks if they were requested
+        if "image_signatures" in results:
+            report_data["image_signatures"] = results["image_signatures"]
+
         # Add AI findings if available
         if "ai_findings" in results:
             report_data["ai_analysis"] = results["ai_findings"]
@@ -258,6 +265,49 @@ class ReportGenerator:
             output.error(f"Failed to save SBOM: {e}")
             return ""
 
+    def generate_spdx_report(
+        self, sbom_json: str, tool_version: str = "unknown"
+    ) -> str:
+        """
+        Write an SPDX SBOM to disk.
+
+        Like generate_cyclonedx_report, the document comes from Trivy. SPDX has
+        no ``metadata.tools`` object; it credits tools as plain strings in
+        ``creationInfo.creators``, so DockSec is added there instead.
+
+        Args:
+            sbom_json: Raw SPDX JSON string from Trivy.
+            tool_version: DockSec version string to record as a creator.
+
+        Returns:
+            Path to the generated SBOM file, or empty string on failure.
+        """
+        output_file = self._get_safe_filename("spdx.json")
+        logger.info(f"Generating SPDX SBOM: {output_file}")
+
+        try:
+            sbom = json.loads(sbom_json)
+        except (json.JSONDecodeError, TypeError) as e:
+            logger.error(f"SBOM is not valid JSON: {e}")
+            output.error(f"Failed to parse SBOM: {e}")
+            return ""
+
+        try:
+            creators = sbom["creationInfo"]["creators"]
+            creators.append(f"Tool: DockSec-{tool_version}")
+        except Exception as e:  # stamping is best-effort, never fatal
+            logger.debug(f"Could not stamp DockSec into SPDX creators: {e}")
+
+        try:
+            with open(output_file, "w", encoding="utf-8") as f:
+                json.dump(sbom, f, indent=2)
+            logger.info("SPDX SBOM saved successfully")
+            return output_file
+        except Exception as e:
+            logger.error(f"Error saving SBOM: {e}", exc_info=True)
+            output.error(f"Failed to save SBOM: {e}")
+            return ""
+
     def _sarif_artifact_uri(self, results: Dict) -> str:
         """Resolve the file SARIF results should point at.
 
@@ -305,13 +355,15 @@ class ReportGenerator:
     @staticmethod
     def _sarif_rule(rule_id: str, vuln: Dict) -> Dict:
         """Build the SARIF rule (reportingDescriptor) for one finding type."""
+        # Left out when there is none, because GitHub expects a number here.
+        score = ReportGenerator._sarif_security_severity(vuln)
         rule = {
             "id": rule_id,
             "name": rule_id,
             "shortDescription": {"text": vuln.get("Title") or rule_id},
             "fullDescription": {"text": vuln.get("Description") or vuln.get("Title") or rule_id},
             "defaultConfiguration": {"level": ReportGenerator._sarif_level(vuln.get("Severity"))},
-            "properties": {"security-severity": ReportGenerator._sarif_security_severity(vuln)},
+            "properties": {"security-severity": score} if score else {},
         }
         primary_url = vuln.get("PrimaryURL")
         if primary_url:
@@ -665,19 +717,26 @@ class ReportGenerator:
             # Vulnerability summary
             pdf.add_section_header("Vulnerability Summary")
             vulnerabilities = results.get("json_data", [])
+            unrated_note = self._unrated_note(results)
 
-            if not vulnerabilities:
-                pdf.set_font("helvetica", "", 10)
-                pdf.cell(0, 7, "No vulnerabilities found.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            else:
+            pdf.set_font("helvetica", "", 10)
+            if not vulnerabilities and not unrated_note:
+                pdf.cell(
+                    0, 7, "No vulnerabilities found.",
+                    new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+                )
+            elif vulnerabilities:
                 severity_counts = self._count_by_severity(vulnerabilities)
 
-                pdf.set_font("helvetica", "", 10)
                 pdf.cell(0, 7, f"Total vulnerabilities: {len(vulnerabilities)}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
                 for severity, count in severity_counts.items():
                     pdf.cell(0, 7, f"{severity}: {count}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
+            if unrated_note:
+                pdf.multi_cell(0, 7, f"Unrated: {unrated_note}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+            if vulnerabilities:
                 pdf.ln(5)
 
                 # Top vulnerabilities
@@ -776,6 +835,7 @@ class ReportGenerator:
                 severity_counts=severity_counts,
                 suppressed_count=results.get("suppressed_count"),
                 ignore_file=results.get("ignore_file"),
+                unrated_note=self._unrated_note(results),
             )
 
             # Save the HTML file
@@ -837,13 +897,20 @@ class ReportGenerator:
                 count = severity_counts.get(severity, 0)
                 if count:
                     lines.append(f"| {severity} | {count} |")
+            unrated_note = self._unrated_note(results)
+            empty = (
+                "No vulnerabilities listed" if unrated_note
+                else "No vulnerabilities found"
+            )
             if not any(severity_counts.values()):
-                lines.append("| No vulnerabilities found | 0 |")
+                lines.append(f"| {empty} | 0 |")
             lines.append("")
+            if unrated_note:
+                lines.extend([f"> **Unrated:** {unrated_note}", ""])
 
             lines.extend(["## Vulnerabilities", ""])
             if not vulnerabilities:
-                lines.append("No vulnerabilities found.")
+                lines.append(f"{empty}.")
                 suppressed = results.get("suppressed_count")
                 if suppressed:
                     ignore_file = self._escape_markdown(
@@ -935,6 +1002,14 @@ class ReportGenerator:
             .replace("|", "\\|")
             .replace("\n", " ")
         )
+
+    @staticmethod
+    def _unrated_note(results: Dict) -> str:
+        """The completeness note on findings without a severity rating."""
+        gaps = (results.get("completeness") or {}).get("gaps", [])
+        return next((gap["message"] for gap in gaps
+                     if gap["code"] == "NO_SEVERITY_RATING"), "")
+
     def _count_by_severity(self, vulnerabilities: List[Dict]) -> Dict[str, int]:
         """
         Count vulnerabilities by severity level.

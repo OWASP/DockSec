@@ -15,7 +15,7 @@ follows the same shape.
 | | Grype | DockSec |
 |---|---|---|
 | CVE detection | Excellent | Via Trivy |
-| SBOM generation | Syft, excellent | CycloneDX via Trivy |
+| SBOM generation | Syft, excellent | CycloneDX or SPDX via Trivy |
 | Dockerfile linting | No | Yes, via Hadolint and `trivy config` |
 | Compose analysis | No | Yes |
 | EPSS tiering | No | Yes |
@@ -30,7 +30,7 @@ follows the same shape.
 ## Where Grype is the better choice
 
 - **You want SBOM-first workflows.** Syft is the better SBOM tool, full stop,
-  and it supports more formats including SPDX, which DockSec does not emit.
+  and it supports more formats.
 - **You want minimal, composable Unix-style tools** to wire together yourself.
 - **You are standardised on the Anchore ecosystem.**
 - **Speed matters most.** Grype is a single fast binary.

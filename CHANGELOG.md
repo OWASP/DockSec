@@ -75,6 +75,13 @@ All notable changes to DockSec are documented in this file.
 
 ### Changed
 
+- **The external scanner installer downloads pinned Trivy and Hadolint
+  releases instead of installing them with `apt-get`, so it no longer needs
+  root.** Every download is checked against the sha256 published with the
+  release, a tool that fails to install now exits non-zero instead of
+  reporting success, and on Windows the binary is `hadolint.exe` with a
+  `setx` PATH hint rather than a bash one. (#304)
+
 - **`setuptools` is no longer a runtime dependency, and `requirements.txt` is
   removed.** `pyproject.toml` is now the only dependency list. When installing
   from a source checkout, use `pip install .[ai]` instead of `pip install -r
@@ -83,12 +90,41 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **`--fix` no longer changes an explicit `USER root` or `USER 0`.** It used to
+  switch the line to `appuser` without creating that user, so the image still
+  built but the container could not start. The line now stays as it is, the
+  finding is listed under **Needs review**, and the re-scan still counts it. A
+  Dockerfile without a `USER` line still gets a new user and a `USER` line. (#356)
+- **`--fix` no longer adds a placeholder `HEALTHCHECK`.** The inserted
+  `CMD [ -d /proc/1 ] || exit 1` only checked that PID 1 exists, yet the re-scan
+  counted DS026 as resolved. DS026 is now listed under **Needs review** in
+  `--fix` and `--fix --dry-run`, with a reminder to add a check of the
+  application's readiness, and the Dockerfile is left unchanged. (#360)
+
+- **A Compose scan gives each image its own package fix command.** When two
+  images carried the same package on different releases, the fix plan printed
+  one command with the fixed version from only one of them, which could be a
+  version the other image's release does not have. Upgrades are now grouped by
+  package and image, and each command in a Compose run names its image. A
+  single-image scan prints the same commands as before. (#388)
+
+- **The fix plan names every service and line a change is for.** When a rule
+  fired on several Compose services or Dockerfile lines, its one line in the
+  plan named only the first, and the total below counted one finding. A reader
+  could fix one service and be told that everything was resolved. The line now
+  lists them all, and the total counts every finding. (#391)
+
 - **Findings without a severity rating are no longer dropped without a word.**
   DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
   score are listed in the priority tiers, and the completeness notes count all
   of them, also in the HTML, PDF, JSON and Markdown reports. Add `UNKNOWN` to
   `--severity` to list every one. The score and `--fail-on` are unchanged, and
   `--update-baseline` leaves unrated findings out. (#274)
+
+- **A Compose service whose Dockerfile cannot be found is no longer skipped without
+  a word.** The scan now records a detection gap that names the service and the
+  path, also when the service has an `image:`. `--incomplete-policy fail` exits 3;
+  the default policy still only warns. (#357)
 
 - **`--baseline` no longer reports old findings as new when only the image tag or
   a compose line number changed.** The image name, the OS version and the service
