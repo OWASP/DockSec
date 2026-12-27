@@ -304,12 +304,17 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
             if not os.getenv("OPENAI_API_KEY"):
                 os.environ["OPENAI_API_KEY"] = api_key
 
-            llm = ChatOpenAI(
-                model=model,
-                temperature=temperature,
-                request_timeout=timeout,
-                max_retries=max_retries
-            )
+            llm_kwargs = {
+                "model": model,
+                "request_timeout": timeout,
+                "max_retries": max_retries
+            }
+            # Newer OpenAI models reject any temperature except their default
+            # with a 400. Only send it to the old generations that accept it.
+            if model.startswith(("gpt-3.5", "gpt-4")):
+                llm_kwargs["temperature"] = temperature
+
+            llm = ChatOpenAI(**llm_kwargs)
             logger.info("OpenAI LLM initialized successfully")
             return llm
 

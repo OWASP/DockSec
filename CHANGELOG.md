@@ -70,7 +70,9 @@ All notable changes to DockSec are documented in this file.
   shuts down `gpt-4o` on 14 January 2027. DockSec keeps any model you chose
   yourself with `--model`, `LLM_MODEL` or `.docksec.yml`, so change it if that is
   `gpt-4o`. A model set directly in `DocksecConfig` is also no longer replaced
-  when the provider is not OpenAI. (#362)
+  when the provider is not OpenAI. DockSec now sends `LLM_TEMPERATURE` only to
+  `gpt-3.5` and `gpt-4` models, because `gpt-6-luna` rejects any value except its
+  own default. (#362)
 
 - **Findings without a severity rating are no longer dropped without a word.**
   DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
