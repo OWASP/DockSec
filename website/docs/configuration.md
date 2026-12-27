@@ -224,3 +224,6 @@ ignores:
     justification: vulnerable_code_not_in_execute_path
     expires: 2027-01-31
 ```
+
+If no waiver qualifies, DockSec writes nothing, leaves an existing `FILE` as it
+is and exits 2, because an OpenVEX document needs at least one statement.

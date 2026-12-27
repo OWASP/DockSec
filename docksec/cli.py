@@ -329,6 +329,13 @@ def main() -> None:
             sys.exit(2)
         for warning in ignore_warnings + vex_warnings:
             output.warn(warning)
+        # OpenVEX requires at least one statement, so an empty document is not
+        # valid. FILE is left alone, and exit 0 always means it was written.
+        if not document['statements']:
+            output.error(f"Nothing to export: no waiver in {ignore_path} "
+                         f"qualifies as a VEX statement. "
+                         f"'{args.export_vex}' was not written")
+            sys.exit(2)
         try:
             with open(args.export_vex, 'w', encoding='utf-8') as handle:
                 _json.dump(document, handle, indent=2)

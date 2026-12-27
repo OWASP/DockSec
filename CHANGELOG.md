@@ -403,6 +403,11 @@ All notable changes to DockSec are documented in this file.
   could fix one service and be told that everything was resolved. The line now
   lists them all, and the total counts every finding. (#391)
 
+- **`--export-vex` no longer writes an empty OpenVEX document.** When no waiver
+  qualified, it wrote a file with no statements, which the OpenVEX schema
+  rejects, and exited 0. It now prints a message, leaves any existing file alone
+  and exits 2. (#361)
+
 - **Findings without a severity rating are no longer dropped without a word.**
   DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS
   score are listed in the priority tiers, and the completeness notes count all
