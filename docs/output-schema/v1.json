@@ -93,6 +93,13 @@
       },
       "description": "Rule-detected chains in a compose stack. --json only, and only when a chain was found."
     },
+    "image_signatures": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/image_signature"
+      },
+      "description": "Signature check of each image. Present only when the check was requested."
+    },
     "ai_analysis": {
       "type": "object",
       "description": "AI findings, present only when the AI pass ran. Model output, so its contents are not covered by schema_version."
@@ -206,7 +213,7 @@
     },
     "completeness": {
       "type": "object",
-      "description": "What the scan could not determine. --json only.",
+      "description": "What the scan could not determine.",
       "required": [
         "complete",
         "has_detection_gap",
@@ -363,7 +370,7 @@
         },
         "Source": {
           "type": "string",
-          "description": "Scanner that reported a Dockerfile finding."
+          "description": "Tool that reported a finding other than a package vulnerability."
         },
         "EPSS": {
           "type": "number",
@@ -442,6 +449,100 @@
         "source": {
           "type": "string",
           "description": "How the chain was detected, such as 'rules'."
+        }
+      }
+    },
+    "image_signature": {
+      "type": "object",
+      "description": "Signature and provenance check of one image.",
+      "required": [
+        "image",
+        "line",
+        "reference",
+        "status",
+        "signature",
+        "provenance",
+        "signer",
+        "expected_signers",
+        "reason",
+        "reason_kind"
+      ],
+      "properties": {
+        "image": {
+          "type": "string",
+          "description": "Image as written in the Dockerfile or given with -i. The file path when the check covers a whole file."
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Line of the FROM instruction, or null when there is none."
+        },
+        "reference": {
+          "type": "string",
+          "description": "Reference that was verified. For a scanned image this is its registry digest, when known."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "unexpected_signer",
+            "signed",
+            "unsigned",
+            "not_checked"
+          ],
+          "description": "Result for the image, from its signature and its provenance."
+        },
+        "signature": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "unexpected_signer",
+            "signed",
+            "unsigned",
+            "not_checked"
+          ],
+          "description": "Result of the signature check alone."
+        },
+        "provenance": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "unexpected_signer",
+            "signed",
+            "unsigned",
+            "not_checked"
+          ],
+          "description": "Result of the SLSA provenance check alone."
+        },
+        "signer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who signed the image, when known."
+        },
+        "expected_signers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Signers the trust policy accepts for the image."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why there is no result. Empty unless status is 'not_checked'."
+        },
+        "reason_kind": {
+          "type": "string",
+          "enum": [
+            "",
+            "skipped",
+            "unavailable",
+            "failed"
+          ],
+          "description": "Kind of reason. Empty unless status is 'not_checked'."
         }
       }
     }

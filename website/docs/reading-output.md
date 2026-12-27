@@ -125,8 +125,7 @@ The `--json` payload and the JSON report file both carry a top-level
 `schema_version`, and are described by one published
 [JSON Schema](https://github.com/OWASP/DockSec/blob/main/docs/output-schema/v1.json).
 The report file leaves out some blocks that `--json` has, such as
-`priority_counts` and `scan_info.completeness`; the schema marks those as
-optional.
+`priority_counts` and `exploit_chains`; the schema marks those as optional.
 
 `schema_version` is an integer that is bumped only for a breaking change:
 

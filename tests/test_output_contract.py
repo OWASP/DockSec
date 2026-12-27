@@ -174,7 +174,7 @@ class TestOutputSchema(unittest.TestCase):
         """The compose scan, its failures, chains and coverage gaps come from
         the real code; only the per-service scanner, which needs a binary, is
         replaced."""
-        from docksec import chains, completeness
+        from docksec import chains, completeness, provenance
         from docksec.ai_analysis import to_legacy_shape
         from docksec.compose_scanner import ComposeOrchestrator
 
@@ -194,9 +194,30 @@ class TestOutputSchema(unittest.TestCase):
             ["web", "db"],
         )
 
+        # Real scans verify either a Dockerfile's images or a compose file, never
+        # both. One result of each kind covers every shape.
+        signature_checks = [
+            provenance.ImageCheck(
+                "python:3.12", line=1, status=provenance.UNSIGNED,
+                signature=provenance.UNSIGNED, provenance=provenance.UNSIGNED,
+            ),
+            provenance.ImageCheck(
+                "registry.test/app:1", status=provenance.UNEXPECTED,
+                signature=provenance.UNEXPECTED, signer="someone@example.test",
+                expected=["release@example.test"],
+            ),
+            provenance.compose_not_covered("docker-compose.yml"),
+        ]
+
         results = _results()
         results.update(
-            json_data=results["json_data"] + compose_results["json_data"],
+            json_data=(
+                results["json_data"]
+                + compose_results["json_data"]
+                + provenance.to_findings(signature_checks, "Dockerfile")
+            ),
+            image_signatures=[check.to_dict() for check in signature_checks],
+            unrated_count=1,
             scan_mode=compose_results["scan_mode"],
             failed_services=compose_results["failed_services"],
             total_services=compose_results["total_services"],

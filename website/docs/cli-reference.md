@@ -184,8 +184,8 @@ Every scan writes four report files by default; `--format` picks a subset:
 - **pdf**: a portable, presentation-ready document.
 - **json**: scan metadata, severity counts and every finding. It follows the
   same [versioned schema](/docs/reading-output#output-schema-and-versioning) as
-  `--json`, but leaves out some blocks, such as coverage gaps and priority
-  counts.
+  `--json`, but leaves out some blocks, such as priority counts and exploit
+  chains.
 - **csv**: one row per finding. With zero findings DockSec still writes a
   header-only file, so automation never breaks on a missing file.
 - **markdown**: opt-in. A severity summary and finding table that renders in
