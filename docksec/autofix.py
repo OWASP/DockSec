@@ -41,6 +41,8 @@ APPLICABLE_EDITS = {"add_user", "add_healthcheck", "apt_no_recommends", "add_to_
 #       means knowing where the project keeps secrets.
 #   DS017 / DL3059 (combine RUN layers) - rewriting shell across lines risks
 #       changing behaviour.
+#   An explicit `USER root` (DS002, DL3002) - see _explicit_root_user. Only a
+#       missing USER is added, together with the user it switches to.
 UNSAFE_EDITS = {
     "pin_base_image": "choosing a version is a judgement call; an inapplicable tag breaks the build",
 }
@@ -118,6 +120,19 @@ def _find_last_instruction_index(lines: List[str], instructions: Tuple[str, ...]
     return found
 
 
+def _explicit_root_user(lines: List[str]) -> Optional[str]:
+    """Where the last USER line switches to root, or None when it does not.
+
+    Rewriting that line would need a user that exists in the image and can read
+    and write what the service needs, which the Dockerfile alone does not tell.
+    """
+    last = _find_last_instruction_index(lines, ("USER",))
+    parts = lines[last].split() if last != -1 else []
+    if len(parts) > 1 and parts[1].split(":")[0].lower() in ("root", "0"):
+        return f"line {last + 1} sets 'USER {parts[1]}'"
+    return None
+
+
 def _add_user(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     """Insert a non-root USER before the final CMD/ENTRYPOINT.
 
@@ -125,18 +140,8 @@ def _add_user(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     image has no CMD or ENTRYPOINT at all the line is appended, which is still
     correct.
     """
-    if any(line.strip().upper().startswith("USER ") and
-           line.strip().split()[1].lower() not in ("root", "0")
-           for line in lines if len(line.strip().split()) > 1):
+    if any(line.strip().upper().startswith("USER ") for line in lines):
         return lines, None
-
-    # Replace an explicit `USER root` rather than adding a second USER line.
-    for index, line in enumerate(lines):
-        parts = line.strip().split()
-        if len(parts) > 1 and parts[0].upper() == "USER" and parts[1].lower() in ("root", "0"):
-            new_lines = list(lines)
-            new_lines[index] = f"USER {DEFAULT_USER}\n"
-            return new_lines, f"replaced 'USER {parts[1]}' with 'USER {DEFAULT_USER}' on line {index + 1}"
 
     insert_at = _find_last_instruction_index(lines, ("CMD", "ENTRYPOINT"))
     block = [
@@ -287,6 +292,14 @@ def apply_to_dockerfile(
     for edit in applicable:
         handler = EDIT_HANDLERS.get(edit["edit_kind"])
         if not handler:
+            continue
+        root_user = _explicit_root_user(lines) if handler is _add_user else None
+        if root_user:
+            # First, because the output only shows the first few manual items.
+            result.skipped.insert(0, {
+                **edit,
+                "reason": f"{root_user}; create the user and check file permissions before switching",
+            })
             continue
         new_lines, description = handler(lines)
         if description is None:
