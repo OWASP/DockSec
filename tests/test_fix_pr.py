@@ -4,10 +4,13 @@
 
 import io
 import json
+import base64
 from urllib.error import HTTPError
 import pytest
 
 from docksec.fix_pr import FixPR, FixPRContextError
+
+FIXED_DOCKERFILE = "FROM python:3.12-slim\nRUN useradd --create-home app\nUSER app\n"
 
 class FakeResponse:
     """Stand-in for urllib's response: _api only uses .status and .read()."""
@@ -18,6 +21,88 @@ class FakeResponse:
 
     def read(self):
         return json.dumps(self._payload if self._payload is not None else {}).encode()
+
+
+def test_commit_dockerfile_creates_when_absent(monkeypatch):
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.method, req.full_url, json.loads(req.data) if req.data else None))
+
+        if req.method == "GET":
+            raise HTTPError(req.full_url, 404, "Not Found", {},
+                            io.BytesIO(b'{"message}: "Not Found'))
+        return FakeResponse({}, status=201)
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    result = fp.commit_dockerfile(FIXED_DOCKERFILE, "fix: apply safe autofixes")
+
+    puts = [c for c in calls if c[0] == "PUT"]
+    assert len(puts) == 1
+    assert puts[0][1] == "https://api.github.com/repos/owner/repo/contents/Dockerfile"
+    payload = puts[0][2]
+    assert payload["message"] == "fix: apply safe autofixes"
+    assert base64.b64decode(payload["content"]).decode() == FIXED_DOCKERFILE
+    assert payload["branch"] == "docksec/fixes"
+    assert "sha" not in payload
+    assert result is True
+
+
+def test_commit_dockerfile_updates_when_different(monkeypatch):
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.method, req.full_url, json.loads(req.data) if req.data else None))
+
+        if req.method == "GET":
+            return FakeResponse({"sha": "oldblobsha",
+                                "content": base64.b64encode(b"FROM python:3.11\n").decode()})
+        return FakeResponse({}, status=200)
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    result = fp.commit_dockerfile(FIXED_DOCKERFILE, "fix: apply safe updates")
+
+    puts = [c for c in calls if c[0] == "PUT"]
+    assert len(puts) == 1
+    assert puts[0][1] == "https://api.github.com/repos/owner/repo/contents/Dockerfile"
+    payload = puts[0][2]
+    assert payload["message"] == "fix: apply safe updates"
+    assert base64.b64decode(payload["content"]).decode() == FIXED_DOCKERFILE
+    assert payload["branch"] == "docksec/fixes"
+    assert payload["sha"] == "oldblobsha"
+    assert result is True
+
+def test_commit_dockerfile_skips_when_identical(monkeypatch):
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.method, req.full_url, json.loads(req.data) if req.data else None))
+
+        if req.method == "GET":
+            return FakeResponse({"sha": "oldblobsha",
+                                "content": base64.b64encode(FIXED_DOCKERFILE.encode()).decode()})
+        return FakeResponse({}, status=200)
+        
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    result = fp.commit_dockerfile(FIXED_DOCKERFILE, "skip: identical files")
+
+    puts = [c for c in calls if c[0] == "PUT"]
+    assert puts == []
+    assert len(calls) == 1
+    assert result is False
+
 
 def test_ensure_branch_creates_when_missing(monkeypatch):
     calls = []

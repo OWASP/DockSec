@@ -13,6 +13,7 @@ with stdlib urllib only -- no gh CLI, no token in argv or URLs.
 
 import os
 import json
+import base64
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 
@@ -24,6 +25,7 @@ ALLOWED_EVENTS = frozenset({"push", "schedule", "workflow_dispatch"})
 API_BASE = "https://api.github.com"
 FIXES_BRANCH = "docksec/fixes"
 FIXES_BRANCH_ENCODED = "docksec%2Ffixes"
+DOCKERFILE_PATH = "Dockerfile"
 
 class FixPR:
     """
@@ -114,3 +116,40 @@ class FixPR:
                 {"ref": f"refs/heads/{FIXES_BRANCH}", "sha": base_sha})
             else:
                 raise
+
+    def commit_dockerfile(self, content, message):
+        """
+        Commits the Dockerfile to the ``docksec/fixes`` branch. Only ever commits
+        the given content to the Dockerfile path -- never ``.bak``, never other paths.
+
+        Args:
+            content: the fixed Dockerfile text (str),
+            message: commit message (str)
+
+        Returns:
+            bool: True if a commit was made, False if skipped (identical).
+        """
+        path = f"/repos/{self.repository}/contents/{DOCKERFILE_PATH}"
+        encoded = base64.b64encode(content.encode()).decode()
+        try:
+            status, body = self._api("GET", f"{path}?ref={FIXES_BRANCH_ENCODED}")
+
+        except HTTPError as e:
+            if e.code != 404:
+                raise
+
+            self._api("PUT", path,
+            {"message": message, "content": encoded, "branch": FIXES_BRANCH})
+
+            return True
+
+        existing = base64.b64decode(body["content"]).decode()
+
+        if existing == content:
+            return False
+        else:
+
+            self._api("PUT", path,
+            {"message": message, "content": encoded, "branch": FIXES_BRANCH, "sha": body["sha"]})
+
+            return True
