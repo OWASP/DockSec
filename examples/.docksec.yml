@@ -53,6 +53,13 @@ output_dir: ./security-reports
 # after the baseline was captured trip the gate.
 # baseline: .docksec-baseline.json
 
+# Who you expect to sign your base images. Adding an entry turns on the check
+# that --verify-images runs, which needs cosign and network access.
+# trust_policy:
+#   - image: ghcr.io/acme/*
+#     issuer: https://token.actions.githubusercontent.com
+#     subject: https://github.com/acme/images/.github/workflows/release.yml@refs/heads/main
+
 # Rules to switch off entirely. Use this for checks that do not apply to your
 # environment; prefer the waiver file above for individual findings you have
 # accepted, since those carry a reason and an expiry.

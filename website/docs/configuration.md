@@ -71,6 +71,8 @@ which policy was applied.
 | `no_cache` | `--no-cache` | Bypass the scan cache |
 | `ignore_file` | `--ignore-file` | Waiver file path |
 | `baseline` | `--baseline` | Baseline file path |
+| `verify_images` | `--verify-images` | Verify who signed the base images |
+| `trust_policy` | - | [Expected signers](#verifying-base-images); turns `verify_images` on |
 | `rules.disabled` | - | Rule IDs to switch off entirely |
 | `licenses.enabled` | `--licenses` | Run Trivy's licence scanner for image scans |
 | `licenses.deny` | - | Exact SPDX identifiers that become findings |
@@ -146,6 +148,79 @@ fails is reported separately from the vulnerability scan (`license_scan` in
 not mark the image vulnerability scan as failed. The scan cache keys
 explicit `--licenses` separately from a config-enabled policy, and a skipped
 or failed licence outcome is never cached or replayed from the cache.
+
+## Verifying base images
+
+`--verify-images` checks who signed each `FROM` image, and the image passed with
+`-i`, using [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
+2.6 or later. It is off by default, because many public images, including the
+Docker Official Images, are not signed with cosign.
+
+A trust policy says who you expect the signer to be. Adding one to `.docksec.yml`
+also turns the check on:
+
+```yaml
+trust_policy:
+  # Images your own GitHub Actions workflow signs
+  - image: ghcr.io/acme/*
+    issuer: https://token.actions.githubusercontent.com
+    subject: https://github.com/acme/images/.github/workflows/release.yml@refs/heads/main
+  # Any workflow of one repository
+  - image: ghcr.io/acme/tools/*
+    issuer: https://token.actions.githubusercontent.com
+    subject_regexp: https://github\.com/acme/tools/\.github/workflows/.*
+```
+
+| Key | Meaning |
+| --- | --- |
+| `image` | Repository pattern without a tag. `*` matches anything, including `/`. `python` and `docker.io/library/python` are the same image. |
+| `issuer` | OIDC issuer of the signing certificate |
+| `subject` | Exact identity of the signer |
+| `subject_regexp` | Regular expression for the identity, instead of `subject`. It has to match all of it. |
+
+If several entries match an image, one matching signer is enough. Expected
+signers for `gcr.io/distroless/*` and `cgr.dev/chainguard/*` are built in, as
+their publishers document them. Your own entries replace them for the images they
+match.
+
+To see who signed an image, so that you can compare it with what the publisher
+documents:
+
+```bash
+cosign verify IMAGE --certificate-identity-regexp '.*' --certificate-oidc-issuer-regexp '.*'
+```
+
+Each image gets one of these results, also in the `image_signatures` list of the
+JSON output:
+
+| Status | Meaning | Finding |
+| --- | --- | --- |
+| `verified` | Signature or SLSA provenance from an expected signer | - |
+| `unexpected_signer` | Signed by somebody else, or with a key pair | `image-unexpected-signer`, HIGH |
+| `unsigned` | No signature and no provenance | `image-unsigned`, MEDIUM |
+| `signed` | Signed, but no entry covers this image | - |
+| `not_checked` | No answer, with the reason | - |
+
+`not_checked` is never reported as unsigned or as verified. What it does to the
+exit code depends on the reason:
+
+- **The check failed**, for example because the registry did not answer or
+  `FROM ${BASE}` has no default: the scan is incomplete and exits `3`.
+- **cosign is not installed, or the scan is of a Compose file**: the scan
+  continues and lists a coverage gap. In CI, add `--incomplete-policy fail` so
+  that this exits `3` too.
+- **`--offline`, an image that was never pushed, or a key-pair signature on an
+  image without a policy entry**: a coverage note.
+
+Things to know:
+
+- A tag is verified as it points now. Pin the digest in `FROM` to be sure that
+  the build uses the image that was verified.
+- `ARG` defaults are used to resolve `FROM ${BASE}`. Values you pass with
+  `docker build --build-arg` are not known to DockSec.
+- Only identity-based (keyless) signatures are verified, not key pairs.
+- Images of a Compose file and `COPY --from=<image>` are not covered.
+- The DockSec container image does not include cosign.
 
 ## Waivers
 

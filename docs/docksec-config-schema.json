@@ -52,6 +52,58 @@
       },
       "title": "RulesConfig",
       "type": "object"
+    },
+    "TrustPolicyEntry": {
+      "additionalProperties": false,
+      "description": "Who is expected to sign the images that match a pattern.\n\nThe identity is the one in the signing certificate, as cosign reports it:\nthe OIDC issuer that vouched for the signer, and the subject it vouched for\n(a workflow URL for GitHub Actions, an email address for a person or a\nservice account).",
+      "properties": {
+        "image": {
+          "description": "Repository pattern without a tag, e.g. 'ghcr.io/acme/*'. '*' also matches '/'.",
+          "minLength": 1,
+          "title": "Image",
+          "type": "string"
+        },
+        "issuer": {
+          "description": "OIDC issuer URL of the signing certificate.",
+          "minLength": 1,
+          "title": "Issuer",
+          "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exact identity of the signer. Set this or subject_regexp.",
+          "title": "Subject"
+        },
+        "subject_regexp": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Regular expression that must match the whole signer identity. Set this or subject.",
+          "title": "Subject Regexp"
+        }
+      },
+      "required": [
+        "image",
+        "issuer"
+      ],
+      "title": "TrustPolicyEntry",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -202,6 +254,27 @@
       "default": null,
       "description": "Path to a baseline file for ratchet mode.",
       "title": "Baseline"
+    },
+    "verify_images": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Verify the signatures and build provenance of base images with cosign. On by default when trust_policy has entries.",
+      "title": "Verify Images"
+    },
+    "trust_policy": {
+      "description": "The identities expected to sign your base images.",
+      "items": {
+        "$ref": "#/$defs/TrustPolicyEntry"
+      },
+      "title": "Trust Policy",
+      "type": "array"
     },
     "rules": {
       "$ref": "#/$defs/RulesConfig",

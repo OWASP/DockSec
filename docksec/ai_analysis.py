@@ -134,7 +134,10 @@ def _format_vulnerabilities(vulnerabilities: List[Dict]) -> str:
 
 def _format_dockerfile_findings(findings: List[Dict]) -> str:
     """Render Dockerfile misconfigurations with their line numbers."""
-    config_findings = [f for f in findings if f.get("PkgName") == "dockerfile"]
+    config_findings = [
+        f for f in findings
+        if f.get("PkgName") == "dockerfile" or f.get("Source") == "cosign"
+    ]
     if not config_findings:
         return "No Dockerfile misconfigurations were found."
 

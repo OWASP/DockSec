@@ -40,6 +40,10 @@ File format::
       disabled:
         - compose-missing-healthcheck
         - compose-no-resource-limits
+    trust_policy:
+      - image: ghcr.io/acme/*
+        issuer: https://token.actions.githubusercontent.com
+        subject: https://github.com/acme/images/.github/workflows/release.yml@refs/heads/main
 
 Unlike the ignore file - whose malformed entries are skipped with a warning
 because suppression is advisory - a malformed config file is a hard error that
@@ -146,6 +150,60 @@ class LicensesConfig(BaseModel):
         return bool(self.deny or self.warn)
 
 
+class TrustPolicyEntry(BaseModel):
+    """Who is expected to sign the images that match a pattern.
+
+    The identity is the one in the signing certificate, as cosign reports it:
+    the OIDC issuer that vouched for the signer, and the subject it vouched for
+    (a workflow URL for GitHub Actions, an email address for a person or a
+    service account).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    image: str = Field(
+        min_length=1,
+        description=(
+            "Repository pattern without a tag, e.g. 'ghcr.io/acme/*'. "
+            "'*' also matches '/'."
+        ),
+    )
+    issuer: str = Field(
+        min_length=1,
+        description="OIDC issuer URL of the signing certificate.",
+    )
+    subject: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Exact identity of the signer. Set this or subject_regexp.",
+    )
+    subject_regexp: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Regular expression that must match the whole signer identity. "
+            "Set this or subject."
+        ),
+    )
+
+    @field_validator("image")
+    @classmethod
+    def _check_image(cls, value: str) -> str:
+        # A pattern with a tag would never match, so the images it was meant
+        # for would silently lose their expected signer.
+        if "@" in value or ":" in value.rpartition("/")[2]:
+            raise ValueError(
+                f"invalid image pattern {value!r}; leave out the tag and digest"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _check_subject(self) -> "TrustPolicyEntry":
+        if (self.subject is None) == (self.subject_regexp is None):
+            raise ValueError("set exactly one of subject and subject_regexp")
+        return self
+
+
 class DocksecFileConfig(BaseModel):
     """Schema for .docksec.yml.
 
@@ -200,6 +258,17 @@ class DocksecFileConfig(BaseModel):
     baseline: str | None = Field(
         default=None,
         description="Path to a baseline file for ratchet mode.",
+    )
+    verify_images: bool | None = Field(
+        default=None,
+        description=(
+            "Verify the signatures and build provenance of base images with "
+            "cosign. On by default when trust_policy has entries."
+        ),
+    )
+    trust_policy: list[TrustPolicyEntry] = Field(
+        default_factory=list,
+        description="The identities expected to sign your base images.",
     )
     rules: RulesConfig = Field(
         default_factory=RulesConfig,

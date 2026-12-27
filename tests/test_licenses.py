@@ -402,7 +402,7 @@ def test_sarif_license_finding_is_not_cve_shaped():
     finding = scanner._license_findings(scanner._extract_licenses(FIXTURE))[0]
     rule = ReportGenerator._sarif_rule("DOCKSEC-LICENSE-DENIED", finding)
     # No fabricated CVSS-equivalent security-severity for a policy finding.
-    assert rule["properties"]["security-severity"] == ""
+    assert "security-severity" not in rule["properties"]
     assert rule["properties"]["tags"] == ["license", "policy"]
     result = ReportGenerator._sarif_result(
         "DOCKSEC-LICENSE-DENIED", finding, "fixture:latest"

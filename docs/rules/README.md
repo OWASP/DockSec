@@ -1,11 +1,15 @@
-# Compose rule reference
+# Rule reference
+
+[Compose rules](#compose-rules) · [Image signature rules](#image-signature-rules)
+
+## Compose rules
 
 Every Docker Compose rule DockSec applies, what it catches, why it matters, and when you might
 reasonably keep the pattern it flags.
 
 Each rule ID is stable and can be used to suppress a finding, either permanently with
-[`rules.disabled`](../../README.md#disabling-rules) or per-finding with an auditable
-[waiver](../../README.md#ignoring-findings-waivers).
+[`rules.disabled`](https://owasp.github.io/DockSec/docs/configuration#disabling-rules) or per-finding with an auditable
+[waiver](https://owasp.github.io/DockSec/docs/configuration#waivers).
 
 Several of these rules also combine into [exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains) - cases where two
 findings that look minor individually form one exploitable path.
@@ -29,3 +33,13 @@ findings that look minor individually form one exploitable path.
 | [`compose-privileged`](compose-privileged.md) | CRITICAL | A service sets `privileged: true`. |
 | [`compose-sensitive-host-mount`](compose-sensitive-host-mount.md) | CRITICAL | A service bind-mounts `/`, `/etc`, `/root`, `/var/run`, `/proc`, or `/sys`. |
 | [`compose-writable-root-fs`](compose-writable-root-fs.md) | LOW | A service does not set `read_only: true`. |
+
+## Image signature rules
+
+Applied to `FROM` images and the `-i` image when
+[image verification](https://owasp.github.io/DockSec/docs/configuration#verifying-base-images) is on.
+
+| Rule | Severity | Catches |
+| --- | --- | --- |
+| [`image-unexpected-signer`](image-unexpected-signer.md) | HIGH | An image is signed, but not by an identity the trust policy lists for it. |
+| [`image-unsigned`](image-unsigned.md) | MEDIUM | An image has neither a cosign signature nor SLSA build provenance. |

@@ -4,6 +4,7 @@ import json
 import subprocess
 import hashlib
 import tempfile
+from copy import deepcopy
 from typing import List, Tuple, Dict, Optional
 from datetime import datetime
 import re
@@ -18,7 +19,7 @@ from collections import defaultdict
 logger = get_custom_logger(__name__)
 
 class ScanResultsCache:
-    """Simple cache for scan results to avoid re-scanning same images."""
+    """Isolate raw scans from per-run filtering, EPSS and service tags."""
     
     def _load_cache(self) -> Dict:
         """Load cache from disk."""
@@ -82,7 +83,7 @@ class ScanResultsCache:
             del self.cache[key]
             self._save_cache()
             return None
-        return copy.deepcopy(entry)
+        return deepcopy(entry)
 
     def set(self, image_id: str, results: Dict, severity: str = "CRITICAL,HIGH", extra: str = "") -> None:
         """Cache scan results for an image scanned at a given severity."""
@@ -91,7 +92,7 @@ class ScanResultsCache:
             "image": image_id,
             "severity": severity,
             "timestamp": datetime.now().isoformat(),
-            "results": copy.deepcopy(results)
+            "results": deepcopy(results)
         }
         self._save_cache()
     
@@ -238,13 +239,13 @@ class DockerSecurityScanner:
         
         # Print compact single-line summary
         total = sum(severity_counts.values())
-        severity_order = [Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW]
+        severity_order = list(Severity)
         summary_parts = []
         
         for severity in severity_order:
             count = severity_counts.get(severity, 0)
             if count > 0:
-                summary_parts.append(f"{severity}: {count}")
+                summary_parts.append(f"{severity.value}: {count}")
         
         ui.detail(f"  Vulnerabilities: {' | '.join(summary_parts)} | Total: {total}")
         
@@ -566,14 +567,16 @@ class DockerSecurityScanner:
                 "Trivy is required for vulnerability scanning. Install it:\n"
                 "  - Linux/Mac: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin\n"
                 "  - Windows: See https://aquasecurity.github.io/trivy/latest/getting-started/installation/\n"
-                "  - Or run: python setup_external_tools.py"
+                "  - Or run: python -m docksec.setup_external_tools"
             ),
             'hadolint': (
                 "Hadolint is required for Dockerfile linting. Install it:\n"
-                "  - Linux: curl -L -o hadolint https://github.com/hadolint/hadolint/releases/latest/download/hadolint-Linux-x86_64 && chmod +x hadolint && sudo mv hadolint /usr/local/bin/\n"
+                "  - Linux: download hadolint-Linux-x86_64 (x86_64) or hadolint-Linux-arm64 (arm64)\n"
+                "    from https://github.com/hadolint/hadolint/releases and check it against\n"
+                "    the release's checksums.sha256 before putting it on PATH\n"
                 "  - macOS: brew install hadolint\n"
                 "  - Windows: See https://github.com/hadolint/hadolint#install\n"
-                "  - Or run: python setup_external_tools.py"
+                "  - Or run: python -m docksec.setup_external_tools"
             )
         }
         return instructions.get(tool, f"Please install {tool} from its official documentation.")

@@ -1,5 +1,6 @@
 import copy
 import os
+import re
 from typing import Dict, List, Any
 from pathlib import Path
 
@@ -384,6 +385,20 @@ class ComposeScanner:
             return {}
         return self.data.get('services', {})
 
+
+def _expects_local_dockerfile(build: Any) -> bool:
+    """Whether ``build:`` names a Dockerfile that has to be on this machine.
+
+    A remote context has its own, and ``dockerfile_inline`` needs no file.
+    """
+    context = build
+    if isinstance(build, dict):
+        if build.get('dockerfile_inline'):
+            return False
+        context = build.get('context', '.')
+    return not re.match(r'[a-z][a-z0-9+.-]*://|git@|github\.com/', str(context), re.IGNORECASE)
+
+
 class ComposeOrchestrator:
     def __init__(self, compose_path: str, scan_only: bool = False, offline: bool = False, licenses_enabled: bool = False, license_deny=None, license_warn=None, licenses_explicit: bool = False):
         self.compose_path = compose_path
@@ -444,6 +459,7 @@ class ComposeOrchestrator:
                         entry["reason"] = f"{entry['reason']}; {reason}"
                     return
             failed_services.append({"service": service, "reason": reason})
+        missing_dockerfiles: List[Dict[str, str]] = []
         
         for service_name, config in services.items():
             if not isinstance(config, dict):
@@ -468,6 +484,8 @@ class ComposeOrchestrator:
                     context = build.get('context', '.')
                     dockerfile = build.get('dockerfile', 'Dockerfile')
                     dockerfile_path = os.path.join(context, dockerfile)
+                if dockerfile_path:
+                    dockerfile_path = os.path.expanduser(dockerfile_path)
                     
             if dockerfile_path and not os.path.isfile(dockerfile_path):
                 # Try relative to compose file
@@ -476,6 +494,13 @@ class ComposeOrchestrator:
                 if os.path.isfile(alt_path):
                     dockerfile_path = alt_path
                 else:
+                    # Recorded also when the service has an image: the image is
+                    # scanned, but the build never was.
+                    if _expects_local_dockerfile(build):
+                        missing_dockerfiles.append({
+                            "service": service_name,
+                            "path": os.path.normpath(dockerfile_path)
+                        })
                     dockerfile_path = None
                     
             if not dockerfile_path and not image_name:
@@ -527,9 +552,11 @@ class ComposeOrchestrator:
                         # Tag copies with the service name: res may be the
                         # cached results object, and mutating its findings
                         # would re-prefix Target on every repeat/cache hit.
+                        # Image keeps each image's upgrades apart (#388)
                         for f in res['json_data']:
                             tagged = dict(f)
                             tagged['Target'] = f"{service_name} ({f.get('Target', '')})"
+                            tagged['Image'] = image_name
                             all_findings.append(tagged)
                 else:
                     # Both
@@ -551,6 +578,7 @@ class ComposeOrchestrator:
                         for f in res['json_data']:
                             tagged = dict(f)
                             tagged['Target'] = f"{service_name} ({f.get('Target', '')})"
+                            tagged['Image'] = image_name
                             all_findings.append(tagged)
                 if self.licenses_enabled and res is None:
                     # Dockerfile-only service: same rule as a single scan.
@@ -610,6 +638,7 @@ class ComposeOrchestrator:
             'json_data': all_findings,
             'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             'image_name': "Multiple Services",
+            'missing_dockerfiles': missing_dockerfiles,
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
