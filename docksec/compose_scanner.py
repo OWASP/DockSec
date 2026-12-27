@@ -424,6 +424,14 @@ class ComposeScanner:
         return [str(path) for path in paths if path]
 
 
+def _service_defines_healthcheck(config: dict) -> bool:
+    """Return True when a compose service configures an active healthcheck."""
+    hc = config.get('healthcheck')
+    if not isinstance(hc, dict) or not hc:
+        return False
+    return not bool(hc.get('disable', False))
+
+
 def _expects_local_dockerfile(build: Any) -> bool:
     """Whether ``build:`` names a Dockerfile that has to be on this machine.
 
@@ -563,7 +571,11 @@ class ComposeOrchestrator:
                         all_findings.extend(res['json_data'])
                 else:
                     # Both
-                    res = service_scanner.run_full_scan(severity)
+                    ignored_df_ids = {"DS026"} if _service_defines_healthcheck(config) else None
+                    if ignored_df_ids:
+                        res = service_scanner.run_full_scan(severity, ignored_dockerfile_ids=ignored_df_ids)
+                    else:
+                        res = service_scanner.run_full_scan(severity)
                     if not res['dockerfile_scan']['success'] or not res['image_scan']['success']:
                         all_success = False
 
@@ -584,10 +596,16 @@ class ComposeOrchestrator:
                     if res['image_scan'].get('output') and not res['image_scan'].get('skipped'):
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
-                        for f in res['json_data']:
+                        json_items = res['json_data']
+                        if ignored_df_ids:
+                            json_items = [
+                                f for f in json_items
+                                if f.get('VulnerabilityID') not in ignored_df_ids
+                            ]
+                        for f in json_items:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
                             f['Image'] = image_name
-                        all_findings.extend(res['json_data'])
+                        all_findings.extend(json_items)
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
                 all_success = False
