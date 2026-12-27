@@ -77,10 +77,9 @@ class FixPlan:
 
     @property
     def resolved_count(self) -> int:
-        return (
-            sum(item["finding_count"] for item in self.package_upgrades)
-            + len(self.dockerfile_edits)
-            + len(self.compose_edits)
+        return sum(
+            item["finding_count"]
+            for item in self.package_upgrades + self.dockerfile_edits + self.compose_edits
         )
 
     @property
@@ -266,34 +265,43 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
         )
     )
 
-    # Dockerfile and compose edits, deduplicated by rule.
-    seen_rules = set()
+    # Dockerfile and compose edits, deduplicated by rule. The one edit names
+    # every line or service the rule fired on and counts all of its findings
+    # (#391).
+    by_rule: Dict[str, Dict] = {}
     for finding in findings:
         rule_id = str(finding.get("VulnerabilityID") or "")
-        if not rule_id or rule_id in seen_rules:
+        if rule_id in DOCKERFILE_FIXES:
+            place, places = finding.get("Line"), "lines"
+        elif rule_id in COMPOSE_FIXES:
+            place, places = _service_from_target(finding.get("Target")), "services"
+        else:
             continue
 
-        if rule_id in DOCKERFILE_FIXES:
-            seen_rules.add(rule_id)
-            instruction, edit_kind = DOCKERFILE_FIXES[rule_id]
-            plan.dockerfile_edits.append({
+        edit = by_rule.get(rule_id)
+        if edit is None:
+            edit = by_rule[rule_id] = {
                 "rule": rule_id,
                 "severity": finding.get("Severity"),
-                "line": finding.get("Line"),
-                "instruction": instruction,
-                "edit_kind": edit_kind,
-                "file": dockerfile_path or finding.get("Target"),
-            })
-        elif rule_id in COMPOSE_FIXES:
-            seen_rules.add(rule_id)
-            plan.compose_edits.append({
-                "rule": rule_id,
-                "severity": finding.get("Severity"),
-                "instruction": COMPOSE_FIXES[rule_id],
-                "service": _service_from_target(finding.get("Target")),
-            })
+                "finding_count": 0,
+                places: [],
+            }
+            if places == "lines":
+                edit["instruction"], edit["edit_kind"] = DOCKERFILE_FIXES[rule_id]
+                edit["file"] = dockerfile_path or finding.get("Target")
+                plan.dockerfile_edits.append(edit)
+            else:
+                edit["instruction"] = COMPOSE_FIXES[rule_id]
+                plan.compose_edits.append(edit)
+        edit["finding_count"] += 1
+        if place and place not in edit[places]:
+            edit[places].append(place)
 
-    plan.dockerfile_edits.sort(key=lambda e: (-Severity.rank(e["severity"]), e["line"] or 0))
+    for edit in plan.dockerfile_edits:
+        edit["lines"].sort()
+    plan.dockerfile_edits.sort(
+        key=lambda e: (-Severity.rank(e["severity"]), e["lines"][0] if e["lines"] else 0)
+    )
     plan.compose_edits.sort(key=lambda e: -Severity.rank(e["severity"]))
 
     # Anything with no mechanical fix. Package findings without a fixed version

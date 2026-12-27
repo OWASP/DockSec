@@ -59,6 +59,36 @@ class TestContextAssembly(unittest.TestCase):
         for expected in ("CVE-2021-44228", "log4j", "2.17.1", "fix_now"):
             self.assertIn(expected, context)
 
+    def test_package_findings_without_a_cve_reach_the_prompt(self):
+        """Trivy reports a GHSA or GMS ID when a vulnerability has no CVE."""
+        findings = [
+            {"VulnerabilityID": vuln_id, "Severity": "CRITICAL", "PkgName": "marsdb",
+             "InstalledVersion": "0.6.11", "FixedVersion": None, "Title": "t"}
+            for vuln_id in ("GHSA-5mrr-rgp6-x4gr", "GMS-2022-20")
+        ]
+        context = ai_analysis.build_context("FROM x", "Dockerfile", {"json_data": findings})
+        self.assertIn("- GHSA-5mrr-rgp6-x4gr [CRITICAL]  package=marsdb@0.6.11", context)
+        self.assertIn("- GMS-2022-20 [CRITICAL]", context)
+        self.assertNotIn("No package vulnerabilities", context)
+
+    def test_package_named_like_a_rule_target_reaches_the_prompt(self):
+        """docker-compose is also the name of an npm package."""
+        findings = [
+            {"VulnerabilityID": "CVE-2099-0001", "Severity": "HIGH",
+             "PkgName": "docker-compose", "InstalledVersion": "0.24.0", "Title": "t"},
+        ]
+        context = ai_analysis.build_context("FROM x", "Dockerfile", {"json_data": findings})
+        self.assertIn("- CVE-2099-0001 [HIGH]  package=docker-compose@0.24.0", context)
+
+    def test_rule_findings_are_not_listed_as_packages(self):
+        findings = _results()["json_data"][1:] + [
+            {"VulnerabilityID": "image-unsigned", "Severity": "MEDIUM",
+             "PkgName": "docker.io/library/node", "InstalledVersion": "22",
+             "Source": "cosign", "Title": "t"},
+        ]
+        context = ai_analysis.build_context("FROM x", "Dockerfile", {"json_data": findings})
+        self.assertIn("No package vulnerabilities", context)
+
     def test_dockerfile_findings_reach_the_prompt_with_line_numbers(self):
         context = ai_analysis.build_context("FROM node:18", "Dockerfile", _results())
         self.assertIn("DS031", context)

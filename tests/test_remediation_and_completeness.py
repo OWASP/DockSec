@@ -123,12 +123,24 @@ class TestFixPlan(unittest.TestCase):
         finding = _rule("compose-privileged", "CRITICAL", target="compose.yml:db:4")
         plan = build_plan([finding])
         self.assertEqual(len(plan.compose_edits), 1)
-        self.assertEqual(plan.compose_edits[0]["service"], "db")
+        self.assertEqual(plan.compose_edits[0]["services"], ["db"])
 
     def test_edits_are_deduplicated_by_rule(self):
         """A rule firing on three services is still one change to make."""
         findings = [_rule("compose-no-non-root-user", target=f"c.yml:svc{i}:1") for i in range(3)]
-        self.assertEqual(len(build_plan(findings).compose_edits), 1)
+        plan = build_plan(findings)
+        (edit,) = plan.compose_edits
+        self.assertEqual(edit["services"], ["svc0", "svc1", "svc2"])
+        self.assertIn("resolves all 3", plan.completion_claim())
+
+    def test_dockerfile_edit_names_every_line_of_its_rule(self):
+        """Only the first line was named, and the claim counted one finding (#391)."""
+        findings = [_rule("DL3059", "LOW", line=line) for line in (60, 20, 22)]
+        plan = build_plan(findings + [_rule("DL9999", "LOW", line=1)])
+        (edit,) = plan.dockerfile_edits
+        self.assertEqual(edit["lines"], [20, 22, 60])
+        self.assertEqual(plan.total_count, 4)
+        self.assertIn("resolves 3 of 4", plan.completion_claim())
 
     def test_findings_without_a_mechanical_fix_are_counted_unresolved(self):
         findings = [
@@ -220,6 +232,17 @@ class TestCompleteness(unittest.TestCase):
         record = completeness_mod.build(results)
         self.assertTrue(record.has_remediation_gap)
         self.assertFalse(record.has_detection_gap)
+
+    def test_unfixable_count_includes_packages_without_a_cve_but_no_rules(self):
+        record = completeness_mod.build({
+            "json_data": [
+                {"VulnerabilityID": "GHSA-5mrr-rgp6-x4gr", "PkgName": "marsdb", "FixedVersion": None},
+                {"VulnerabilityID": "DS002", "PkgName": "dockerfile", "FixedVersion": None},
+                {"VulnerabilityID": "compose-privileged", "PkgName": "docker-compose", "FixedVersion": None},
+            ],
+            "image_scan": {"skipped": False, "success": True},
+        })
+        self.assertIn("1 finding(s) have no fixed version", " ".join(record.messages()))
 
     def test_unrated_findings_are_a_remediation_gap_not_a_detection_gap(self):
         """They were found; only the rating is missing. A detection gap would

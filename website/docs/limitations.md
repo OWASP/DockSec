@@ -36,6 +36,12 @@ services are recorded in `extended_services` and flagged with a
 `COMPOSE_EXTENDS_UNRESOLVED` detection gap so the scan does not appear fully
 evaluated.
 
+## Included Compose files are not scanned
+
+`--compose` reads only the file you give it. Files pulled in by a top-level
+`include:` are not scanned; they are reported as a detection gap that names
+them. The default policy only warns, so add `--incomplete-policy fail` to exit
+`3` in CI.
 
 ## Offline mode has a precondition
 

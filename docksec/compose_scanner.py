@@ -8,6 +8,7 @@ try:
 except ImportError:
     raise ImportError("ruamel.yaml is required for compose scanning. Install with: pip install ruamel.yaml")
 
+from docksec.chains import _normalize_posix_path, _parse_volume
 from docksec.enums import Severity
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
@@ -148,7 +149,8 @@ class ComposeScanner:
             return
         for i, vol in enumerate(volumes):
             vol_str = str(vol)
-            if '/var/run/docker.sock' in vol_str:
+            # Also matches /var/run/docker.sock, which is the same socket.
+            if '/run/docker.sock' in vol_str:
                 line = self._get_line(volumes, default_line)
                 if hasattr(volumes, 'lc') and hasattr(volumes.lc, 'data') and volumes.lc.data:
                     # Try to get specific item line
@@ -193,7 +195,7 @@ class ComposeScanner:
             return
         dangerous = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'ALL'}
         for cap in cap_add:
-            if str(cap).upper() in dangerous:
+            if str(cap).upper().removeprefix('CAP_') in dangerous:
                 self._add_finding(
                     "compose-dangerous-capabilities", Severity.CRITICAL, "Dangerous Capabilities",
                     f"cap_add includes {cap}.",
@@ -205,13 +207,16 @@ class ComposeScanner:
         volumes = config.get('volumes', [])
         if not isinstance(volumes, list):
             return
-        sensitive = ['/:', '/etc:', '/root:', '/var/run:', '/proc:', '/sys:']
+        sensitive = {'/', '/etc', '/root', '/var/run', '/proc', '/sys'}
         for vol in volumes:
-            vol_str = str(vol)
-            if any(vol_str.startswith(s) for s in sensitive):
+            source, _ = _parse_volume(vol) or ('', False)
+            if not source.startswith('/'):
+                continue
+            path = _normalize_posix_path(source)
+            if path in sensitive:
                 self._add_finding(
                     "compose-sensitive-host-mount", Severity.CRITICAL, "Sensitive Host Mount",
-                    f"Bind mount of sensitive host directory: {vol_str.split(':')[0]}.",
+                    f"Bind mount of sensitive host directory: {path}.",
                     "Scope to a specific subpath and mount read-only where possible.",
                     service, self._get_line(volumes, default_line)
                 )
@@ -309,13 +314,22 @@ class ComposeScanner:
                     service, self._get_line(ports, default_line)
                 )
 
+    @staticmethod
+    def _split_security_opt(opt) -> tuple:
+        """Split a security option into (name, value).
+
+        Docker accepts both ``seccomp:unconfined`` and ``seccomp=unconfined``.
+        """
+        name, _, value = str(opt).strip().lower().replace('=', ':', 1).partition(':')
+        return name, value
+
     def _check_disabled_security_opt(self, service: str, config: dict, default_line: int):
         sec_opt = config.get('security_opt', [])
         if not isinstance(sec_opt, list):
             return
         for opt in sec_opt:
-            opt_str = str(opt).lower()
-            if 'apparmor:unconfined' in opt_str or 'seccomp:unconfined' in opt_str:
+            name, value = self._split_security_opt(opt)
+            if name in ('apparmor', 'seccomp') and value == 'unconfined':
                 self._add_finding(
                     "compose-disabled-security-opt", Severity.HIGH, "Disabled Security Options",
                     "security_opt sets apparmor:unconfined or seccomp:unconfined.",
@@ -334,7 +348,7 @@ class ComposeScanner:
 
     def _check_latest_or_untagged_image(self, service: str, config: dict, default_line: int):
         image = config.get('image', '')
-        if image and (':' not in image or image.endswith(':latest')):
+        if image and _image_is_latest_or_untagged(image):
             self._add_finding(
                 "compose-latest-or-untagged-image", Severity.MEDIUM, "Latest or Untagged Image",
                 "image uses :latest or has no tag.",
@@ -380,7 +394,11 @@ class ComposeScanner:
     def _check_no_new_privileges(self, service: str, config: dict, default_line: int):
         sec_opt = config.get('security_opt', [])
         if isinstance(sec_opt, list):
-            has_no_new_privs = any('no-new-privileges:true' in str(opt).lower() for opt in sec_opt)
+            # Without a value the option is on.
+            has_no_new_privs = any(
+                self._split_security_opt(opt) in (('no-new-privileges', 'true'), ('no-new-privileges', ''))
+                for opt in sec_opt
+            )
             if not has_no_new_privs:
                 self._add_finding(
                     "compose-no-new-privileges", Severity.LOW, "Missing No-New-Privileges",
@@ -410,6 +428,18 @@ class ComposeScanner:
             return {}
         return self.data.get('services', {})
 
+    def get_included_files(self) -> List[str]:
+        """Return the paths named by the top-level ``include:`` key.
+
+        Each entry is a path, or a mapping whose ``path`` is one path or a list.
+        """
+        include = (self.data or {}).get('include') or []
+        paths: List[Any] = []
+        for entry in include if isinstance(include, list) else [include]:
+            path = entry.get('path') if isinstance(entry, dict) else entry
+            paths.extend(path if isinstance(path, list) else [path])
+        return [str(path) for path in paths if path]
+
 
 def _expects_local_dockerfile(build: Any) -> bool:
     """Whether ``build:`` names a Dockerfile that has to be on this machine.
@@ -422,6 +452,19 @@ def _expects_local_dockerfile(build: Any) -> bool:
             return False
         context = build.get('context', '.')
     return not re.match(r'[a-z][a-z0-9+.-]*://|git@|github\.com/', str(context), re.IGNORECASE)
+
+
+def _image_is_latest_or_untagged(image: str) -> bool:
+    """Whether an image reference has no tag or uses ``:latest``.
+
+    A registry port is also a colon, so only the last path component can carry
+    a tag. A digest pins the image and is not treated as untagged.
+    """
+
+    if '@' in image:
+        return False
+    last = image.rsplit('/', 1)[-1]
+    return ':' not in last or last.endswith(':latest')
 
 
 class ComposeOrchestrator:
@@ -591,5 +634,6 @@ class ComposeOrchestrator:
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
-            'total_services': len(services)
+            'total_services': len(services),
+            'included_files': self.scanner.get_included_files()
         }

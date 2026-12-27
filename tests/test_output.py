@@ -110,6 +110,28 @@ def test_fix_plan_names_the_image_of_each_command_in_compose_runs():
     assert "apk add --no-cache busybox=1.38.0-r12  (postgres:15-alpine)" in text
 
 
+def test_fix_plan_names_every_service_and_line_of_a_rule():
+    """Only the first one was named, and the total left out the rest (#391)."""
+    from docksec.remediation import build_plan
+
+    text = _capture(output.fix_plan, build_plan([
+        {"VulnerabilityID": rule, "Severity": "LOW", "Line": line, "Target": target}
+        for rule, line, target in (
+            ("compose-no-non-root-user", None, "docker-compose.yml:web:3"),
+            ("compose-no-non-root-user", None, "docker-compose.yml:db:6"),
+            ("DL3059", 20, "Dockerfile"),
+            ("DL3059", 22, "Dockerfile"),
+            ("DL3009", 9, "Dockerfile"),
+            ("DS026", None, "Dockerfile"),
+        )
+    ]))
+    assert "on the service (web, db)" in text
+    assert "into one layer (lines 20, 22)" in text
+    assert "after installing packages (line 9)" in text
+    assert "the application is ready\n" in text
+    assert "resolves all 6 finding(s)" in text
+
+
 def test_fix_plan_names_no_image_for_a_single_image_scan():
     from docksec.remediation import build_plan
 

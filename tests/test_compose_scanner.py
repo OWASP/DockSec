@@ -179,6 +179,31 @@ services:
     assert len(port_findings) == 1
     assert "6379" in port_findings[0]['Description']
 
+
+@pytest.mark.parametrize(
+    ("image", "expected_finding"),
+    [
+        ("registry:5000/app", True),
+        ("registry:5000/app:latest", True),
+        ("registry:5000/app:1.2", False),
+        ("app", True),
+        ("app:latest", True),
+        ("app:1.2", False),
+        ("app@sha256:" + "a" * 64, False),
+    ],
+)
+def test_latest_or_untagged_image_handles_registry_port(
+    tmp_path, image, expected_finding
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  app:\n    image: {image}\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert ("compose-latest-or-untagged-image" in finding_ids) is expected_finding
+
+
 def test_line_numbers(vulnerable_compose_file):
     scanner = ComposeScanner(vulnerable_compose_file)
     scanner.parse()
@@ -442,6 +467,76 @@ def test_service_without_extends_still_flags_missing_read_only(tmp_path):
     assert scanner.extended_services == []
 
     
+INCLUDE_ENTRY = "include:\n  - ./worker.yml\n"
+
+
+@pytest.mark.parametrize(
+    "include, expected",
+    [
+        ("", []),
+        ("include: []\n", []),
+        (INCLUDE_ENTRY, ["./worker.yml"]),
+        ("include:\n  - path: ./worker.yml\n", ["./worker.yml"]),
+        (
+            "include:\n  - path: [./a.yml, ./b.yml]\n  - ./c.yml\n",
+            ["./a.yml", "./b.yml", "./c.yml"],
+        ),
+    ],
+)
+def test_get_included_files(tmp_path, include, expected):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(include + "services:\n  web:\n    image: nginx:1.27\n")
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    assert scanner.get_included_files() == expected
+
+
+@pytest.mark.parametrize(
+    "include, policy, expected_exit",
+    [
+        (INCLUDE_ENTRY, "fail", 3),
+        (INCLUDE_ENTRY, "warn", 0),
+        ("", "fail", 0),
+    ],
+)
+def test_cli_reports_included_files_as_a_gap(
+    tmp_path, mocker, capsys, include, policy, expected_exit
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(include + "services:\n  web:\n    image: nginx:1.27\n")
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    service_scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    service_scanner.return_value.run_image_only_scan.return_value = {
+        "image_scan": {"success": True, "output": ""},
+        "json_data": [],
+    }
+    mocker.patch.dict("os.environ")
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-epss", "--json", "--fail-on", "critical"]
+    argv += ["--incomplete-policy", policy, "--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    assert exit_code == expected_exit
+    assert completeness["complete"] is not bool(include)
+    if include:
+        (gap,) = completeness["gaps"]
+        assert gap["impact"] == "detection"
+        assert "./worker.yml" in gap["message"]
+
+
 def test_compose_image_findings_name_their_image(tmp_path, mocker):
     """The fix plan keys package upgrades on the image, so each service's
     image findings must say which image they came from (#388)."""
@@ -671,3 +766,65 @@ networks:
     findings = scanner.scan()
     seg = [f for f in findings if f["VulnerabilityID"] == "compose-no-network-segmentation"]
     assert seg == []
+def _rule_ids(tmp_path, service_yaml):
+    compose_file = tmp_path / "docker-compose.yml"
+    compose_file.write_text("services:\n  app: " + service_yaml + "\n")
+    scanner = ComposeScanner(str(compose_file))
+    assert scanner.parse()
+    return [f["VulnerabilityID"] for f in scanner.scan()]
+
+
+@pytest.mark.parametrize("volume, rule_id", [
+    ("/:/host", "compose-sensitive-host-mount"),
+    ("{type: bind, source: /, target: /host}", "compose-sensitive-host-mount"),
+    ("{type: bind, source: /etc, target: /e, read_only: true}", "compose-sensitive-host-mount"),
+    ("/etc/:/e", "compose-sensitive-host-mount"),
+    ("/var/run/docker.sock:/s", "compose-docker-socket-mount"),
+    ("/run/docker.sock:/s", "compose-docker-socket-mount"),
+    ("{type: bind, source: /run/docker.sock, target: /s}", "compose-docker-socket-mount"),
+])
+def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
+    """Only the short syntax was read, so the same mount could pass (#402)."""
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', volumes: [{volume}]}}")
+    mounts = [i for i in ids if i.endswith("-mount")]
+    assert mounts == [rule_id]
+
+
+@pytest.mark.parametrize("volume", [
+    "data:/etc",
+    "{type: volume, source: data, target: /etc}",
+    "{type: tmpfs, target: /etc}",
+    "/etc",
+    "./etc:/etc",
+    "/srv/data:/data",
+    "{type: bind, source: /etcetera, target: /e}",
+])
+def test_other_mounts_are_not_sensitive_host_mounts(tmp_path, volume):
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', volumes: [{volume}]}}")
+    assert not [i for i in ids if i.endswith("-mount")]
+
+
+@pytest.mark.parametrize("setting, rule_id", [
+    ("cap_add: [SYS_ADMIN]", "compose-dangerous-capabilities"),
+    ("cap_add: [CAP_SYS_ADMIN]", "compose-dangerous-capabilities"),
+    ("cap_add: [cap_net_admin]", "compose-dangerous-capabilities"),
+    ("security_opt: ['seccomp:unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['seccomp=unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['apparmor=unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['no-new-privileges:false']", "compose-no-new-privileges"),
+    ("security_opt: ['no-new-privileges=false']", "compose-no-new-privileges"),
+])
+def test_every_spelling_of_an_option_is_found(tmp_path, setting, rule_id):
+    """Only one spelling was compared, so the others could pass (#403)."""
+    assert rule_id in _rule_ids(tmp_path, f"{{image: 'app:1', {setting}}}")
+
+
+@pytest.mark.parametrize("setting, rule_id", [
+    ("cap_add: [CAP_NET_BIND_SERVICE]", "compose-dangerous-capabilities"),
+    ("security_opt: ['seccomp=./profile.json']", "compose-disabled-security-opt"),
+    ("security_opt: ['no-new-privileges:true']", "compose-no-new-privileges"),
+    ("security_opt: ['no-new-privileges=true']", "compose-no-new-privileges"),
+    ("security_opt: [no-new-privileges]", "compose-no-new-privileges"),
+])
+def test_safe_options_are_not_reported(tmp_path, setting, rule_id):
+    assert rule_id not in _rule_ids(tmp_path, f"{{image: 'app:1', {setting}}}")

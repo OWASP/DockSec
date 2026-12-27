@@ -263,7 +263,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "internet_facing": _is_internet_facing(config),
             "privileged": bool(config.get("privileged")),
             "socket_mounted": any(
-                "/var/run/docker.sock" in str(v) for v in volume_list
+                "/run/docker.sock" in str(v) for v in volume_list
             ),
             "sensitive_host_mounts": _sensitive_host_mounts(config),
             "root_user": _is_root_user(config),

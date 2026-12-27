@@ -66,7 +66,7 @@ options:
   --provider {openai,anthropic,google,ollama}
                         LLM provider to use (default: openai, can also set
                         LLM_PROVIDER env var)
-  --model MODEL         Model name to use (e.g., gpt-4o, claude-haiku-4-5,
+  --model MODEL         Model name to use (e.g., gpt-6-luna, claude-haiku-4-5,
                         gemini-3.8-flash, llama3.1)
   --compact-output      Use compact output format (less verbose)
   --severity SEVERITY   Comma-separated severity levels to scan for (default:
