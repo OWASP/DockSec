@@ -78,6 +78,10 @@ All notable changes to DockSec are documented in this file.
   that names them. `--incomplete-policy fail` exits 3; the default policy still
   only warns. (#355)
 
+- **`--fix` no longer adds a `RUN` line to images without a shell.** It creates the
+  new user with `RUN useradd`, which cannot work in a last stage built on `scratch`
+  or a distroless image. The Dockerfile now stays as it is, and the finding is
+  listed under **Needs review** with a numeric `USER` as a suggestion. (#419)
 - **`--fix` no longer edits the wrong line.** It looked at single lines, so it
   could insert the new user in the middle of a multi-line `HEALTHCHECK`, add it to
   an earlier build stage while the final image still ran as root, or turn an `ADD`

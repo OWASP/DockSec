@@ -30,6 +30,9 @@ applied:
 - Moving a secret out of `ENV` - where it goes depends on your deployment
 - Changing an explicit `USER root` or `USER 0` - the new user has to exist in the
   image and have access to the files the service needs
+- Adding a user to a `scratch` or distroless image - creating one needs a shell,
+  which these images do not have. A numeric user such as `USER 65532:65532` works
+  without that step, if it has access to the files the service needs
 - Choosing a base image version - a version bump can break a build
 - Converting an `ADD` that fetches a URL or unpacks an archive
 - Adding a `HEALTHCHECK` (DS026) - only you know what "ready" means for your
