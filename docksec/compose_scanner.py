@@ -63,7 +63,8 @@ class ComposeScanner:
             "CVSS": "N/A",
             "PrimaryURL": f"{RULE_DOC_BASE_URL}/{rule_id}.md",
             # What the rule matched, when it can match several things in one
-            # service. Baselines tell those findings apart by it.
+            # service. Baselines tell those findings apart by it. Optional, like
+            # Line on Dockerfile findings: read it with .get().
             "Subject": subject,
         })
 

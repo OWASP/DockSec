@@ -13,7 +13,8 @@ All notable changes to DockSec are documented in this file.
   Dockerfile, and for an accepted finding that later got a higher severity. All
   of these now count as new. Older baseline files work as before; review the
   findings and save the file again with `--update-baseline` to get the stricter
-  check. Older DockSec versions cannot read the new file. (#468)
+  check. Older DockSec versions cannot read the new file. In `--json`, compose
+  findings have a new key, `Subject`, with what the rule matched. (#468)
 
 - **Compose checks now read every spelling of capabilities and security
   options.** `CAP_SYS_ADMIN`, `seccomp=unconfined` and `apparmor=unconfined` now
