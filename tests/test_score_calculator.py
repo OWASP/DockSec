@@ -330,5 +330,84 @@ class TestSecretFileIndirection(unittest.TestCase):
                 self.assertTrue(self.scanner._is_secret_key(key))
 
 
+class TestDockerfileConfigurationChecks(unittest.TestCase):
+    """Configuration scoring inspects the final USER and external FROM images."""
+
+    def setUp(self):
+        self.calc = SecurityScoreCalculator(skip_llm=True)
+
+    def _config_score(self, dockerfile_body: str) -> float:
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "Dockerfile")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(dockerfile_body + "HEALTHCHECK CMD true\n")
+            return self.calc.get_score_breakdown({"dockerfile_path": path})["configuration"]
+
+    def test_configuration_score_uses_final_user_and_external_base_images(self):
+        cases = [
+            (
+                "USER root then USER app",
+                "FROM alpine:3.20\nUSER root\nRUN apk add curl\nUSER app\n",
+                100.0,
+            ),
+            (
+                "USER app only in build stage",
+                "FROM golang:1.25 AS build\nUSER app\nFROM alpine:3.20\n",
+                75.0,
+            ),
+            (
+                "USER 0:0",
+                "FROM alpine:3.20\nUSER 0:0\n",
+                75.0,
+            ),
+            (
+                "USER root:root",
+                "FROM alpine:3.20\nUSER root:root\n",
+                75.0,
+            ),
+            (
+                "FROM earlier stage inheriting non-root USER",
+                "FROM alpine:3.20 AS base\nUSER app\nFROM base\n",
+                100.0,
+            ),
+            (
+                "FROM earlier stage without USER",
+                "FROM alpine:3.20 AS base\nFROM base\nUSER app\n",
+                100.0,
+            ),
+            (
+                "FROM scratch",
+                "FROM scratch\nUSER 65532:65532\n",
+                100.0,
+            ),
+            (
+                "FROM python AS base (untagged with alias)",
+                "FROM python AS base\nUSER app\n",
+                90.0,
+            ),
+            (
+                "FROM python:latest AS base",
+                "FROM python:latest AS base\nUSER app\n",
+                85.0,
+            ),
+            (
+                "FROM digest-pinned image",
+                "FROM python@sha256:0123456789abcdef\nUSER app\n",
+                100.0,
+            ),
+        ]
+        for label, content, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(self._config_score(content), expected)
+
+    def test_score_version_bumped_to_four(self):
+        from docksec.score_calculator import SCORE_VERSION
+
+        self.assertGreaterEqual(SCORE_VERSION, 4)
+
+
 if __name__ == "__main__":
     unittest.main()

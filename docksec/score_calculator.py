@@ -8,7 +8,9 @@ compliance report both depend on that number.
 
 import re
 from typing import Dict
+from docksec.autofix import _final_user
 from docksec.enums import Severity
+from docksec.provenance import DockerfileError, find_base_images
 from docksec.utils import get_custom_logger
 
 # Initialize logger
@@ -25,6 +27,9 @@ logger = get_custom_logger(__name__)
 #      misconfigurations scored on the configuration axis
 #   3: compose-port-bound-all-interfaces also flags AI and notebook ports,
 #      which lowers the configuration score for stacks that publish them
+#   4: configuration score checks the final stage's effective USER (including
+#      uid:gid forms such as 0:0 and root:root) and inspects parsed external
+#      base images (excluding scratch and earlier build stages)
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -32,7 +37,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 3
+SCORE_VERSION = 4
 
 
 class SecurityScoreCalculator:
@@ -371,13 +376,13 @@ class SecurityScoreCalculator:
 
         # ------------------------------------------------------------------
         # Check 1: Running as root (-25 points)
-        # A Dockerfile with no USER directive, or with USER root / USER 0,
-        # runs the container process as root — the highest-risk misconfiguration.
+        # Check the final stage's effective USER (inheriting across FROM
+        # <stage>), matching --fix so USER root followed by USER app is not
+        # penalized and USER app in an earlier build stage does not hide a
+        # root final image.
         # ------------------------------------------------------------------
         if dockerfile_content:
-            has_user = bool(re.search(r'^\s*USER\s+\S+', dockerfile_content, re.MULTILINE | re.IGNORECASE))
-            explicit_root = bool(re.search(r'^\s*USER\s+(root|0)\s*$', dockerfile_content, re.MULTILINE | re.IGNORECASE))
-            if not has_user or explicit_root:
+            if self._runs_as_root(dockerfile_content):
                 logger.debug("Config score: running as root detected (-25)")
                 score -= 25
         elif 'DL3002' in hadolint_output or 'last user should not be root' in hadolint_output.lower():
@@ -393,16 +398,16 @@ class SecurityScoreCalculator:
             score -= 30
 
         # ------------------------------------------------------------------
-        # Check 3: Mutable base image tag (-15 points)
-        # :latest or a completely untagged FROM means the build is not
-        # reproducible and may pull a future image with unknown vulnerabilities.
+        # Check 3: Mutable base image tag (-15 points / -10 untagged)
+        # Inspect parsed external FROM images so scratch and earlier build
+        # stages are excluded, and `FROM python AS base` is still caught.
         # ------------------------------------------------------------------
         if dockerfile_content:
-            if re.search(r'^\s*FROM\s+\S+:latest', dockerfile_content, re.MULTILINE | re.IGNORECASE):
+            tag_penalty = self._base_image_tag_penalty(dockerfile_content)
+            if tag_penalty == 15:
                 logger.debug("Config score: :latest base image tag detected (-15)")
                 score -= 15
-            elif re.search(r'^\s*FROM\s+[^\s:@]+\s*(?:#.*)?$', dockerfile_content, re.MULTILINE | re.IGNORECASE):
-                # FROM with no tag and no digest
+            elif tag_penalty == 10:
                 logger.debug("Config score: untagged base image detected (-10)")
                 score -= 10
         elif 'DL3007' in hadolint_output or 'using latest' in hadolint_output.lower():
@@ -451,4 +456,40 @@ class SecurityScoreCalculator:
         final_score = max(0.0, score)
         logger.info("Configuration score: %.1f", final_score)
         return final_score
+
+    @staticmethod
+    def _runs_as_root(dockerfile_content: str) -> bool:
+        """Whether the final image runs as root (no non-root USER, or root/0)."""
+        try:
+            final_user = _final_user(dockerfile_content.splitlines(keepends=True))
+        except DockerfileError:
+            has_user = bool(re.search(r'^\s*USER\s+\S+', dockerfile_content, re.MULTILINE | re.IGNORECASE))
+            explicit_root = bool(re.search(r'^\s*USER\s+(root|0)(?::\S+)?\s*$', dockerfile_content, re.MULTILINE | re.IGNORECASE))
+            return not has_user or explicit_root
+        if final_user is None:
+            return True
+        return final_user[1].split(":", 1)[0].lower() in ("root", "0")
+
+    @staticmethod
+    def _base_image_tag_penalty(dockerfile_content: str) -> int:
+        """Return 15 for :latest, 10 for untagged external FROM images, else 0."""
+        try:
+            images = find_base_images(dockerfile_content)
+        except DockerfileError:
+            if re.search(r'^\s*FROM\s+\S+:latest', dockerfile_content, re.MULTILINE | re.IGNORECASE):
+                return 15
+            if re.search(r'^\s*FROM\s+[^\s:@]+\s*(?:#.*)?$', dockerfile_content, re.MULTILINE | re.IGNORECASE):
+                return 10
+            return 0
+        has_untagged = False
+        for _, _, resolved in images:
+            if not resolved or "@" in resolved:
+                continue
+            last_part = resolved.rsplit("/", 1)[-1]
+            if ":" in last_part:
+                if last_part.rsplit(":", 1)[1].lower() == "latest":
+                    return 15
+            else:
+                has_untagged = True
+        return 10 if has_untagged else 0
 
