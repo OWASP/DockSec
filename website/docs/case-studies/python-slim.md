@@ -6,8 +6,10 @@ sidebar_position: 2
 **44 findings. Not one of them has a fix.**
 
 ```bash
-docksec -i python:3.12-slim --image-only --scan-only
+docksec -i python:3.12-slim --image-only
 ```
+
+Historical results captured on 2026-09-20 using DockSec 2026.9.21 and Trivy 0.74.0. Current scan results may differ.
 
 ## Result
 

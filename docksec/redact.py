@@ -77,6 +77,14 @@ def _is_placeholder(value: str) -> bool:
     return not stripped or _PURE_REFERENCE.fullmatch(stripped) is not None
 
 
+def has_url_password(value: str) -> bool:
+    """Return True if value embeds a literal (non-placeholder) password in a URL."""
+    return any(
+        not _is_placeholder(match.group("pw"))
+        for match in _URL_CREDENTIALS.finditer(value)
+    )
+
+
 def redact_content(content: str) -> Tuple[str, int]:
     """Mask secret-looking values in content. Returns (redacted_text, count)."""
     count = 0

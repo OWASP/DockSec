@@ -8,8 +8,13 @@ try:
 except ImportError:
     raise ImportError("ruamel.yaml is required for compose scanning. Install with: pip install ruamel.yaml")
 
-from docksec.chains import _normalize_posix_path, _parse_volume
+from docksec.chains import (
+    SENSITIVE_SERVICE_PORTS,
+    _normalize_posix_path,
+    _parse_volume,
+)
 from docksec.enums import Severity
+from docksec.redact import has_url_password
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
 
@@ -202,7 +207,7 @@ class ComposeScanner:
             for item in env:
                 if isinstance(item, str) and '=' in item:
                     k, v = item.split('=', 1)
-                    if self._is_secret_key(k) and v and not v.startswith('${'):
+                    if (self._is_secret_key(k) and v and not v.startswith('${')) or has_url_password(v):
                         self._add_finding(
                             "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                             "A likely secret in an environment value.",
@@ -211,7 +216,8 @@ class ComposeScanner:
                         )
         elif isinstance(env, dict):
             for k, v in env.items():
-                if self._is_secret_key(k) and v and not str(v).startswith('${'):
+                val = "" if v is None else str(v)
+                if (self._is_secret_key(k) and val and not val.startswith('${')) or has_url_password(val):
                     self._add_finding(
                         "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                         "A likely secret in an environment value.",
@@ -232,13 +238,15 @@ class ComposeScanner:
         return any(s in key for s in ['password', 'secret', 'token', 'api_key', 'private_key', 'private-key'])
 
     # Ports whose exposure on all interfaces is a real risk signal: remote
-    # admin, databases, caches, message brokers, and the Docker API itself.
-    # Ordinary web ports (80/443/8080/...) are excluded on purpose - flagging
-    # every published port buries the findings that matter.
+    # admin, databases, caches, message brokers, the Docker API itself, and
+    # unauthenticated AI and notebook services (Jupyter, Gradio, TensorBoard,
+    # Ray dashboard, Ollama API). Ordinary web ports (80/443/8080/...) are
+    # excluded on purpose - flagging every published port buries the findings
+    # that matter.
     SENSITIVE_PORTS = {
         22, 23, 111, 445, 1433, 1521, 2181, 2375, 2376, 2379, 3306, 3389,
-        5432, 5900, 5984, 6379, 8086, 8500, 9092, 9200, 9300, 11211, 15672,
-        27017, 27018,
+        5432, 5900, 5984, 6006, 6379, 7860, 8086, 8265, 8500, 8888, 9092,
+        9200, 9300, 11211, 11434, 15672, 27017, 27018,
     }
 
     @staticmethod
@@ -281,9 +289,10 @@ class ComposeScanner:
             if host_ip and str(host_ip) in local_ips:
                 continue
             if published in self.SENSITIVE_PORTS:
+                service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
                 self._add_finding(
                     "compose-port-bound-all-interfaces", Severity.HIGH, "Sensitive Port Bound to All Interfaces",
-                    f"Port {published} (admin/database/broker) is published with no host IP, binding 0.0.0.0.",
+                    f"Port {published} ({service_type}) is published with no host IP, binding 0.0.0.0.",
                     "Bind to 127.0.0.1, or use expose for internal-only traffic.",
                     service, self._get_line(ports, default_line)
                 )
