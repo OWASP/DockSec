@@ -264,6 +264,15 @@ class TestLoadSaveBaseline(unittest.TestCase):
             with self.subTest(data=data), self.assertRaisesRegex(ValueError, "Baseline file"):
                 self._load(data)
 
+    def test_load_rejects_an_entry_without_a_valid_severity(self):
+        known = "DS031|./Dockerfile|dockerfile"
+        for entry in (
+            known, f"{known}|", f"{known}|CRITCAL", f"{known}|high", f"{known}|UNKNOWN",
+            f"{known}|HIGH ", "HIGH", "|HIGH", "",
+        ):
+            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "end with a severity"):
+                self._load({"version": 3, "fingerprints": [f"{known}|HIGH", entry]})
+
     def test_load_rejects_invalid_json(self):
         for content in (b"", b'{"fingerprints": ["CVE-1|a', b"\xff\xfe\x00"):
             with self.subTest(content=content), tempfile.TemporaryDirectory() as d:

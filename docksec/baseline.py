@@ -131,8 +131,18 @@ def load_baseline(path: str) -> List[str]:
         )
     folder = _folder(path)
     if version == _FORMAT_VERSION:
-        entries = (entry.rpartition("|") for entry in saved)
-        return [_to_absolute(known, folder) + sep + severity for known, sep, severity in entries]
+        entries = []
+        for entry in saved:
+            known, _, severity = entry.rpartition("|")
+            # Without its severity, an entry would accept every match, like an
+            # entry of an older file.
+            if not known or severity not in Severity.scored_levels():
+                raise ValueError(
+                    f"Baseline file {path} has an entry that does not end with a severity: "
+                    f"{entry!r}. Save it again with --update-baseline."
+                )
+            entries.append(f"{_to_absolute(known, folder)}|{severity}")
+        return entries
     if saved:
         ui.info(
             f"{path} was saved by an older DockSec version. With that file, a finding "
