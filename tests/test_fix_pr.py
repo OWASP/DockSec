@@ -26,6 +26,16 @@ class FakeResponse:
         return json.dumps(self._payload if self._payload is not None else {}).encode()
 
 
+def repo_api_stub(default_branch="main", tip_sha="abc123"):
+    """Stub for FixPR._api covering the two context calls run_fix_pr makes
+    before scanning: the repo lookup and the default-branch tip."""
+    def fake_api(method, path, payload=None):
+        if "/git/ref/heads/" in path:
+            return (200, {"object": {"sha": tip_sha}})
+        return (200, {"default_branch": default_branch})
+    return fake_api
+
+
 def test_commit_dockerfile_creates_when_absent(monkeypatch):
     calls = []
 
@@ -379,7 +389,7 @@ def test_run_fix_pr_no_applicable_fixes_makes_no_writes(monkeypatch):
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
 
     fp = FixPR()
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
 
     def explode(*a, **k):
         raise AssertionError("write path called when nothing is applicable")
@@ -416,7 +426,7 @@ def test_run_fix_pr_happy_path_opens_pr(monkeypatch):
     monkeypatch.setattr("docksec.autofix.plan_edits", lambda p: ([{"rule": "DS001"}], []))
     monkeypatch.setattr("docksec.autofix.apply_to_dockerfile", lambda *a, **k: fixed)
     monkeypatch.setattr("docksec.autofix.rescan", lambda d, **k: 3)
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
 
     recorded = {}
     monkeypatch.setattr(fp, "ensure_branch", lambda sha: recorded.update(ensure=sha))
@@ -435,7 +445,7 @@ def test_run_fix_pr_happy_path_opens_pr(monkeypatch):
     assert base == "main"
     assert "apply 1 safe Dockerfile fixes" in title
 
-def test_run_fix_pr_commit_false_opens_no_pr(monkeypatch):
+def test_run_fix_pr_commit_false_still_opens_pr(monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
     monkeypatch.setenv("GITHUB_REPOSITORY", "acme/widget")
     monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
@@ -457,7 +467,7 @@ def test_run_fix_pr_commit_false_opens_no_pr(monkeypatch):
     monkeypatch.setattr("docksec.autofix.plan_edits", lambda p: ([{"rule": "DS001"}], []))
     monkeypatch.setattr("docksec.autofix.apply_to_dockerfile", lambda *a, **k: fixed)
     monkeypatch.setattr("docksec.autofix.rescan", lambda d, **k: 3)
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
 
 
     recorded = {}
@@ -469,7 +479,10 @@ def test_run_fix_pr_commit_false_opens_no_pr(monkeypatch):
 
     assert fp.run_fix_pr() == 0
     assert recorded["ensure"] == "abc123"
-    assert "pr" not in recorded
+    # Identical content must not suppress PR creation: the branch may hold
+    # the fix with no open PR (a prior run died after the commit, or the PR
+    # was closed), and create_or_update_pr creates one when none is open.
+    assert "pr" in recorded
 
 def test_run_fix_pr_rescan_none_body_says_not_compared(monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
@@ -493,7 +506,7 @@ def test_run_fix_pr_rescan_none_body_says_not_compared(monkeypatch):
     monkeypatch.setattr("docksec.autofix.plan_edits", lambda p: ([{"rule": "DS001"}], []))
     monkeypatch.setattr("docksec.autofix.apply_to_dockerfile", lambda *a, **k: fixed)
     monkeypatch.setattr("docksec.autofix.rescan", lambda d, **k: None)
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
 
     recorded = {}
     monkeypatch.setattr(fp, "ensure_branch", lambda sha: recorded.update(ensure=sha))
@@ -515,7 +528,7 @@ def test_run_fix_pr_refuses_missing_dockerfile(monkeypatch):
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     fp = FixPR()
 
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
     monkeypatch.setenv("INPUT_DOCKERFILE", "fake-path")
 
     with pytest.raises(FixPRContextError, match="Dockerfile not found"):
@@ -612,7 +625,7 @@ def test_run_fix_pr_real_engine_commits_fixed_subdir_dockerfile(monkeypatch, tmp
     monkeypatch.setattr(fp, "ensure_branch", lambda sha: recorded.update(ensure=sha))
     monkeypatch.setattr(fp, "commit_dockerfile",
                         lambda c, m, repo_path=None: recorded.update(commit=(c, m, repo_path)) or True)
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
     monkeypatch.setattr(fp, "create_or_update_pr",
                         lambda t, b, base: recorded.update(pr=(t, b, base)) or 42)
 
@@ -639,7 +652,7 @@ def test_run_fix_pr_raises_on_scan_errors(monkeypatch):
     fp = FixPR()
 
     monkeypatch.setattr("os.path.isfile", lambda p: True)
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
 
     # A scanner that could not run (missing binary, scanner error) reports
     # errors; the run must fail rather than look like a clean Dockerfile.
@@ -665,7 +678,7 @@ def test_run_fix_pr_raises_when_scan_reported_no_findings_key(monkeypatch):
     fp = FixPR()
 
     monkeypatch.setattr("os.path.isfile", lambda p: True)
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
 
     # No dockerfile_findings key at all: the scan never processed the file,
     # which must not read as "zero findings".
@@ -690,7 +703,7 @@ def test_run_fix_pr_refuses_edits_outside_allowlist(monkeypatch):
     fp = FixPR()
 
     monkeypatch.setattr("os.path.isfile", lambda p: True)
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
     monkeypatch.setattr("docksec.fix_pr._scan_dockerfile",
                         lambda d, s: {"json_data": [], "dockerfile_findings": [1] * 7})
 
@@ -720,7 +733,7 @@ def test_run_fix_pr_refuses_non_default_branch(monkeypatch):
     monkeypatch.setenv("GITHUB_REF", "refs/heads/feature-branch")
     fp = FixPR()
 
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
 
     def explode(*a, **k):
         raise AssertionError("scan or write reached from a non-default branch")
@@ -739,7 +752,7 @@ def test_run_fix_pr_refuses_missing_github_ref(monkeypatch):
     monkeypatch.delenv("GITHUB_REF", raising=False)
     fp = FixPR()
 
-    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
 
     def explode(*a, **k):
         raise AssertionError("scan or write reached without GITHUB_REF")
@@ -786,3 +799,51 @@ def test_api_handles_empty_body(monkeypatch):
 
     assert status == 200
     assert body == {}
+
+def test_run_fix_pr_refuses_when_default_branch_moved(monkeypatch):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/widget")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    monkeypatch.setenv("GITHUB_SHA", "oldsha")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    fp = FixPR()
+
+    # The run checked out oldsha but the default branch tip has moved on:
+    # fixing from this tree would commit content derived from an older tree.
+    monkeypatch.setattr(fp, "_api", repo_api_stub(tip_sha="newsha"))
+
+    def explode(*a, **k):
+        raise AssertionError("scan or write reached with a stale GITHUB_SHA")
+    monkeypatch.setattr("docksec.fix_pr._scan_dockerfile", explode)
+    monkeypatch.setattr(fp, "ensure_branch", explode)
+    monkeypatch.setattr(fp, "commit_dockerfile", explode)
+
+    with pytest.raises(FixPRContextError, match="moved"):
+        fp.run_fix_pr()
+
+def test_run_fix_pr_skips_findings_below_severity(monkeypatch):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/widget")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    monkeypatch.setenv("GITHUB_SHA", "abc123")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("INPUT_SEVERITY", "CRITICAL")
+    fp = FixPR()
+
+    monkeypatch.setattr("os.path.isfile", lambda p: True)
+    monkeypatch.setattr(fp, "_api", repo_api_stub())
+
+    # A HIGH finding is below the requested CRITICAL severity: it must not
+    # reach the autofix engine.
+    finding = {"VulnerabilityID": "DS002", "Severity": "HIGH", "Line": 3}
+    monkeypatch.setattr("docksec.fix_pr._scan_dockerfile",
+                        lambda d, s: {"json_data": [finding], "dockerfile_findings": [finding]})
+
+    def explode(*a, **k):
+        raise AssertionError("autofix engine reached for an out-of-scope finding")
+    monkeypatch.setattr("docksec.autofix.apply_to_dockerfile", explode)
+    monkeypatch.setattr(fp, "ensure_branch", explode)
+    monkeypatch.setattr(fp, "commit_dockerfile", explode)
+    monkeypatch.setattr(fp, "create_or_update_pr", explode)
+
+    assert fp.run_fix_pr() == 0

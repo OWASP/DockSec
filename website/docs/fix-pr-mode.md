@@ -34,9 +34,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Run DockSec in fix-PR mode
-        uses: OWASP/DockSec@v2026.12.25
+        # Replace <version> with the first release that ships fix-PR mode.
+        uses: OWASP/DockSec@<version>
         with:
-          open_fix_pr: true
+          open_fix_pr: 'true'
           github_token: ${{ github.token }}
 ```
 

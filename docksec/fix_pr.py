@@ -267,6 +267,19 @@ class FixPR:
                 f"open_fix_pr only runs on the default branch ({default_branch}), not {current_branch}"
             )
 
+        # GITHUB_SHA is what this run checked out, but on a push it can be
+        # superseded by a newer commit before the fixes are committed. The
+        # fixes branch is reset to it and the PR is based on the default
+        # branch, so refuse unless the checkout is still the default tip --
+        # otherwise the PR would carry content derived from an older tree.
+        _, tip_info = self._api("GET", f"/repos/{self.repository}/git/ref/heads/{quote(default_branch)}")
+        default_tip = tip_info["object"]["sha"]
+        if default_tip != self.github_sha:
+            raise FixPRContextError(
+                f"default branch has moved since this run started: checked out {self.github_sha}, "
+                f"tip is {default_tip}; re-run to apply fixes from the current tip"
+            )
+
         dockerfile_input = os.environ.get("INPUT_DOCKERFILE") or "Dockerfile"
         severity = os.environ.get("INPUT_SEVERITY") or "CRITICAL,HIGH"
 
@@ -292,8 +305,15 @@ class FixPR:
         if "dockerfile_findings" not in results:
             raise RuntimeError("Dockerfile scan incomplete: the scan reported no findings")
 
-        findings = results.get("json_data") or []
+        raw_findings = results.get("json_data") or []
         before = len(results["dockerfile_findings"])
+
+        # INPUT_SEVERITY bounds the scan, but Dockerfile findings are not
+        # severity-filtered by the scanner, so filter here too: a finding
+        # below the requested severities must not reach the autofix engine.
+        allowed_severities = {s.strip().upper() for s in severity.split(",") if s.strip()}
+        findings = [f for f in raw_findings
+                    if str(f.get("Severity") or "").upper() in allowed_severities]
 
         plan = remediation.build_plan(findings, dockerfile)
         applicable, needs_review = autofix.plan_edits(plan)
@@ -330,8 +350,11 @@ class FixPR:
 
         if not committed:
             print("Dockerfile identical to branch head")
-            return 0
 
+        # Proceed to create_or_update_pr even when the commit was skipped:
+        # the branch may hold the fix with no open PR (a prior run could have
+        # failed after the commit, or the PR may have been closed), and
+        # create_or_update_pr creates one when none is open.
         body = render_pr_body(result, repo_path)
 
         title = f"docksec: apply {len(result.applied)} safe Dockerfile fixes"
