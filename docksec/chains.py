@@ -21,7 +21,7 @@ import posixpath
 from typing import Dict, List, Optional, Tuple
 
 from docksec.enums import Severity
-from docksec.redact import has_url_password
+from docksec.redact import url_password_hosts
 
 # Sensitive host paths that expose host credentials, configuration, or kernel
 # interfaces when bind-mounted into a container. "/" matches only the root mount
@@ -93,13 +93,8 @@ def _service_networks(config: Dict) -> List[str]:
     return [str(networks)]
 
 
-def _plaintext_credentials(config: Dict) -> List[str]:
-    """Credential-named environment keys carrying a literal value.
-
-    ``${VAR}`` interpolation and ``*_FILE`` indirection are both excluded: the
-    first defers the value, the second points at a Docker secret, and flagging
-    either would penalize the recommended patterns.
-    """
+def _environment_pairs(config: Dict) -> List[Tuple[str, str]]:
+    """The environment of a service as (key, value), from either syntax."""
     env = config.get("environment")
     if not env:
         return []
@@ -113,17 +108,63 @@ def _plaintext_credentials(config: Dict) -> List[str]:
             if "=" in text:
                 key, value = text.split("=", 1)
                 pairs.append((key, value))
+    return pairs
 
+
+def _plaintext_credentials(config: Dict) -> List[str]:
+    """Credential-named environment keys carrying a literal value.
+
+    ``${VAR}`` interpolation and ``*_FILE`` indirection are both excluded: the
+    first defers the value, the second points at a Docker secret, and flagging
+    either would penalize the recommended patterns. A URL with a password is
+    left to ``_url_credentials``, because it can belong to another service.
+    """
     found = []
-    for key, value in pairs:
+    for key, value in _environment_pairs(config):
         lowered = key.lower()
         if lowered.endswith(("_file", "_path", "_filepath")):
             continue
         if not value:
             continue
-        is_secret_name = any(hint in lowered for hint in CREDENTIAL_KEY_HINTS)
-        if (is_secret_name and not value.startswith("${")) or has_url_password(value):
+        if not any(hint in lowered for hint in CREDENTIAL_KEY_HINTS):
+            continue
+        if not value.startswith("${") and not url_password_hosts(value):
             found.append(key)
+    return found
+
+
+def _service_hosts(name: str, config: Dict) -> set:
+    """The names other services can reach this one by."""
+    hosts = [name, config.get("container_name")]
+    networks = config.get("networks")
+    if isinstance(networks, dict):
+        for network in networks.values():
+            aliases = network.get("aliases") if isinstance(network, dict) else None
+            if isinstance(aliases, list):
+                hosts.extend(aliases)
+    return {str(host).lower() for host in hosts if host}
+
+
+def _url_credentials(services: Dict) -> Dict[str, List[str]]:
+    """Credentials in connection URLs, by the service they open.
+
+    ``DATABASE_URL`` is set on the application but opens the database, so it
+    counts for the service its host names, not for the one that sets it.
+    """
+    services = {n: c for n, c in services.items() if isinstance(c, dict)}
+    by_host: Dict[str, set] = {}
+    for name, config in services.items():
+        for host in _service_hosts(name, config):
+            by_host.setdefault(host, set()).add(name)
+
+    found: Dict[str, List[str]] = {name: [] for name in services}
+    for owner, config in services.items():
+        for key, value in _environment_pairs(config):
+            opened = set()
+            for host in url_password_hosts(value):
+                opened |= by_host.get(host, set())
+            for name in opened:
+                found[name].append(key if owner == name else f"{key} of '{owner}'")
     return found
 
 
@@ -251,6 +292,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
         return []
 
     # Build a view of each service once; the rules below are queries over it.
+    url_credentials = _url_credentials(services)
     view: Dict[str, Dict] = {}
     for name, config in services.items():
         if not isinstance(config, dict):
@@ -270,7 +312,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
         view[name] = {
             "config": config,
             "networks": set(_service_networks(config)),
-            "credentials": _plaintext_credentials(config),
+            "credentials": _plaintext_credentials(config) + url_credentials[name],
             "sensitive_ports": exposed_sensitive,
             "internet_facing": _is_internet_facing(config),
             "privileged": bool(config.get("privileged")),

@@ -12,7 +12,7 @@ values and full-fidelity analysis is preferred).
 """
 
 import re
-from typing import Tuple
+from typing import List, Tuple
 
 REDACTED = "[REDACTED-BY-DOCKSEC]"
 
@@ -83,8 +83,8 @@ def _is_placeholder(value: str) -> bool:
     return not stripped or _PURE_REFERENCE.fullmatch(stripped) is not None
 
 
-def has_url_password(value: str) -> bool:
-    """Return True if value embeds a literal (non-placeholder) password in a URL.
+def url_password_hosts(value: str) -> List[str]:
+    """The hosts of every URL in value that embeds a literal (non-placeholder) password.
 
     Variables are resolved first the way Compose does when none is set: to their
     default (${NAME:-hunter2}), or to nothing.
@@ -92,7 +92,17 @@ def has_url_password(value: str) -> bool:
     found = 1
     while found:  # A default can hold another variable: ${A:-${B}}
         value, found = _INTERPOLATION.subn(lambda m: m.group("default") or "", value)
-    return _URL_CREDENTIALS.search(value) is not None
+    return [
+        re.sub(r":\d*$", "", host).lower()
+        for match in _URL_CREDENTIALS.finditer(value)
+        # A MongoDB or Kafka URL can list several hosts.
+        for host in re.match(r"[^/?#\s]*", value[match.end():]).group().split(",")
+    ]
+
+
+def has_url_password(value: str) -> bool:
+    """Return True if value embeds a literal (non-placeholder) password in a URL."""
+    return bool(url_password_hosts(value))
 
 
 def redact_content(content: str) -> Tuple[str, int]:
