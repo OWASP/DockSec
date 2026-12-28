@@ -27,7 +27,7 @@ from docksec.epss import priority_rank
 DOCKERFILE_FIXES = {
     "DS002": ("Add a non-root USER before CMD/ENTRYPOINT", "add_user"),
     "DL3002": ("Add a non-root USER before CMD/ENTRYPOINT", "add_user"),
-    "DS026": ("Add a HEALTHCHECK instruction", "add_healthcheck"),
+    "DS026": ("Add a HEALTHCHECK that tests whether the application is ready", "add_healthcheck"),
     "DS001": ("Pin the base image to an explicit version instead of :latest", "pin_base_image"),
     "DL3007": ("Pin the base image to an explicit version instead of :latest", "pin_base_image"),
     "DS017": ("Combine 'apt-get update' with 'apt-get install' in one RUN layer", None),
@@ -77,10 +77,9 @@ class FixPlan:
 
     @property
     def resolved_count(self) -> int:
-        return (
-            sum(item["finding_count"] for item in self.package_upgrades)
-            + len(self.dockerfile_edits)
-            + len(self.compose_edits)
+        return sum(
+            item["finding_count"]
+            for item in self.package_upgrades + self.dockerfile_edits + self.compose_edits
         )
 
     @property
@@ -119,24 +118,36 @@ class FixPlan:
         )
 
 
-def _package_manager_hint(finding: Dict) -> Optional[str]:
-    """Guess the package manager from a Trivy target string.
+# Trivy ends an OS package target with the family and release it detected:
+# "myapp:42 (alpine 3.22.8)". A compose scan puts the whole target in brackets
+# after the service: "web (myapp:42 (alpine 3.22.8))", "web (Node.js)".
+_LAST_BRACKETS = re.compile(r"\(([^\s()]+)( [^()]*)?\)+$")
+_OS_PACKAGE_MANAGERS = {
+    "debian": "apt", "ubuntu": "apt",
+    "alpine": "apk",
+    "redhat": "yum", "centos": "yum", "rocky": "yum", "alma": "yum", "amazon": "yum",
+}
 
-    Trivy names the target after the ecosystem it came from, so the upgrade
-    command can be concrete rather than generic.
+
+def _package_manager_hint(finding: Dict) -> Optional[str]:
+    """Work out the package manager from a Trivy target string.
+
+    For OS packages only the detected family counts, not the image name: an
+    image called "payment-adapter" is not a reason to suggest apt. Any other
+    target is a file or an ecosystem name, so its last path part decides.
     """
-    target = str(finding.get("Target") or "").lower()
-    if any(token in target for token in ("debian", "ubuntu", "apt")):
-        return "apt"
-    if any(token in target for token in ("alpine", "apk")):
-        return "apk"
-    if any(token in target for token in ("redhat", "centos", "rocky", "alma", "amazon", "rpm")):
-        return "yum"
-    if "node" in target or "package-lock" in target or "yarn" in target:
+    target = str(finding.get("Target") or "").strip().lower()
+    if match := _LAST_BRACKETS.search(target):
+        inner, release = match.groups()
+        if release or inner in _OS_PACKAGE_MANAGERS:
+            return _OS_PACKAGE_MANAGERS.get(inner)
+        target = inner
+    name = target.rsplit("/", 1)[-1]
+    if "node" in name or "package-lock" in name or "yarn" in name:
         return "npm"
-    if "python" in target or "pipfile" in target or "requirements" in target:
+    if "python" in name or "pipfile" in name or "requirements" in name:
         return "pip"
-    if "gobinary" in target or "go.mod" in target:
+    if "gobinary" in name or "go.mod" in name:
         return "go"
     return None
 
@@ -200,15 +211,22 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
     # grouping by version produced eight separate `npm install tar@...` lines
     # for one package. One command per package, at the highest version any
     # finding requires, resolves them together.
-    by_package: Dict[str, Dict] = {}
+    #
+    # In a compose run each finding also names its image. Two images can carry
+    # the same package on different releases, and a version one release fixes
+    # may not exist on the other, so each image keeps its own command (#388).
+    # A single-image scan names no image and groups exactly as before.
+    by_package: Dict[tuple, Dict] = {}
     for finding in findings:
         fixed_raw = finding.get("FixedVersion")
         package = finding.get("PkgName")
         if not fixed_raw or not package or package == "dockerfile":
             continue
         fixed = _best_fixed_version(fixed_raw)
-        entry = by_package.setdefault(package, {
+        image = finding.get("Image") or None
+        entry = by_package.setdefault((package, image), {
             "package": package,
+            "image": image,
             "installed": finding.get("InstalledVersion") or "current",
             "fixed": fixed,
             "manager": _package_manager_hint(finding),
@@ -216,8 +234,18 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
             "priority": finding.get("Priority"),
             "finding_count": 0,
             "ids": [],
+            "kev": False,
+            "kev_due_date": None,
         })
         entry["finding_count"] += 1
+        if finding.get("KEV"):
+            entry["kev"] = True
+            due_date = finding.get("KEVDueDate")
+            # The earliest CISA due date is the binding one for the package.
+            if due_date and (
+                not entry["kev_due_date"] or due_date < entry["kev_due_date"]
+            ):
+                entry["kev_due_date"] = due_date
         vuln_id = finding.get("VulnerabilityID")
         finding_priority = finding.get("Priority")
         more_urgent = priority_rank(finding_priority) > priority_rank(entry["priority"])
@@ -255,37 +283,47 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
             -priority_rank(e.get("priority")),
             -Severity.rank(e["severity"]),
             e["package"],
+            e["image"] or "",
         )
     )
 
-    # Dockerfile and compose edits, deduplicated by rule.
-    seen_rules = set()
+    # Dockerfile and compose edits, deduplicated by rule. The one edit names
+    # every line or service the rule fired on and counts all of its findings
+    # (#391).
+    by_rule: Dict[str, Dict] = {}
     for finding in findings:
         rule_id = str(finding.get("VulnerabilityID") or "")
-        if not rule_id or rule_id in seen_rules:
+        if rule_id in DOCKERFILE_FIXES:
+            place, places = finding.get("Line"), "lines"
+        elif rule_id in COMPOSE_FIXES:
+            place, places = _service_from_target(finding.get("Target")), "services"
+        else:
             continue
 
-        if rule_id in DOCKERFILE_FIXES:
-            seen_rules.add(rule_id)
-            instruction, edit_kind = DOCKERFILE_FIXES[rule_id]
-            plan.dockerfile_edits.append({
+        edit = by_rule.get(rule_id)
+        if edit is None:
+            edit = by_rule[rule_id] = {
                 "rule": rule_id,
                 "severity": finding.get("Severity"),
-                "line": finding.get("Line"),
-                "instruction": instruction,
-                "edit_kind": edit_kind,
-                "file": dockerfile_path or finding.get("Target"),
-            })
-        elif rule_id in COMPOSE_FIXES:
-            seen_rules.add(rule_id)
-            plan.compose_edits.append({
-                "rule": rule_id,
-                "severity": finding.get("Severity"),
-                "instruction": COMPOSE_FIXES[rule_id],
-                "service": _service_from_target(finding.get("Target")),
-            })
+                "finding_count": 0,
+                places: [],
+            }
+            if places == "lines":
+                edit["instruction"], edit["edit_kind"] = DOCKERFILE_FIXES[rule_id]
+                edit["file"] = dockerfile_path or finding.get("Target")
+                plan.dockerfile_edits.append(edit)
+            else:
+                edit["instruction"] = COMPOSE_FIXES[rule_id]
+                plan.compose_edits.append(edit)
+        edit["finding_count"] += 1
+        if place and place not in edit[places]:
+            edit[places].append(place)
 
-    plan.dockerfile_edits.sort(key=lambda e: (-Severity.rank(e["severity"]), e["line"] or 0))
+    for edit in plan.dockerfile_edits:
+        edit["lines"].sort()
+    plan.dockerfile_edits.sort(
+        key=lambda e: (-Severity.rank(e["severity"]), e["lines"][0] if e["lines"] else 0)
+    )
     plan.compose_edits.sort(key=lambda e: -Severity.rank(e["severity"]))
 
     # Anything with no mechanical fix. Package findings without a fixed version

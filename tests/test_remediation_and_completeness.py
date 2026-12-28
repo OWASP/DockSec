@@ -70,6 +70,32 @@ class TestUpgradeCommands(unittest.TestCase):
         self.assertIn("1.1.1w", command)
 
 
+class TestPackageManagerHint(unittest.TestCase):
+    def test_the_detected_os_decides_and_not_the_image_name(self):
+        cases = {
+            "payment-adapter:1.4 (alpine 3.22.8)": "apk add --no-cache",
+            "web (payment-adapter:1.4 (alpine 3.22.8))": "apk add --no-cache",
+            "debian-mirror:2 (alpine 3.22.8)": "apk add --no-cache",
+            "captcha:1 (redhat 9.4)": "yum update -y",
+            "amazonlinux:2023 (amazon 2023.5 (Amazon Linux))": "yum update -y",
+            "python:3.12-slim (debian 12.4)": "apt-get install",
+            # No command is known for this family, so none is guessed.
+            "node-tools:1 (opensuse-leap 15.6)": "upgrade ",
+            "adapter/package-lock.json": "npm install",
+            "alpine-ski/requirements.txt": "pip install",
+            "adapter (Node.js)": "npm install",
+            "adapter (app/requirements.txt)": "pip install",
+        }
+        for target, command in cases.items():
+            with self.subTest(target=target):
+                plan = build_plan([{
+                    "VulnerabilityID": "CVE-1", "Severity": "HIGH", "PkgName": "busybox",
+                    "InstalledVersion": "1.37.0-r12", "FixedVersion": "1.37.0-r13",
+                    "Target": target,
+                }])
+                self.assertTrue(plan.package_upgrades[0]["command"].startswith(command))
+
+
 class TestFixPlan(unittest.TestCase):
     def test_one_command_per_package_not_per_cve(self):
         """Eight CVEs against tar produced eight `npm install tar@...` lines."""
@@ -84,6 +110,35 @@ class TestFixPlan(unittest.TestCase):
         self.assertEqual(plan.package_upgrades[0]["fixed"], "7.5.21")
         self.assertEqual(plan.package_upgrades[0]["finding_count"], 3)
 
+    def test_compose_images_keep_their_own_fix_commands(self):
+        """Two images with BusyBox on different Alpine releases were folded into
+        one command carrying the other image's version (#388)."""
+        app = dict(_vuln("busybox", "1.37.0-r31", "1.37.0-r35", vuln_id="CVE-1",
+                         target="app (umami:latest (alpine 3.21.3))"), Image="umami:latest")
+        app_2 = dict(_vuln("busybox", "1.37.0-r31", "1.37.0-r33", vuln_id="CVE-2",
+                           target="app (umami:latest (alpine 3.21.3))"), Image="umami:latest")
+        db = dict(_vuln("busybox", "1.37.0-r31", "1.38.0-r12", vuln_id="CVE-1",
+                        target="db (postgres:15-alpine (alpine 3.22.1))"), Image="postgres:15-alpine")
+        plan = build_plan([db, app, app_2])
+        commands = {
+            item["image"]: (item["command"], item["finding_count"])
+            for item in plan.package_upgrades
+        }
+        self.assertEqual(commands, {
+            "umami:latest": ("apk add --no-cache busybox=1.37.0-r35", 2),
+            "postgres:15-alpine": ("apk add --no-cache busybox=1.38.0-r12", 1),
+        })
+        self.assertEqual(plan.resolved_count, 3)
+
+    def test_single_image_findings_name_no_image(self):
+        findings = [
+            _vuln("busybox", "1.37.0-r31", "1.37.0-r35", vuln_id="CVE-1", target="alpine"),
+            _vuln("busybox", "1.37.0-r31", "1.38.0-r12", vuln_id="CVE-2", target="alpine"),
+        ]
+        (entry,) = build_plan(findings).package_upgrades
+        self.assertIsNone(entry["image"])
+        self.assertEqual(entry["fixed"], "1.38.0-r12")
+
     def test_dockerfile_rules_produce_edits(self):
         plan = build_plan([_rule("DS002", line=7), _rule("DS026", "LOW")])
         rules = [edit["rule"] for edit in plan.dockerfile_edits]
@@ -94,12 +149,24 @@ class TestFixPlan(unittest.TestCase):
         finding = _rule("compose-privileged", "CRITICAL", target="compose.yml:db:4")
         plan = build_plan([finding])
         self.assertEqual(len(plan.compose_edits), 1)
-        self.assertEqual(plan.compose_edits[0]["service"], "db")
+        self.assertEqual(plan.compose_edits[0]["services"], ["db"])
 
     def test_edits_are_deduplicated_by_rule(self):
         """A rule firing on three services is still one change to make."""
         findings = [_rule("compose-no-non-root-user", target=f"c.yml:svc{i}:1") for i in range(3)]
-        self.assertEqual(len(build_plan(findings).compose_edits), 1)
+        plan = build_plan(findings)
+        (edit,) = plan.compose_edits
+        self.assertEqual(edit["services"], ["svc0", "svc1", "svc2"])
+        self.assertIn("resolves all 3", plan.completion_claim())
+
+    def test_dockerfile_edit_names_every_line_of_its_rule(self):
+        """Only the first line was named, and the claim counted one finding (#391)."""
+        findings = [_rule("DL3059", "LOW", line=line) for line in (60, 20, 22)]
+        plan = build_plan(findings + [_rule("DL9999", "LOW", line=1)])
+        (edit,) = plan.dockerfile_edits
+        self.assertEqual(edit["lines"], [20, 22, 60])
+        self.assertEqual(plan.total_count, 4)
+        self.assertIn("resolves 3 of 4", plan.completion_claim())
 
     def test_findings_without_a_mechanical_fix_are_counted_unresolved(self):
         findings = [
@@ -192,6 +259,17 @@ class TestCompleteness(unittest.TestCase):
         self.assertTrue(record.has_remediation_gap)
         self.assertFalse(record.has_detection_gap)
 
+    def test_unfixable_count_includes_packages_without_a_cve_but_no_rules(self):
+        record = completeness_mod.build({
+            "json_data": [
+                {"VulnerabilityID": "GHSA-5mrr-rgp6-x4gr", "PkgName": "marsdb", "FixedVersion": None},
+                {"VulnerabilityID": "DS002", "PkgName": "dockerfile", "FixedVersion": None},
+                {"VulnerabilityID": "compose-privileged", "PkgName": "docker-compose", "FixedVersion": None},
+            ],
+            "image_scan": {"skipped": False, "success": True},
+        })
+        self.assertIn("1 finding(s) have no fixed version", " ".join(record.messages()))
+
     def test_unrated_findings_are_a_remediation_gap_not_a_detection_gap(self):
         """They were found; only the rating is missing. A detection gap would
         fail --incomplete-policy fail on images like python:3.12-slim."""
@@ -209,6 +287,23 @@ class TestCompleteness(unittest.TestCase):
             epss_enabled=True, epss_annotated=0, epss_candidates=5,
         )
         self.assertTrue(record.has_remediation_gap)
+
+    def test_kev_failure_is_a_remediation_gap(self):
+        record = completeness_mod.build(
+            {"json_data": [], "image_scan": {"skipped": False, "success": True}},
+            kev_enabled=True, kev_available=False, kev_candidates=5,
+        )
+        self.assertTrue(record.has_remediation_gap)
+        self.assertIn(
+            "KEV_UNAVAILABLE", [gap["code"] for gap in record.gaps]
+        )
+
+    def test_disabled_kev_is_not_a_gap(self):
+        record = completeness_mod.build(
+            {"json_data": [], "image_scan": {"skipped": False, "success": True}},
+            kev_enabled=False, kev_available=False, kev_candidates=5,
+        )
+        self.assertFalse(record.has_remediation_gap)
 
     def test_disabled_epss_is_not_a_gap(self):
         """Opting out is a choice, not a shortfall."""

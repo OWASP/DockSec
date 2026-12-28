@@ -246,9 +246,11 @@ class TestComposeRulesStayInSync(unittest.TestCase):
         # Update this mapping whenever either copy's link targets change.
         link_mappings = {
             "https://github.com/OWASP/DockSec/blob/main/docksec/compose_scanner.py": "../../docksec/compose_scanner.py",
+            "https://github.com/OWASP/DockSec/blob/main/docksec/provenance.py": "../../docksec/provenance.py",
             "index.md": "README.md",
-            "../configuration.md#disabling-rules": "../../README.md#disabling-rules",
-            "../configuration.md#waivers": "../../README.md#ignoring-findings-waivers",
+            "../configuration.md#disabling-rules": "https://owasp.github.io/DockSec/docs/configuration#disabling-rules",
+            "../configuration.md#waivers": "https://owasp.github.io/DockSec/docs/configuration#waivers",
+            "../configuration.md#verifying-base-images": "https://owasp.github.io/DockSec/docs/configuration#verifying-base-images",
             "../exploit-chains.md": "https://owasp.github.io/DockSec/docs/exploit-chains",
         }
 
@@ -292,6 +294,55 @@ class TestComposeRulesStayInSync(unittest.TestCase):
                 published,
                 f"{source.name} differs from its published copy",
             )
+
+
+    def test_image_signature_rules_are_published_and_indexed(self):
+        expected_rules = {
+            "image-unexpected-signer": "HIGH",
+            "image-unsigned": "MEDIUM",
+        }
+        index = (self.RULES_DIR / "index.md").read_text()
+        sidebar = (WEBSITE / "sidebars.ts").read_text()
+
+        for rule_id, severity in expected_rules.items():
+            with self.subTest(rule=rule_id):
+                source = self.SOURCE_DIR / f"{rule_id}.md"
+                published = self.RULES_DIR / f"{rule_id}.md"
+
+                self.assertTrue(source.exists(), f"Missing source page: {source}")
+                self.assertTrue(
+                    published.exists(), f"Missing website page: {published}"
+                )
+                self.assertIsNotNone(
+                    re.search(
+                        rf"^\|\s*\[{rule_id}\]\({rule_id}\.md\)"
+                        rf"\s*\|\s*{severity}\s*\|",
+                        index,
+                        re.MULTILINE,
+                    ),
+                    f"{rule_id} is missing from the website rule index",
+                )
+                self.assertIn(
+                    f"'rules/{rule_id}'",
+                    sidebar,
+                    f"{rule_id} is missing from the website sidebar",
+                )
+
+                source_text = source.read_text()
+                published_text = re.sub(
+                    r"\A---\n.*?\n---\n\n",
+                    "",
+                    published.read_text(),
+                    count=1,
+                    flags=re.DOTALL,
+                )
+                published_text = self.normalize_published_links(published_text)
+                self.assertEqual(
+                    source_text,
+                    published_text,
+                    f"{rule_id} differs from its published copy",
+                )
+
 
 
 if __name__ == "__main__":
