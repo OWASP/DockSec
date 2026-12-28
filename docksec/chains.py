@@ -458,6 +458,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 continue
             if not (target["privileged"] or target["socket_mounted"]):
                 continue
+            # Published on localhost only: left out, as issue #293 asks.
             if target["config"].get("ports"):
                 continue
             shared = entry["networks"] & target["networks"]
