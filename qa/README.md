@@ -58,3 +58,16 @@ Both are read-only (no secrets, no model) and upload `qa-results` as an
 artifact. The post-release run takes its tests from the release tag, so a tag
 cut before `qa/` existed has no suite; start the workflow by hand with a `ref`
 that does.
+
+## Issues
+
+`qa-report.yml` runs after either workflow above. It reads `results.json` from
+the run's artifact, and `.github/scripts/qa_issues.py` opens one `[QA] <test>`
+issue per confirmed failure, comments on it when the test fails again, and
+closes it when the test passes in a full run. Issues are found by a hidden
+marker, not by title. They are labelled `bug` and `needs-maintainer-review`
+(not `triaged`) until you trust the suite enough to hand them to contributors.
+A model writes the short explanation when `ANTHROPIC_API_KEY` is set; without
+it the issue is filed from the evidence alone. At most 5 new issues per run.
+Run it by hand on an existing run with `workflow_dispatch` and a `run_id`; the
+default is a dry run.

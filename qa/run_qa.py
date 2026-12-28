@@ -6,7 +6,7 @@ on its own; if it passes the second time it is recorded as flaky and does not
 fail the run. That keeps a network blip from reading as a regression.
 
 Writes, into --out:
-  results.json   confirmed failures, flaky tests, counts, versions, environment
+  results.json   confirmed failures, flaky tests, passed ids, counts, versions, environment
   summary.md     the same, for a pull request or the Actions summary page
   run1.xml       JUnit output of the first run
   run2.xml       JUnit output of the rerun (only when something failed)
@@ -160,6 +160,8 @@ def main() -> int:
         "finished": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "environment": environment(),
         "counts": counts(first),
+        "pytest_args": args.pytest_args,
+        "passed": sorted(nid for nid, res in first.items() if res["status"] == "passed"),
         **verdict,
     }
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
