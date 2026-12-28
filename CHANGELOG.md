@@ -9,7 +9,7 @@ All notable changes to DockSec are documented in this file.
 - **A Compose scan reads the Dockerfile that Compose builds.** With
   `docksec -c deploy/docker-compose.yml` and `build: .`, it read `./Dockerfile` when there was
   one, and not `deploy/Dockerfile`. A stack started this way can get different findings, and a
-  Dockerfile that is missing next to the Compose file is now reported as a gap.
+  Dockerfile that is missing next to the Compose file is now reported as a gap. (#466)
 - **Compose checks now read every spelling of capabilities and security
   options.** `CAP_SYS_ADMIN`, `seccomp=unconfined` and `apparmor=unconfined` now
   give findings, and `no-new-privileges=true` or `no-new-privileges` without a
