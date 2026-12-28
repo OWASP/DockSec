@@ -6,7 +6,7 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
-- **`compose-plaintext-secret-env` and exploit chains now detect literal passwords in connection URLs** such as `DATABASE_URL: postgres://user:hunter2@db/app` and `REDIS_URL: redis://:hunter2@cache:6379`, reusing the URL credential pattern from `docksec/redact.py`. Pure `${VAR}` placeholders and passwordless URLs remain unflagged, and passwords are never included in findings. (#435)
+- **`compose-plaintext-secret-env` and exploit chains now detect literal passwords in connection URLs** such as `DATABASE_URL: postgres://user:hunter2@db/app` and `REDIS_URL: redis://:hunter2@cache:6379`, reusing the URL credential pattern from `docksec/redact.py`. Variables without a literal default (`${VAR}`, `$VAR`, `${VAR:?error}`) and passwordless URLs remain unflagged, and passwords are never included in findings. (#435, #438)
 
 ### Added
 

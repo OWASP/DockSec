@@ -70,6 +70,12 @@ _ENV_SPACE = re.compile(
 # (${NAME:-hunter2}), a literal suffix or a command substitution can.
 _PURE_REFERENCE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
+# A Compose variable: $NAME, ${NAME}, ${NAME:-default}, ${NAME:?error}, ... but
+# not the escaped $$.
+_INTERPOLATION = re.compile(
+    r"(?<!\$)\$(?:[A-Za-z_]\w*|\{\w+(?::?-(?P<default>[^{}]*)|[^{}]*)\})"
+)
+
 
 def _is_placeholder(value: str) -> bool:
     """Interpolations and empty values carry no secret material."""
@@ -78,11 +84,15 @@ def _is_placeholder(value: str) -> bool:
 
 
 def has_url_password(value: str) -> bool:
-    """Return True if value embeds a literal (non-placeholder) password in a URL."""
-    return any(
-        not _is_placeholder(match.group("pw"))
-        for match in _URL_CREDENTIALS.finditer(value)
-    )
+    """Return True if value embeds a literal (non-placeholder) password in a URL.
+
+    Variables are resolved first the way Compose does when none is set: to their
+    default (${NAME:-hunter2}), or to nothing.
+    """
+    found = 1
+    while found:  # A default can hold another variable: ${A:-${B}}
+        value, found = _INTERPOLATION.subn(lambda m: m.group("default") or "", value)
+    return _URL_CREDENTIALS.search(value) is not None
 
 
 def redact_content(content: str) -> Tuple[str, int]:
