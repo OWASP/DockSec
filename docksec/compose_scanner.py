@@ -530,12 +530,11 @@ class ComposeOrchestrator:
                 if dockerfile_path:
                     dockerfile_path = os.path.expanduser(dockerfile_path)
                     
-            if dockerfile_path and not os.path.isfile(dockerfile_path):
-                # Try relative to compose file
-                compose_dir = os.path.dirname(self.compose_path)
-                alt_path = os.path.join(compose_dir, dockerfile_path)
-                if os.path.isfile(alt_path):
-                    dockerfile_path = alt_path
+            if dockerfile_path:
+                # Compose resolves it from its own folder, never from the working directory.
+                local_path = os.path.join(os.path.dirname(self.compose_path), dockerfile_path)
+                if os.path.isfile(local_path):
+                    dockerfile_path = local_path
                 else:
                     # Recorded also when the service has an image: the image is
                     # scanned, but the build never was.
@@ -545,7 +544,7 @@ class ComposeOrchestrator:
                             "path": os.path.normpath(dockerfile_path)
                         })
                     dockerfile_path = None
-                    
+
             if not dockerfile_path and not image_name:
                 continue
                 

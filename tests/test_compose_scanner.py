@@ -315,6 +315,53 @@ def test_missing_dockerfile_is_recorded(tmp_path, mocker, build, expected, image
 
 
 @pytest.mark.parametrize("image", ["", "    image: example/api:1.0\n"])
+@pytest.mark.parametrize("build", [".", "./", "{context: ., dockerfile: Dockerfile}", "{dockerfile: Dockerfile}"])
+@pytest.mark.parametrize("compose", ["deploy/docker-compose.yml", "{tmp_path}/deploy/docker-compose.yml"])
+def test_build_path_starts_from_the_compose_file(tmp_path, monkeypatch, mocker, compose, build, image):
+    """A Dockerfile in the working directory is not the one Compose builds."""
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.20\n")
+    (tmp_path / "deploy" / "Dockerfile").write_text("FROM alpine:3.20\n")
+    (tmp_path / "deploy" / "docker-compose.yml").write_text(
+        f"services:\n  api:\n    build: {build}\n{image}"
+    )
+    monkeypatch.chdir(tmp_path)
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    scanner.return_value.scan_dockerfile.return_value = (True, "")
+
+    ComposeOrchestrator(compose.format(tmp_path=tmp_path), scan_only=True).run_full_scan()
+
+    scanned = Path(scanner.call_args.kwargs["dockerfile_path"])
+    assert scanned.resolve() == (tmp_path / "deploy" / "Dockerfile").resolve()
+
+
+def test_dockerfile_in_the_working_directory_does_not_hide_a_missing_one(tmp_path, monkeypatch, mocker):
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.20\n")
+    (tmp_path / "deploy" / "docker-compose.yml").write_text("services:\n  api:\n    build: .\n")
+    monkeypatch.chdir(tmp_path)
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+
+    results = ComposeOrchestrator("deploy/docker-compose.yml", scan_only=True).run_full_scan()
+
+    scanner.assert_not_called()
+    assert results["missing_dockerfiles"] == [{"service": "api", "path": "Dockerfile"}]
+
+
+def test_absolute_build_path_is_kept(tmp_path, mocker):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "Dockerfile").write_text("FROM alpine:3.20\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  api:\n    build: {(tmp_path / 'app').as_posix()}\n")
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    scanner.return_value.scan_dockerfile.return_value = (True, "")
+
+    ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
+
+    assert Path(scanner.call_args.kwargs["dockerfile_path"]) == tmp_path / "app" / "Dockerfile"
+
+
+@pytest.mark.parametrize("image", ["", "    image: example/api:1.0\n"])
 @pytest.mark.parametrize(
     "dockerfile, policy, expected_exit",
     [
