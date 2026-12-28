@@ -799,6 +799,14 @@ class TestPlaintextUrlCredentials(unittest.TestCase):
             }},
         ), [])
 
+    def test_credential_named_key_with_an_outside_url_stays_with_its_owner(self):
+        self.assertEqual(self._chains(
+            web={"image": "nginx", "ports": ["80:80"]},
+            worker={"image": "worker:1", "environment": {
+                "DB_PASSWORD": "postgres://app:hunter2@db.example.com/app",
+            }},
+        ), [("chain-lateral-to-datastore", ["web", "worker"])])
+
     def test_url_host_is_matched_by_container_name_alias_and_in_a_host_list(self):
         for url, db in (
             ("postgres://app:hunter2@main-db:5432/app", {"container_name": "main-db"}),

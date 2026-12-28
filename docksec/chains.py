@@ -111,6 +111,14 @@ def _environment_pairs(config: Dict) -> List[Tuple[str, str]]:
     return pairs
 
 
+def _is_credential_key(key: str) -> bool:
+    """A key that names a credential, and not the path to one."""
+    lowered = key.lower()
+    if lowered.endswith(("_file", "_path", "_filepath")):
+        return False
+    return any(hint in lowered for hint in CREDENTIAL_KEY_HINTS)
+
+
 def _plaintext_credentials(config: Dict) -> List[str]:
     """Credential-named environment keys carrying a literal value.
 
@@ -121,14 +129,9 @@ def _plaintext_credentials(config: Dict) -> List[str]:
     """
     found = []
     for key, value in _environment_pairs(config):
-        lowered = key.lower()
-        if lowered.endswith(("_file", "_path", "_filepath")):
+        if not _is_credential_key(key) or not value or value.startswith("${"):
             continue
-        if not value:
-            continue
-        if not any(hint in lowered for hint in CREDENTIAL_KEY_HINTS):
-            continue
-        if not value.startswith("${") and not url_password_hosts(value):
+        if not url_password_hosts(value):
             found.append(key)
     return found
 
@@ -149,7 +152,8 @@ def _url_credentials(services: Dict) -> Dict[str, List[str]]:
     """Credentials in connection URLs, by the service they open.
 
     ``DATABASE_URL`` is set on the application but opens the database, so it
-    counts for the service its host names, not for the one that sets it.
+    counts for the service its host names, not for the one that sets it. When no
+    service has that host, only a key that names a credential counts, for its owner.
     """
     services = {n: c for n, c in services.items() if isinstance(c, dict)}
     by_host: Dict[str, set] = {}
@@ -160,9 +164,10 @@ def _url_credentials(services: Dict) -> Dict[str, List[str]]:
     found: Dict[str, List[str]] = {name: [] for name in services}
     for owner, config in services.items():
         for key, value in _environment_pairs(config):
-            opened = set()
-            for host in url_password_hosts(value):
-                opened |= by_host.get(host, set())
+            hosts = url_password_hosts(value)
+            opened = set().union(*(by_host.get(host, set()) for host in hosts))
+            if hosts and not opened and _is_credential_key(key):
+                opened = {owner}
             for name in opened:
                 found[name].append(key if owner == name else f"{key} of '{owner}'")
     return found
