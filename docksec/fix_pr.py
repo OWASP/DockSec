@@ -20,6 +20,7 @@ import json
 import base64
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 
 from docksec.autofix import FixResult
 
@@ -134,7 +135,11 @@ class FixPR:
         )
         resp = urlopen(req, timeout=30)
         status = resp.status
-        body = json.loads(resp.read())
+        raw = resp.read()
+        # An empty body (204-style responses, proxies, transient gateway
+        # errors) would make json.loads raise on b""; treat it as an empty
+        # object rather than crashing the run.
+        body = json.loads(raw) if raw.strip() else {}
 
         return (status, body)
 
@@ -180,7 +185,10 @@ class FixPR:
         Returns:
             bool: True if a commit was made, False if skipped (identical).
         """
-        path = f"/repos/{self.repository}/contents/{repo_path}"
+        # quote() keeps the "/" separators of a subdir path intact while
+        # percent-encoding spaces, "#" and other characters that would
+        # otherwise break the URL or change the lookup.
+        path = f"/repos/{self.repository}/contents/{quote(repo_path)}"
         encoded = base64.b64encode(content.encode("utf-8")).decode()
         try:
             status, body = self._api("GET", f"{path}?ref={FIXES_BRANCH_ENCODED}")
@@ -241,6 +249,24 @@ class FixPR:
 
         self.check_context()
 
+        _, info = self._api("GET", f"/repos/{self.repository}")
+        default_branch = info["default_branch"]
+
+        # The fixes are computed from this checkout but committed onto the
+        # default branch, so a run on any other ref would replace the file
+        # with content derived from a different tree and could silently
+        # revert changes. Refuse unless the run is on the default branch.
+        ref = os.environ.get("GITHUB_REF") or ""
+        current_branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ""
+        if not current_branch:
+            raise FixPRContextError(
+                f"open_fix_pr only runs on the default branch: GITHUB_REF is {ref or 'unset'}"
+            )
+        if current_branch != default_branch:
+            raise FixPRContextError(
+                f"open_fix_pr only runs on the default branch ({default_branch}), not {current_branch}"
+            )
+
         dockerfile_input = os.environ.get("INPUT_DOCKERFILE") or "Dockerfile"
         severity = os.environ.get("INPUT_SEVERITY") or "CRITICAL,HIGH"
 
@@ -255,8 +281,19 @@ class FixPR:
 
         results = _scan_dockerfile(dockerfile, severity)
 
+        # A failed or partial scan (a scanner binary missing, the scanner
+        # erroring) must never look like a clean Dockerfile: an empty findings
+        # list would print "no automatically applicable changes" and exit 0.
+        scan_errors = results.get("dockerfile_scan_errors") or []
+        if scan_errors:
+            raise RuntimeError(
+                "Dockerfile scan incomplete: " + "; ".join(str(e) for e in scan_errors)
+            )
+        if "dockerfile_findings" not in results:
+            raise RuntimeError("Dockerfile scan incomplete: the scan reported no findings")
+
         findings = results.get("json_data") or []
-        before = len(results.get("dockerfile_findings") or [])
+        before = len(results["dockerfile_findings"])
 
         plan = remediation.build_plan(findings, dockerfile)
         applicable, needs_review = autofix.plan_edits(plan)
@@ -270,6 +307,16 @@ class FixPR:
         if not result.applied:
             print("applicable fixes already in place")
             return 0
+
+        # The PR advertises the safe allowlist; refuse to commit if anything
+        # outside it ever reaches the applied set.
+        outside = [edit for edit in result.applied
+                   if edit.get("edit_kind") not in autofix.APPLICABLE_EDITS]
+        if outside:
+            raise RuntimeError(
+                "refusing to commit: edits outside the safe allowlist: "
+                + ", ".join(str(edit.get("edit_kind")) for edit in outside)
+            )
 
         result.findings_before = before
         result.findings_after = autofix.rescan(dockerfile)
@@ -286,11 +333,9 @@ class FixPR:
             return 0
 
         body = render_pr_body(result, repo_path)
-        _, info = self._api("GET", f"/repos/{self.repository}")
 
-        base_branch = info["default_branch"]
         title = f"docksec: apply {len(result.applied)} safe Dockerfile fixes"
-        pr_number = self.create_or_update_pr(title, body, base_branch)
+        pr_number = self.create_or_update_pr(title, body, default_branch)
         print(f"opened/updated PR #{pr_number}")
         return 0
 

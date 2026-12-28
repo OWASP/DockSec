@@ -45,7 +45,7 @@ jobs:
 
 ## Threat model
 
-- It refuses pull_request events. That trigger runs the workflow against code from a pull request - possibly from an untrusted fork. Run with write permissions on someone else's code and a malicious PR could abuse the token. So fix-PR only runs on trusted events: a push to your own branch, the schedule, or a manual dispatch.
+- It refuses pull_request events. That trigger runs the workflow against code from a pull request - possibly from an untrusted fork. Run with write permissions on someone else's code and a malicious PR could abuse the token. So fix-PR only runs on trusted events: a push, the schedule, or a manual dispatch - and only when the run is on the repository's default branch, so the fixes are always computed from the same tree the PR is based on.
 
 - It commits only the safe subset. Only the deterministic mechanical fixes - the same list as ``--fix``. No judgement calls, no model output. The diff is entirely predictable and reviewable.
 
