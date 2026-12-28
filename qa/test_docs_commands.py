@@ -5,7 +5,7 @@ the check that would have caught the published `--image-only --scan-only`
 command, which exited 2 on the landing page for weeks.
 
 Commands run in a scratch workspace with a Dockerfile and a docker-compose.yml,
-with Docker off the PATH so a command that names an image fails fast with a
+with a `docker` that always fails (see conftest) so a command that names an image fails fast with a
 runtime error (3) instead of pulling it. Only usage errors (2) fail here.
 """
 
@@ -67,7 +67,8 @@ def commands():
 
 
 @pytest.mark.parametrize("command,source", list(commands()))
-def test_documented_command_is_not_a_usage_error(command, source, run, workspace):
+def test_documented_command_is_not_a_usage_error(command, source, run, workspace,
+                                                 path_without_docker):
     args = shlex.split(command)[1:]
     target = next((a for a in args if not a.startswith("-")), None)
     if target and ("/" in target or "Dockerfile" in target) and ":" not in target \
@@ -75,7 +76,7 @@ def test_documented_command_is_not_a_usage_error(command, source, run, workspace
         pytest.skip(f"names a file from another repository: {target}")
     # Keep every report inside the workspace and never touch the network for AI.
     res = run(args + ["--output-dir", "results"] if "--output-dir" not in args else args,
-              path="/usr/bin:/bin:/opt/homebrew/bin", timeout=240)
+              path=path_without_docker, timeout=240)
     assert res.code != 2, (
         f"documented in {source} but it fails with a usage error:\n{res.describe()}")
 

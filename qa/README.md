@@ -41,3 +41,20 @@ themselves when Docker is not running.
 
 Add the flag to `CASES` in `flag_cases.py`. `test_flag_coverage.py` fails until
 you do, which is the point.
+
+## Automation
+
+`qa/run_qa.py` runs the suite, reruns each failure once, and writes
+`results.json` and `summary.md`. Only a failure that happens twice counts; one
+that passes on the rerun is recorded as flaky. Exit status: 0 no confirmed
+failure, 1 at least one, 2 the suite did not run.
+
+| Workflow | When | What it tests |
+| --- | --- | --- |
+| `qa-nightly.yml` | every night, and by hand | this checkout of `main` |
+| `qa-post-release.yml` | after "Release DockSec" succeeds, and by hand | the published PyPI package and container image of that release |
+
+Both are read-only (no secrets, no model) and upload `qa-results` as an
+artifact. The post-release run takes its tests from the release tag, so a tag
+cut before `qa/` existed has no suite; start the workflow by hand with a `ref`
+that does.

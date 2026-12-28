@@ -81,3 +81,31 @@ def _pull_qa_image(request):
                  for item in request.session.items)
     if wanted:
         subprocess.run(["docker", "pull", "-q", QA_IMAGE], capture_output=True, timeout=600)
+
+
+def _shim_dir(root: Path, link_tools: bool) -> str:
+    """A PATH directory whose `docker` always fails, so no command pulls an image.
+
+    With link_tools the real trivy and hadolint are linked in, so Dockerfile
+    scans still work. Without it nothing is on the PATH, so no scanner can run.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    docker = root / "docker"
+    docker.write_text("#!/bin/sh\nexit 1\n")
+    docker.chmod(0o755)
+    if link_tools:
+        for tool in ("trivy", "hadolint"):
+            found = shutil.which(tool)
+            if found and not (root / tool).exists():
+                (root / tool).symlink_to(found)
+    return str(root)
+
+
+@pytest.fixture(scope="session")
+def path_without_docker(tmp_path_factory) -> str:
+    return _shim_dir(tmp_path_factory.mktemp("nodocker"), link_tools=True)
+
+
+@pytest.fixture(scope="session")
+def path_without_scanners(tmp_path_factory) -> str:
+    return _shim_dir(tmp_path_factory.mktemp("noscanners"), link_tools=False)
