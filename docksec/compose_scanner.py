@@ -15,7 +15,7 @@ from docksec.chains import (
 )
 from docksec.enums import Severity
 from docksec.utils import get_custom_logger
-from docksec.docker_scanner import DockerSecurityScanner
+from docksec.docker_scanner import CompromisedScannerError, DockerSecurityScanner
 
 logger = get_custom_logger(__name__)
 
@@ -586,6 +586,10 @@ class ComposeOrchestrator:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
                             f['Image'] = image_name
                         all_findings.extend(res['json_data'])
+            except CompromisedScannerError:
+                # A refused binary is not a failed service: it stops the run, so
+                # the CLI can exit 3 instead of reporting every service as failed.
+                raise
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
                 all_success = False

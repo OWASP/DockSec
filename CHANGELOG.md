@@ -4,6 +4,18 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Security
+
+- **A compromised scanner release is refused.** Trivy 0.69.4, 0.69.5 and 0.69.6
+  published compromised artifacts (GHSA-69fq-xp46-6x23). The `trivy --version`
+  probe DockSec already runs now also judges the release it reads: one of those
+  three stops the scan with exit `3`, naming the release and the advisory. A
+  Trivy whose version cannot be read is refused the same way, because the check
+  exists to keep an unknown binary from running. A release outside 0.69.4-0.69.6
+  is unaffected, including a suffix on a clean release such as `0.70.0-rc.1`,
+  while a suffixed build of a compromised release, such as `0.69.5+build1`, is
+  still refused. There is no flag to skip the check: install a supported release.
+
 ### Added
 
 - **`--verify-images` checks who signed your base images.** It verifies the cosign

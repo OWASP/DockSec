@@ -393,6 +393,9 @@ def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
         commands.append(cmd)
         if cmd[:3] == ['docker', 'image', 'inspect']:
             raise subprocess.CalledProcessError(1, cmd, stderr="No such image")
+        if '--version' in cmd:
+            # The scanner reads this line, so a stand-in for a binary answers it.
+            return subprocess.CompletedProcess(cmd, 0, stdout="Version: 0.60.0", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     mocker.patch('docksec.docker_scanner.subprocess.run', side_effect=fake_run)
