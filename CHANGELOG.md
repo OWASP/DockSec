@@ -266,6 +266,11 @@ All notable changes to DockSec are documented in this file.
   Relative links resolved against pypi.org, so all 9 now point at GitHub. The
   PyPI page shows the fix starting with the next release. (#326)
 
+- **Fix commands use the highest fixed version for Debian and Alpine packages.**
+  Versions such as `deb12u4` and `deb12u15`, or `r9` and `r10`, were compared as
+  text, so the command could name the older one and leave some of the findings it
+  listed unfixed. The numbers in them are now compared as numbers. (#410)
+
 ## 2026.12.26
 
 ### Changed
