@@ -1056,6 +1056,7 @@ class TestBaselineGate(unittest.TestCase):
 
         argv = ['docksec', '--image-only', '-i', 'test:latest'] + (extra_argv or [])
         with patch('sys.argv', argv), \
+             patch('docksec.epss._fetch_batch', return_value=None), \
              patch('docksec.docker_scanner.DockerSecurityScanner') as cls:
             scanner = self.scanner = Mock()
             cls.return_value = scanner
@@ -1070,7 +1071,7 @@ class TestBaselineGate(unittest.TestCase):
             }
             scanner.get_security_score.return_value = 80.0
             scanner.generate_all_reports.return_value = {'json': 'x'}
-            scanner.RESULTS_DIR = '/tmp'
+            scanner.RESULTS_DIR = self._tmpdir.name
             code = 0
             try:
                 main()
