@@ -23,7 +23,8 @@ logger = get_custom_logger(__name__)
 #   1: original additive model (through 2026.8.19)
 #   2: severity-weighted with ceilings; unmeasured axes excluded; compose
 #      misconfigurations scored on the configuration axis
-#   3: empty and comment-only Dockerfiles receive a HIGH finding
+#   3: empty/comment-only Dockerfiles receive a HIGH finding; compose port
+#      checks score exposed AI and notebook ports on all interfaces
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
