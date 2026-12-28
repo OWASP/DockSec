@@ -31,7 +31,7 @@ findings that look minor individually form one exploitable path.
 | [`compose-plaintext-secret-env`](compose-plaintext-secret-env.md) | HIGH | An `environment` entry whose key names a credential carries a literal value. |
 | [`compose-port-bound-all-interfaces`](compose-port-bound-all-interfaces.md) | HIGH | A database, cache, broker, or admin port is published with no host IP, so it binds 0.0.0.0. |
 | [`compose-privileged`](compose-privileged.md) | CRITICAL | A service sets `privileged: true`. |
-| [`compose-sensitive-host-mount`](compose-sensitive-host-mount.md) | CRITICAL | A service bind-mounts `/`, `/etc`, `/root`, `/var/run`, `/proc`, or `/sys`. |
+| [`compose-sensitive-host-mount`](compose-sensitive-host-mount.md) | CRITICAL | A service bind-mounts `/`, `/etc`, `/root`, `/run`, `/var/run`, `/proc`, or `/sys`. |
 | [`compose-writable-root-fs`](compose-writable-root-fs.md) | LOW | A service does not set `read_only: true`. |
 
 ## Image signature rules

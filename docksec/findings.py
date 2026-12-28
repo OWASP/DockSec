@@ -121,6 +121,20 @@ def _finding(
     }
 
 
+def is_package_finding(finding: Dict) -> bool:
+    """Whether Trivy found this in a package, rather than a rule in a file.
+
+    The ID does not tell: Trivy also reports GHSA- and GMS- IDs for
+    vulnerabilities without a CVE. Nor does the name alone: npm has a package
+    called docker-compose, but only a rule finding has no installed version.
+    """
+    is_file_rule = (
+        finding.get("PkgName") in ("dockerfile", "docker-compose")
+        and finding.get("InstalledVersion", "N/A") == "N/A"
+    )
+    return not is_file_rule and finding.get("Source") != "cosign"
+
+
 def parse_hadolint_json(raw: str, target: str) -> List[Dict]:
     """Convert ``hadolint -f json`` output into structured findings."""
     if not raw or not raw.strip():

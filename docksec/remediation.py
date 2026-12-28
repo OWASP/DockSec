@@ -118,24 +118,36 @@ class FixPlan:
         )
 
 
-def _package_manager_hint(finding: Dict) -> Optional[str]:
-    """Guess the package manager from a Trivy target string.
+# Trivy ends an OS package target with the family and release it detected:
+# "myapp:42 (alpine 3.22.8)". A compose scan puts the whole target in brackets
+# after the service: "web (myapp:42 (alpine 3.22.8))", "web (Node.js)".
+_LAST_BRACKETS = re.compile(r"\(([^\s()]+)( [^()]*)?\)+$")
+_OS_PACKAGE_MANAGERS = {
+    "debian": "apt", "ubuntu": "apt",
+    "alpine": "apk",
+    "redhat": "yum", "centos": "yum", "rocky": "yum", "alma": "yum", "amazon": "yum",
+}
 
-    Trivy names the target after the ecosystem it came from, so the upgrade
-    command can be concrete rather than generic.
+
+def _package_manager_hint(finding: Dict) -> Optional[str]:
+    """Work out the package manager from a Trivy target string.
+
+    For OS packages only the detected family counts, not the image name: an
+    image called "payment-adapter" is not a reason to suggest apt. Any other
+    target is a file or an ecosystem name, so its last path part decides.
     """
-    target = str(finding.get("Target") or "").lower()
-    if any(token in target for token in ("debian", "ubuntu", "apt")):
-        return "apt"
-    if any(token in target for token in ("alpine", "apk")):
-        return "apk"
-    if any(token in target for token in ("redhat", "centos", "rocky", "alma", "amazon", "rpm")):
-        return "yum"
-    if "node" in target or "package-lock" in target or "yarn" in target:
+    target = str(finding.get("Target") or "").strip().lower()
+    if match := _LAST_BRACKETS.search(target):
+        inner, release = match.groups()
+        if release or inner in _OS_PACKAGE_MANAGERS:
+            return _OS_PACKAGE_MANAGERS.get(inner)
+        target = inner
+    name = target.rsplit("/", 1)[-1]
+    if "node" in name or "package-lock" in name or "yarn" in name:
         return "npm"
-    if "python" in target or "pipfile" in target or "requirements" in target:
+    if "python" in name or "pipfile" in name or "requirements" in name:
         return "pip"
-    if "gobinary" in target or "go.mod" in target:
+    if "gobinary" in name or "go.mod" in name:
         return "go"
     return None
 
@@ -222,8 +234,18 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
             "priority": finding.get("Priority"),
             "finding_count": 0,
             "ids": [],
+            "kev": False,
+            "kev_due_date": None,
         })
         entry["finding_count"] += 1
+        if finding.get("KEV"):
+            entry["kev"] = True
+            due_date = finding.get("KEVDueDate")
+            # The earliest CISA due date is the binding one for the package.
+            if due_date and (
+                not entry["kev_due_date"] or due_date < entry["kev_due_date"]
+            ):
+                entry["kev_due_date"] = due_date
         vuln_id = finding.get("VulnerabilityID")
         finding_priority = finding.get("Priority")
         more_urgent = priority_rank(finding_priority) > priority_rank(entry["priority"])

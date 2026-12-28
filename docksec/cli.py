@@ -207,7 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--image-only', action='store_true', help='Scan only the Docker image without Dockerfile analysis')
     parser.add_argument('--provider', choices=LLMProvider.values(),
                        help='LLM provider to use (default: openai, can also set LLM_PROVIDER env var)')
-    parser.add_argument('--model', help='Model name to use (e.g., gpt-4o, claude-haiku-4-5, gemini-3.8-flash, llama3.1)')
+    parser.add_argument('--model', help='Model name to use (e.g., gpt-6-luna, claude-haiku-4-5, gemini-3.8-flash, llama3.1)')
     parser.add_argument('--compact-output', action='store_true', help='Use compact output format (less verbose)')
     parser.add_argument('--severity', help='Comma-separated severity levels to scan for (default: CRITICAL,HIGH; or set DOCKSEC_DEFAULT_SEVERITY)')
     parser.add_argument('--fail-on', dest='fail_on', metavar='SEVERITY', help='Exit with code 1 if any finding is at or above this severity (CRITICAL, HIGH, MEDIUM, or LOW)')
@@ -227,6 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--force', dest='force', action='store_true', help='With --fix, apply changes even when the git working tree has uncommitted changes to the target file')
     parser.add_argument('--no-epss', dest='no_epss', action='store_true', default=None, help='Skip the EPSS exploitation-likelihood lookup and rank findings by severity alone (only CVE IDs are ever sent; implied by --offline)')
     parser.add_argument('--verify-images', dest='verify_images', action='store_true', default=None, help='Verify the signatures and build provenance of the FROM images and the -i image with cosign (needs cosign and network access; also on when .docksec.yml has a trust_policy)')
+    parser.add_argument('--no-kev', dest='no_kev', action='store_true', default=None, help='Skip the CISA KEV known-exploited lookup (only the public feed is downloaded, nothing about the scan is sent; --offline uses the cached feed only)')
     parser.add_argument('--incomplete-policy', dest='incomplete_policy', choices=['warn', 'fail'], default='warn', help="What to do when a scanner could not run: 'warn' reports the gap and continues (default), 'fail' exits 3 so CI cannot pass on an incomplete scan")
     parser.add_argument('--no-redact', dest='no_redact', action='store_true', default=None, help='Do not mask secret-looking values before sending file content to the AI provider')
     parser.add_argument('--no-cache', dest='no_cache', action='store_true', default=None, help='Bypass the scan results cache and force a fresh scan')
@@ -735,19 +736,46 @@ def main() -> None:
             # sent; any failure degrades to severity-only ranking and is
             # recorded as a remediation gap rather than failing the scan.
             epss_enabled = not args.no_epss and not args.offline
-            epss_candidates = sum(
+            # Counted from the CVE findings themselves, not from either
+            # signal's candidate set: EPSS and KEV each gate on this, so
+            # --no-epss (or a future EPSS candidate filter) can never
+            # silently switch KEV off for a rated CVE.
+            cve_candidates = sum(
                 1 for v in results.get("json_data", [])
                 if str(v.get("VulnerabilityID", "")).upper().startswith("CVE-")
             )
             epss_annotated = 0
-            if epss_enabled and epss_candidates:
+            if epss_enabled and cve_candidates:
                 from docksec import epss as epss_mod
                 epss_annotated = epss_mod.annotate(
                     results["json_data"], cache_dir=scanner.RESULTS_DIR, enabled=True
                 )
             results["epss_enabled"] = epss_enabled
 
-            # After EPSS, which decides which unrated findings are listed.
+            # CISA KEV, after EPSS so a known-exploited CVE is forced to
+            # Fix Now whatever its EPSS tier, and still after waivers and
+            # before scoring. Priority is not a scoring input (the
+            # calculator reads Severity and rule IDs only), so feed or
+            # cache state cannot move the score. Only the public feed is
+            # downloaded; nothing about the scan is sent. --no-kev
+            # disables it, --offline
+            # restricts it to the cached feed, and --no-epss does not imply
+            # it: confirmed exploitation is a separate signal from the
+            # EPSS prediction, so each has its own switch.
+            kev_enabled = not args.no_kev
+            kev_available = True
+            if kev_enabled and cve_candidates:
+                from docksec import kev as kev_mod
+                _kev_count, kev_available = kev_mod.annotate(
+                    results["json_data"],
+                    cache_dir=scanner.RESULTS_DIR,
+                    enabled=True,
+                    offline=bool(args.offline),
+                )
+            results["kev_enabled"] = kev_enabled
+
+            # After EPSS and KEV, which decide which unrated findings are
+            # listed: a known-exploited unrated CVE is Fix Now, so it stays.
             _filter_unrated(results, list_all=list_unrated)
 
             # Record what this scan could not determine, before anything
@@ -758,7 +786,10 @@ def main() -> None:
                 dockerfile_errors=results.get("dockerfile_scan_errors"),
                 epss_enabled=epss_enabled,
                 epss_annotated=epss_annotated,
-                epss_candidates=epss_candidates,
+                epss_candidates=cve_candidates,
+                kev_enabled=kev_enabled,
+                kev_available=kev_available,
+                kev_candidates=cve_candidates,
             )
             results["completeness"] = scan_completeness.to_dict()
 
@@ -1068,20 +1099,14 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
     should still deliver them when the optional analysis layer is unavailable.
     """
     from docksec import ai_analysis
-    from docksec.config_manager import get_config
-    from docksec.enums import LLMProvider
     from docksec.utils import CorrelatedAnalysis, get_llm
 
     try:
         llm = get_llm()
-        provider = get_config().llm_provider
-
-        # OpenAI needs json_mode for reliable structured output; the others do
-        # better with LangChain's default tool-calling path.
-        if provider == LLMProvider.OPENAI:
-            structured = llm.with_structured_output(CorrelatedAnalysis, method="json_mode")
-        else:
-            structured = llm.with_structured_output(CorrelatedAnalysis)
+        # LangChain's default sends the answer format with the request for every
+        # provider. OpenAI's json_mode does not, and it rejects a prompt that
+        # never mentions JSON.
+        structured = llm.with_structured_output(CorrelatedAnalysis)
 
         context = ai_analysis.build_context(
             file_content, file_type, results=results, compose_data=compose_data
@@ -1220,7 +1245,10 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
     output.section("Results")
     output.severity_table({**counts, "UNKNOWN": counts.get("UNKNOWN", 0) + unlisted})
     output.score(getattr(scanner, "analysis_score", None))
-    output.priority_summary(epss_mod.counts_by_priority(vulnerabilities))
+    output.priority_summary(
+        epss_mod.counts_by_priority(vulnerabilities),
+        kev_count=sum(1 for v in vulnerabilities if v.get("KEV")),
+    )
 
     # Rule-detected chains render here so they appear with or without AI. When
     # the AI pass ran it has already shown its own (richer) chain analysis, so

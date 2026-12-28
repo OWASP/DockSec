@@ -382,6 +382,8 @@ class ReportGenerator:
             rule["helpUri"] = primary_url
         if str(vuln.get("Source") or "") == "trivy-license":
             rule["properties"]["tags"] = ["license", "policy"]
+        if vuln.get("KEV"):
+            rule["properties"]["tags"] = ["kev", "known-exploited"]
         return rule
 
     @staticmethod
@@ -425,6 +427,17 @@ class ReportGenerator:
         if str(vuln.get("Source") or "") == "trivy-license":
             properties["license"] = vuln.get("License")
             properties["licensePolicy"] = vuln.get("LicensePolicy")
+        # KEV is confirmed exploitation, so it travels with the result as
+        # properties and a tag Code Scanning can filter on.
+        if vuln.get("KEV") is not None:
+            properties["kev"] = bool(vuln.get("KEV"))
+        if vuln.get("KEVDateAdded"):
+            properties["kevDateAdded"] = vuln["KEVDateAdded"]
+        if vuln.get("KEVDueDate"):
+            properties["kevDueDate"] = vuln["KEVDueDate"]
+        if vuln.get("KEV"):
+            properties["kevRansomware"] = bool(vuln.get("KEVRansomware"))
+            properties["tags"] = ["kev", "known-exploited"]
         if properties:
             result["properties"] = properties
 
@@ -484,6 +497,8 @@ class ReportGenerator:
                 "Status": "Status",
                 "Target": "Target",
                 "PrimaryURL": "URL",
+                "KEV": "KEV",
+                "KEVDueDate": "KEV Due Date",
             }
 
             with open(output_file, "w", newline="") as csvfile:
@@ -792,6 +807,20 @@ class ReportGenerator:
                                 new_y=YPos.NEXT,
                             )
 
+                        if vuln.get("KEV"):
+                            kev_line = "KEV: known exploited"
+                            if vuln.get("KEVDueDate"):
+                                kev_line += f", CISA due {vuln['KEVDueDate']}"
+                            if vuln.get("KEVRansomware"):
+                                kev_line += ", known ransomware use"
+                            pdf.multi_cell(
+                                0,
+                                4,
+                                kev_line,
+                                new_x=XPos.LMARGIN,
+                                new_y=YPos.NEXT,
+                            )
+
                         pdf.ln(2)
 
                     if len(vulnerabilities) > 20:
@@ -947,11 +976,11 @@ class ReportGenerator:
                 )
                 lines.append("")
                 lines.append(
-                    "| ID | Severity | Package | Installed Version | "
+                    "| ID | Severity | KEV | Package | Installed Version | "
                     "Fixed Version | Title |"
                 )
                 lines.append(
-                    "|----|----------|---------|-------------------|"
+                    "|----|----------|-----|---------|-------------------|"
                     "---------------|-------|"
                 )
 
@@ -974,8 +1003,14 @@ class ReportGenerator:
                     title = self._escape_markdown(str(vuln.get("Title") or "N/A"))
                     if len(title) > 80:
                         title = title[:80] + "..."
+                    if vuln.get("KEV"):
+                        kev_marker = "KEV"
+                        if vuln.get("KEVDueDate"):
+                            kev_marker += f" (due {vuln['KEVDueDate']})"
+                    else:
+                        kev_marker = "-"
                     lines.append(
-                        f"| {vuln_id} | {severity} | {pkg_name} | "
+                        f"| {vuln_id} | {severity} | {kev_marker} | {pkg_name} | "
                         f"{installed_version} | {fixed_version} | {title} |"
                     )
 

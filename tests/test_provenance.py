@@ -357,6 +357,9 @@ class TestBaseImages(unittest.TestCase):
     def images(self, dockerfile):
         return provenance.find_base_images(dockerfile)
 
+    def test_line_with_only_a_backslash_does_not_crash(self):
+        self.assertEqual(self.images("FROM alpine\n\\\n"), [(1, "alpine", "alpine")])
+
     def test_stages_and_scratch_are_not_base_images(self):
         dockerfile = (
             "FROM --platform=$BUILDPLATFORM golang:1.24 AS Build\n"

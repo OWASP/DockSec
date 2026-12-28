@@ -25,6 +25,13 @@ logger = get_custom_logger(__name__)
 #      misconfigurations scored on the configuration axis. Denied-licence
 #      findings (Source 'trivy-license') are excluded from the
 #      vulnerability axis: a policy change is not a security regression.
+#
+# Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
+# before scoring in the CLI and set Priority (KEV forces Fix Now), but the
+# calculator reads Severity and rule IDs only. Feed or cache state therefore
+# changes the fix order, never the score, and adding those signals needed
+# no version bump. Pinned by
+# test_priority_and_exploitation_signals_do_not_move_the_score.
 SCORE_VERSION = 2
 
 

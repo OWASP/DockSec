@@ -686,7 +686,7 @@ class TestUnratedFindings(unittest.TestCase):
         "CVE-2026-0002": {"epss": 0.001, "percentile": 0.20},
     }
 
-    def _scan(self, findings, *flags, scores=None):
+    def _scan(self, findings, *flags, scores=None, catalog=None):
         """Run main() with --json and return (exit code, payload, scanner)."""
         import json as json_module
         from docksec.cli import main
@@ -695,6 +695,8 @@ class TestUnratedFindings(unittest.TestCase):
         with patch('sys.argv', argv), \
              patch('docksec.epss.fetch_scores',
                    return_value=self.SCORES if scores is None else scores), \
+             patch('docksec.kev.load_catalog',
+                   return_value=(catalog or {}, catalog is not None)), \
              patch('docksec.docker_scanner.DockerSecurityScanner') as cls, \
              patch('builtins.print') as printed:
             scanner = cls.return_value
@@ -750,6 +752,35 @@ class TestUnratedFindings(unittest.TestCase):
                 note = self._unrated_note(payload)
                 self.assertIn("1 finding(s)", note)
                 self.assertIn("lists 0 of them", note)
+
+    def test_known_exploited_unrated_is_listed_without_epss(self):
+        # KEV confirms exploitation, so an unrated KEV-listed CVE stays
+        # listed as Fix Now even with no EPSS score. The catalog is
+        # mocked: LIKELY is a real KEV entry, and the live feed must
+        # never decide a unit test.
+        catalog = {"CVE-2021-44228": {"date_added": "2021-12-10",
+                                      "due_date": "2021-12-24",
+                                      "ransomware": True}}
+        _, payload, _ = self._scan([self.LIKELY], '--no-epss', scores={},
+                                   catalog=catalog)
+        self.assertEqual(self._ids(payload), ["CVE-2021-44228"])
+        note = self._unrated_note(payload)
+        self.assertIn("1 finding(s) have no severity rating", note)
+
+    def test_rated_known_exploited_is_fix_now_without_epss(self):
+        # --no-epss must not switch KEV off: a rated KEV-listed CVE is
+        # still forced to Fix Now, because KEV gates on the CVE findings
+        # themselves, not on the EPSS candidate set.
+        catalog = {"CVE-2021-44228": {"date_added": "2021-12-10",
+                                      "due_date": "2021-12-24",
+                                      "ransomware": True}}
+        rated_kev = {**self.LIKELY, "Severity": "HIGH"}
+        _, payload, _ = self._scan([rated_kev], '--no-epss', scores={},
+                                   catalog=catalog)
+        [finding] = payload["vulnerabilities"]
+        self.assertTrue(finding["KEV"])
+        # The JSON payload serialises the tier as its enum value.
+        self.assertEqual(finding["Priority"], "fix_now")
 
     def test_no_note_when_everything_is_rated(self):
         _, payload, _ = self._scan([self.RATED])
@@ -847,6 +878,7 @@ class TestUnratedFindings(unittest.TestCase):
                                 '--output-dir', folder]), \
              patch('subprocess.run', return_value=Mock(returncode=0, stdout='sha256:abc', stderr='')), \
              patch('docksec.epss.fetch_scores', return_value=self.SCORES), \
+             patch('docksec.kev.load_catalog', return_value=({}, False)), \
              patch.object(DockerSecurityScanner, '_check_tools', return_value=[]), \
              patch.object(DockerSecurityScanner, 'scan_image', return_value=(True, '')), \
              patch.object(DockerSecurityScanner, 'scan_image_json',

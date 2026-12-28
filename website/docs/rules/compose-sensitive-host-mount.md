@@ -8,7 +8,7 @@ title: "compose-sensitive-host-mount: Sensitive host directory mounted"
 
 ## What it catches
 
-A service bind-mounts `/`, `/etc`, `/root`, `/var/run`, `/proc`, or `/sys`.
+A service bind-mounts `/`, `/etc`, `/root`, `/run`, `/var/run`, `/proc`, or `/sys`.
 
 ## Example
 
