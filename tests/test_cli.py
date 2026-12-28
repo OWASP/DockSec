@@ -26,31 +26,13 @@ class TestCLI(unittest.TestCase):
             import shutil
             shutil.rmtree(self.test_dir)
     
-    @patch('sys.argv', ['docksec', 'Dockerfile', '-i', 'test:latest', '--compact-output'])
-    @patch('docksec.cli.DockerSecurityScanner', create=True)
-    def test_compact_output_flag(self, mock_scanner_class):
-        """Test --compact-output flag is parsed correctly."""
-        # Mock scanner instance
-        mock_scanner = Mock()
-        mock_scanner_class.return_value = mock_scanner
-        mock_scanner.run_full_scan.return_value = {'json_data': []}
-        mock_scanner.get_security_score.return_value = 90
-        mock_scanner.generate_all_reports.return_value = {}
-        
-        # Mock get_llm and other dependencies
-        with patch('docksec.cli.print'):
-            with patch('os.environ') as mock_env:
-                mock_env.__getitem__.return_value = False
-                mock_env.__setitem__ = Mock()
-                
-                # This would fail due to file checks, so we'll just test the flag parsing
-                # by checking that environment variable is set
-                try:
-                    # We expect this to fail at validation, but we can check env was set
-                    pass
-                except SystemExit:
-                    pass
-    
+    def test_compact_output_flag(self):
+        from docksec.cli import build_parser
+
+        parser = build_parser()
+        self.assertFalse(parser.parse_args(["Dockerfile"]).compact_output)
+        self.assertTrue(parser.parse_args(["Dockerfile", "--compact-output"]).compact_output)
+
     @patch('sys.argv', ['docksec', '--image-only', '-i', 'test:latest', '--skip-ai-scoring'])
     def test_removed_skip_ai_scoring_flag_exits_2(self):
         """The deprecated flag was removed; argparse rejects it like any unknown flag."""
@@ -66,19 +48,14 @@ class TestCLI(unittest.TestCase):
         """Test that --help includes new CLI options."""
         from docksec.cli import main
         
-        # Capture output
-        captured_output = []
-        
-        with patch('sys.exit') as mock_exit:
-            with patch('builtins.print', side_effect=lambda x: captured_output.append(str(x))):
-                try:
-                    main()
-                except SystemExit:
-                    pass
-                
-                # Check that help was printed (sys.exit called for help)
-                mock_exit.assert_called()
-    
+        from io import StringIO
+
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            with self.assertRaises(SystemExit) as raised:
+                main()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("--compact-output", output.getvalue())
+
     @patch('sys.argv', ['docksec', 'Dockerfile', '-o', 'out.txt'])
     def test_removed_output_flag_is_rejected(self):
         """The unused -o/--output flag was removed; argparse must reject it."""

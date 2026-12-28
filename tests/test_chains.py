@@ -77,7 +77,7 @@ class TestExposedCredentialedDatastore(unittest.TestCase):
                 "environment": ["POSTGRES_PASSWORD=hunter2"],
             }
         }))
-        self.assertTrue(found)
+        self.assertIn("chain-exposed-credentialed-datastore", [c["chain_id"] for c in found])
 
 
 class TestUnauthenticatedAIServices(unittest.TestCase):
@@ -141,7 +141,7 @@ class TestUnauthenticatedAIServices(unittest.TestCase):
         self.assertEqual(sorted(lateral[0]["services"]), ["gradio", "web"])
 
     def test_ai_ports_are_in_both_port_maps(self):
-        self.assertTrue(set(self.AI_PORTS) <= set(chains.SENSITIVE_SERVICE_PORTS))
+        self.assertLessEqual(set(self.AI_PORTS), set(chains.SENSITIVE_SERVICE_PORTS))
         self.assertEqual(set(self.AI_PORTS), chains.UNAUTHENTICATED_SERVICE_PORTS)
 
 
@@ -177,7 +177,7 @@ class TestExposedEscapePath(unittest.TestCase):
         found = chains.detect(_stack({
             "web": {"image": "nginx", "network_mode": "host", "privileged": True}
         }))
-        self.assertTrue(found)
+        self.assertIn("chain-exposed-escape-path", [c["chain_id"] for c in found])
 
 
 class TestLateralMovement(unittest.TestCase):
@@ -618,7 +618,7 @@ class TestEdgeCases(unittest.TestCase):
                 "environment": {"POSTGRES_PASSWORD": "x"},
             }
         }))
-        self.assertTrue(found)
+        self.assertIn("chain-exposed-credentialed-datastore", [c["chain_id"] for c in found])
 
 
 class TestBundledExamples(unittest.TestCase):

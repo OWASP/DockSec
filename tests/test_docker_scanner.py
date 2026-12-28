@@ -150,11 +150,10 @@ class TestDockerSecurityScanner(unittest.TestCase):
         
         self.create_test_dockerfile()
         
-        if True:  # get_llm is no longer imported in docker_scanner (scoring is deterministic)
-            scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
-            scanner.required_tools = ['docker', 'trivy']
-            missing = scanner._check_tools()
-            self.assertEqual(missing, ['docker', 'trivy'])
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.required_tools = ['docker', 'trivy']
+        missing = scanner._check_tools()
+        self.assertEqual(missing, ['docker', 'trivy'])
     
     @patch('docksec.docker_scanner.subprocess.run')
     def test_check_tools_present(self, mock_subprocess):

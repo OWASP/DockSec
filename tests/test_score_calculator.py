@@ -164,7 +164,8 @@ class TestSeverityCeilings(unittest.TestCase):
         """Guards against a rule rename silently disabling a ceiling."""
         from docksec.compose_scanner import ComposeScanner
 
-        source = open(ComposeScanner.__module__.replace(".", "/") + ".py").read()
+        with open(ComposeScanner.__module__.replace(".", "/") + ".py", encoding="utf-8") as handle:
+            source = handle.read()
         for rule in SecurityScoreCalculator.COMPOSE_CONFIG_PENALTIES:
             with self.subTest(rule=rule):
                 self.assertIn(
