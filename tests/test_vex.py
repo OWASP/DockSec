@@ -110,11 +110,45 @@ def test_expired_waivers_never_reach_the_document(tmp_path):
     assert any("expired" in warning for warning in warnings)
 
 
-def test_product_identifiers_prefer_the_image_digest():
-    assert vex.product_identifiers("ghcr.io/org/app@sha256:abc123", None) == [
-        "pkg:oci/ghcr.io/org/app@sha256:abc123"
-    ]
-    assert vex.product_identifiers("nginx:1.27", None) == ["pkg:docker/nginx:1.27"]
+def test_image_digest_becomes_an_oci_purl():
+    cases = {
+        "ghcr.io/org/app@sha256:abc123":
+            "pkg:oci/app@sha256:abc123?repository_url=ghcr.io/org/app",
+        "nginx@sha256:abc123":
+            "pkg:oci/nginx@sha256:abc123?repository_url=index.docker.io/library/nginx",
+        # The digest pins the image, so the tag next to it is dropped.
+        "org/app:1.0@sha256:abc123":
+            "pkg:oci/app@sha256:abc123?repository_url=index.docker.io/org/app",
+    }
+    for reference, purl in cases.items():
+        assert vex.product_identifiers(reference, None) == [purl]
+
+
+def test_image_tag_becomes_a_docker_and_an_oci_purl():
+    cases = {
+        "nginx:1.27": [
+            "pkg:docker/nginx@1.27",
+            "pkg:oci/nginx?repository_url=index.docker.io/library/nginx&tag=1.27",
+        ],
+        "org/app": [
+            "pkg:docker/org/app@latest",
+            "pkg:oci/app?repository_url=index.docker.io/org/app&tag=latest",
+        ],
+        "ghcr.io/org/team/app:1.0": [
+            "pkg:docker/org/team/app@1.0?repository_url=ghcr.io",
+            "pkg:oci/app?repository_url=ghcr.io/org/team/app&tag=1.0",
+        ],
+        # The colon before a port is not a tag.
+        "localhost:5000/app:1.0": [
+            "pkg:docker/app@1.0?repository_url=localhost:5000",
+            "pkg:oci/app?repository_url=localhost:5000/app&tag=1.0",
+        ],
+    }
+    for reference, purls in cases.items():
+        assert vex.product_identifiers(reference, None) == purls
+
+
+def test_product_identifiers_fall_back_to_the_dockerfile():
     dockerfile = vex.product_identifiers(None, "Dockerfile")
     assert dockerfile[0].startswith("file://")
     assert vex.product_identifiers(None, None) == []

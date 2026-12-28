@@ -43,6 +43,14 @@ All notable changes to DockSec are documented in this file.
   ended with "Read-only file system: '/work/results'". Reports are written to
   `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
 
+- **`--export-vex` now names images the way Trivy and Grype do.**
+  The product was written as `pkg:docker/nginx:1.27` or
+  `pkg:oci/ghcr.io/org/app@sha256:...`. Neither is a valid package URL for the
+  image, so the scanners ignored the exported waivers. A digest reference is now
+  `pkg:oci/app@sha256:...?repository_url=ghcr.io/org/app`, and a tag is written
+  as both a `pkg:docker` and a `pkg:oci` package URL. Export the document again
+  to get the new names. (#501)
+
 - **The comparison pages match current tool versions.** Each page shows the date and
   version it was checked against. Local edits, fix pull requests and verified
   rebuilds are now separate rows, as are Compose rule checks and exploit chains,

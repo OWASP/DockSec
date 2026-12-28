@@ -203,12 +203,21 @@ docksec --export-vex waivers.vex.json -i myapp@sha256:... --ignore-file waivers.
 ```
 
 Each CVE waiver becomes a `not_affected` statement: the vulnerability is the
-waiver id, the product is the image (by `pkg:oci` digest when the reference
-carries one, or `pkg:docker`, or the Dockerfile's file URI), the impact
+waiver id, the product is the image or the Dockerfile's file URI, the impact
 statement is the waiver's `reason`, and the expiry date is carried in
 `status_notes`. Expired waivers are not exported, and non-CVE rule ids
 (compose or Dockerfile rules) are skipped with a warning because VEX describes
 vulnerabilities.
+
+An image is written as the package URLs that other scanners look for:
+
+| Image reference | Product identifiers |
+| --- | --- |
+| `ghcr.io/org/app@sha256:...` | `pkg:oci/app@sha256:...?repository_url=ghcr.io/org/app` |
+| `org/app:1.0` | `pkg:docker/org/app@1.0` and `pkg:oci/app?repository_url=index.docker.io/org/app&tag=1.0` |
+
+Trivy matches an image by digest only, so export with a digest reference when
+the document is for Trivy.
 
 The waiver must set `justification` to an
 [OpenVEX justification label](https://github.com/openvex/spec#status-justifications).

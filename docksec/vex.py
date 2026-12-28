@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from docksec.provenance import canonical_repository, split_reference
+
 OPENVEX_CONTEXT = "https://openvex.dev/ns/v0.2.0"
 
 # Valid values for the OpenVEX `justification` field. A waiver must name one
@@ -50,23 +52,43 @@ def _tooling() -> str:
         return "docksec"
 
 
+def _image_purls(reference: str) -> List[str]:
+    """Return the package URLs other scanners use for an image reference.
+
+    A ``pkg:oci`` purl has no namespace: its name is the last part of the
+    repository, and ``repository_url`` holds the full location. A digest
+    reference needs only that purl. A tag is written two ways, because Docker
+    Scout reads ``pkg:docker`` with the tag as the version, while Grype reads
+    ``pkg:oci`` with a ``tag`` qualifier.
+    """
+    repository = canonical_repository(reference)
+    version = split_reference(reference)[1]
+    registry, _, path = repository.partition("/")
+    name = path.rpartition("/")[2]
+    # Trivy names Docker Hub "index.docker.io", and the value must match exactly.
+    location = f"index.docker.io/{path}" if registry == "docker.io" else repository
+
+    if "@" in reference:
+        return [f"pkg:oci/{name}@{version}?repository_url={location}"]
+
+    if registry == "docker.io":
+        docker_purl = f"pkg:docker/{path.removeprefix('library/')}@{version}"
+    else:
+        docker_purl = f"pkg:docker/{path}@{version}?repository_url={registry}"
+    return [docker_purl, f"pkg:oci/{name}?repository_url={location}&tag={version}"]
+
+
 def product_identifiers(image: Optional[str] = None,
                         dockerfile: Optional[str] = None) -> List[str]:
     """Return the OpenVEX product identifiers for the scanned target.
 
-    An image reference with a digest becomes an ``pkg:oci`` purl, since the
-    digest pins the exact artifact the waiver applies to. A plain image
-    reference is kept as a ``pkg:docker`` purl, and a Dockerfile becomes its
-    file URI. Falls back to an empty list when neither is known.
+    An image becomes the package URLs described in ``_image_purls``, and a
+    Dockerfile becomes its file URI. Falls back to an empty list when neither
+    is known.
     """
     products: List[str] = []
     if image:
-        ref = image.strip()
-        if "@" in ref:
-            name, digest = ref.split("@", 1)
-            products.append(f"pkg:oci/{name}@{digest}")
-        else:
-            products.append(f"pkg:docker/{ref}")
+        products.extend(_image_purls(image.strip()))
     if not products and dockerfile:
         products.append(Path(dockerfile).resolve().as_uri())
     return products
