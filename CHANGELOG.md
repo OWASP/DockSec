@@ -6,6 +6,7 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The AI analysis context now says when compose services or Dockerfile findings were left out.** The prompt lists at most 20 compose services and 30 Dockerfile findings; both lists now end with a `... and N further ... not listed` line, like the CVE list already did, so a truncated list no longer looks complete. (#444)
 - **`compose-plaintext-secret-env` and exploit chains now detect literal passwords in connection URLs** such as `DATABASE_URL: postgres://user:hunter2@db/app` and `REDIS_URL: redis://:hunter2@cache:6379`, reusing the URL credential pattern from `docksec/redact.py`. Variables without a literal default (`${VAR}`, `$VAR`, `${VAR:?error}`) and passwordless URLs remain unflagged, and passwords are never included in findings. (#435, #438)
 - **Exploit chains match a password in a connection URL to the service it opens.** With
   `DATABASE_URL: postgres://app:hunter2@db/app` on `worker`, the chain named `worker` instead of

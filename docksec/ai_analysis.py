@@ -146,13 +146,17 @@ def _format_dockerfile_findings(findings: List[Dict]) -> str:
         return "No Dockerfile misconfigurations were found."
 
     config_findings.sort(key=_severity_sort_key)
+    shown = config_findings[:MAX_DOCKERFILE_FINDINGS_IN_CONTEXT]
     lines = []
-    for finding in config_findings[:MAX_DOCKERFILE_FINDINGS_IN_CONTEXT]:
+    for finding in shown:
         location = f" line={finding['Line']}" if finding.get("Line") else ""
         lines.append(
             f"- {finding.get('VulnerabilityID')} [{finding.get('Severity')}]"
             f"{location}  {finding.get('Title')}"
         )
+    omitted = len(config_findings) - len(shown)
+    if omitted:
+        lines.append(f"- ... and {omitted} further lower-severity findings not listed")
     return "\n".join(lines)
 
 
@@ -181,7 +185,9 @@ def _format_compose_topology(compose_data: Optional[Dict]) -> str:
         return ""
 
     lines = ["Compose service topology:"]
-    for name, config in list(services.items())[:MAX_SERVICES_IN_CONTEXT]:
+    service_items = list(services.items())
+    shown = service_items[:MAX_SERVICES_IN_CONTEXT]
+    for name, config in shown:
         if not isinstance(config, dict):
             continue
         attributes = []
@@ -223,6 +229,10 @@ def _format_compose_topology(compose_data: Optional[Dict]) -> str:
             attributes.append(f"depends_on={list(config['depends_on'])}")
 
         lines.append(f"- service={name}  " + "  ".join(attributes))
+
+    omitted = len(service_items) - len(shown)
+    if omitted:
+        lines.append(f"- ... and {omitted} further services not listed")
 
     return "\n".join(lines)
 

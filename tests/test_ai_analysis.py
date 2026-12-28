@@ -187,6 +187,26 @@ class TestContextAssembly(unittest.TestCase):
         self.assertLessEqual(listed, ai_analysis.MAX_VULNERABILITIES_IN_CONTEXT)
         self.assertIn("further lower-severity findings not listed", context)
 
+    def test_truncated_dockerfile_findings_are_reported_not_listed(self):
+        findings = [
+            {"VulnerabilityID": f"DL{i:04d}", "Severity": "HIGH",
+             "PkgName": "dockerfile", "Line": i, "Title": f"finding {i}"}
+            for i in range(1, 36)
+        ]
+        context = ai_analysis.build_context("FROM nginx", "Dockerfile", {"json_data": findings})
+        listed = context.count("- DL")
+        self.assertEqual(listed, ai_analysis.MAX_DOCKERFILE_FINDINGS_IN_CONTEXT)
+        omitted = len(findings) - listed
+        self.assertIn(f"and {omitted} further lower-severity findings not listed", context)
+
+    def test_truncated_services_are_reported_not_listed(self):
+        compose = {"services": {f"svc{i:02d}": {"image": "nginx"} for i in range(25)}}
+        context = ai_analysis.build_context("FROM nginx", "Dockerfile", {}, compose)
+        listed = context.count("- service=svc")
+        self.assertEqual(listed, ai_analysis.MAX_SERVICES_IN_CONTEXT)
+        omitted = len(compose["services"]) - listed
+        self.assertIn(f"and {omitted} further services not listed", context)
+
     def test_most_severe_findings_are_listed_first(self):
         findings = [
             {"VulnerabilityID": "CVE-2021-00001", "Severity": "LOW", "PkgName": "a",
