@@ -7,6 +7,7 @@ DOCKSEC_QA_EXPECT_VERSION to assert which version is installed.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -82,3 +83,20 @@ INDEX_URL = os.environ.get("DOCKSEC_QA_INDEX_URL", "https://pypi.org/simple/")
 def index_args() -> List[str]:
     """pip arguments choosing the index; empty when DOCKSEC_QA_INDEX_URL is set to nothing."""
     return ["--index-url", INDEX_URL] if INDEX_URL else []
+
+
+def hadolint_version():
+    """The installed Hadolint as a tuple such as (2, 15, 1), or () when unavailable."""
+    try:
+        out = subprocess.run(["hadolint", "--version"], capture_output=True, text=True,
+                             timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ()
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+    return tuple(int(g) for g in match.groups()) if match else ()
+
+
+# Hadolint 2.15 added DL3025 and DL3066 findings that the examples were not
+# written for. Tracked in #309, with the fix in #319. Remove the dependent xfails
+# when those land.
+HADOLINT_NEW_RULES = hadolint_version() >= (2, 15, 0)

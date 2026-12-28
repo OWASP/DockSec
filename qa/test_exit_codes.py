@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from support import COMPOSE_INSECURE, HARDENED, INSECURE, LOCAL
+from support import COMPOSE_INSECURE, HADOLINT_NEW_RULES, HARDENED, INSECURE, LOCAL
 
 
 def test_version_matches_the_installed_build(run):
@@ -17,6 +17,8 @@ def test_version_matches_the_installed_build(run):
         assert expected in res.text, f"expected {expected}\n{res.describe()}"
 
 
+@pytest.mark.xfail(condition=HADOLINT_NEW_RULES, strict=False,
+                   reason="#309: Hadolint 2.15+ reports DL3025/DL3066 on the hardened example; fix in #319")
 def test_clean_dockerfile_exits_0(run):
     res = run([HARDENED] + LOCAL + ["--fail-on", "low"])
     assert res.code == 0, res.describe()

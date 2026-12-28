@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from support import LOCAL, REPO
+from support import HADOLINT_NEW_RULES, LOCAL, REPO
 
 README = (REPO / "examples/README.md").read_text()
 
@@ -31,9 +31,18 @@ KNOWN_DRIFT = {"Dockerfile.node-insecure", "Dockerfile.java-insecure",
                "Dockerfile.python-insecure"}
 
 
+HADOLINT_DRIFT = {"Dockerfile.buildkit-secrets", "Dockerfile.golang-multistage",
+                  "Dockerfile.java-hardened", "Dockerfile.node-hardened",
+                  "Dockerfile.python-hardened"}
+
+
 def _params():
     for name, rules in sorted(documented().items()):
         marks = []
+        if name in HADOLINT_DRIFT:
+            marks.append(pytest.mark.xfail(
+                condition=HADOLINT_NEW_RULES, strict=False,
+                reason="#309: Hadolint 2.15+ reports DL3025/DL3066 here; fix in #319"))
         if name in KNOWN_DRIFT:
             marks.append(pytest.mark.xfail(
                 strict=True, reason="#309: examples/README.md omits DS002"))
