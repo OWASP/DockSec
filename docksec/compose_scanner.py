@@ -443,6 +443,36 @@ class ComposeScanner:
         return [str(path) for path in paths if path]
 
 
+def _is_healthcheck_disabled(disable: object) -> bool:
+    """Interpret Compose healthcheck.disable booleans and string literals."""
+    if isinstance(disable, bool):
+        return disable
+    if isinstance(disable, str):
+        return disable.strip().lower() in {"true", "yes", "1", "on"}
+    return bool(disable)
+
+
+def _service_defines_healthcheck(config: dict) -> bool:
+    """Return True when a compose service configures an active healthcheck."""
+    hc = config.get('healthcheck')
+    if not isinstance(hc, dict) or not hc or _is_healthcheck_disabled(hc.get('disable')):
+        return False
+    test = hc.get('test')
+    if isinstance(test, str):
+        stripped = test.strip()
+        return bool(stripped) and stripped.upper() != 'NONE'
+    if isinstance(test, (list, tuple)):
+        if not test:
+            return False
+        first = '' if test[0] is None else str(test[0]).strip().upper()
+        if not first or first == 'NONE':
+            return False
+        if first in {'CMD', 'CMD-SHELL'}:
+            return any(item is not None and str(item).strip() for item in test[1:])
+        return True
+    return False
+
+
 def _expects_local_dockerfile(build: Any) -> bool:
     """Whether ``build:`` names a Dockerfile that has to be on this machine.
 
@@ -583,7 +613,11 @@ class ComposeOrchestrator:
                         all_findings.extend(res['json_data'])
                 else:
                     # Both
-                    res = service_scanner.run_full_scan(severity)
+                    ignored_df_ids = {"DS026"} if _service_defines_healthcheck(config) else None
+                    if ignored_df_ids:
+                        res = service_scanner.run_full_scan(severity, ignored_dockerfile_ids=ignored_df_ids)
+                    else:
+                        res = service_scanner.run_full_scan(severity)
                     if not res['dockerfile_scan']['success'] or not res['image_scan']['success']:
                         all_success = False
 
