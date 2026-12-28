@@ -147,8 +147,8 @@ The question a security review asks first. What leaves the machine:
 
 | Mode | Leaves your network |
 | --- | --- |
-| `--scan-only` | CVE IDs only, to the EPSS API for exploitation scores |
-| `--scan-only --no-epss` | Nothing |
+| `--scan-only` | CVE IDs only, to the EPSS API for exploitation scores. The CISA KEV feed is downloaded; nothing about the scan is sent |
+| `--scan-only --no-epss --no-kev` | Nothing |
 | `--offline` | Nothing |
 | Default (AI enabled) | The above, plus the secret-redacted file content to the LLM provider you configure |
 | `--provider ollama` | Nothing - the model runs locally |

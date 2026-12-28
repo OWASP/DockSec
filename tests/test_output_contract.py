@@ -57,6 +57,8 @@ def _results():
                 "Title": "Log4Shell", "Description": "d", "Status": "fixed",
                 "CVSS": 10.0, "PrimaryURL": "https://example.test",
                 "EPSS": 0.97, "EPSSPercentile": 0.99, "Priority": "fix_now",
+                "KEV": True, "KEVDateAdded": "2021-12-10",
+                "KEVDueDate": "2021-12-24", "KEVRansomware": True,
             },
             {
                 "VulnerabilityID": "DS002", "Target": "Dockerfile",
@@ -329,6 +331,20 @@ class TestSarifContract(unittest.TestCase):
         cve = next(r for r in results if r["ruleId"] == "CVE-2021-44228")
         self.assertIsNone(cve["locations"][0]["physicalLocation"].get("region"))
 
+    def test_kev_reaches_sarif_as_property_and_tag(self):
+        run = self._sarif()["runs"][0]
+        cve = next(
+            r for r in run["results"] if r["ruleId"] == "CVE-2021-44228"
+        )
+        self.assertTrue(cve["properties"]["kev"])
+        self.assertEqual(cve["properties"]["kevDueDate"], "2021-12-24")
+        self.assertIn("kev", cve["properties"]["tags"])
+        rule = next(
+            r for r in run["tool"]["driver"]["rules"]
+            if r["id"] == "CVE-2021-44228"
+        )
+        self.assertIn("kev", rule["properties"]["tags"])
+
     def test_rules_are_declared_for_every_result(self):
         run = self._sarif()["runs"][0]
         declared = {rule["id"] for rule in run["tool"]["driver"]["rules"]}
@@ -368,6 +384,21 @@ class TestFindingShapeParity(unittest.TestCase):
         for finding in findings:
             missing = REQUIRED_FINDING_KEYS - set(finding)
             self.assertFalse(missing, f"compose finding is missing {missing}")
+
+    def test_subject_is_an_optional_compose_key(self):
+        """Only compose rules set Subject, as only Dockerfile rules set Line and
+        Source. The shared keys stay the same, and a finding without it works."""
+        from docksec.baseline import fingerprint
+        from docksec.compose_scanner import ComposeScanner
+
+        scanner = ComposeScanner("examples/compose/docker-compose-insecure.yml")
+        self.assertTrue(scanner.parse())
+        for finding in scanner.scan():
+            self.assertEqual(set(finding) - REQUIRED_FINDING_KEYS, {"Remediation", "Subject"})
+            del finding["Subject"]
+            self.assertTrue(fingerprint(finding))
+        for finding in _results()["json_data"]:
+            self.assertNotIn("Subject", finding)
 
     def test_baseline_fingerprint_works_across_finding_types(self):
         """Ratchet mode keys on a fingerprint built from three fields; a finding

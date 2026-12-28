@@ -16,7 +16,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Understand the output',
       collapsed: false,
-      items: ['reading-output', 'exploit-chains', 'fix-mode', 'limitations'],
+      items: ['reading-output', 'exploit-chains', 'fix-mode', 'sbom-check', 'limitations'],
     },
     {
       type: 'category',
@@ -59,7 +59,7 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
-      label: 'Compose rules',
+      label: 'Rules',
       link: {type: 'doc', id: 'rules/index'},
       items: [
         'rules/compose-dangerous-capabilities',
@@ -79,6 +79,11 @@ const sidebars: SidebarsConfig = {
         'rules/compose-privileged',
         'rules/compose-sensitive-host-mount',
         'rules/compose-writable-root-fs',
+        {
+          type: 'category',
+          label: 'Image signature rules',
+          items: ['rules/image-unexpected-signer', 'rules/image-unsigned'],
+        },
       ],
     },
     'press',

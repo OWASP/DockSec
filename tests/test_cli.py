@@ -178,12 +178,12 @@ class TestCLI(unittest.TestCase):
         scanner.run_image_only_scan.return_value = {
             'json_data': [],
             'dockerfile_scan': {'skipped': True},
-            'image_scan': {'skipped': False},
+            'image_scan': {'skipped': False, 'success': True},
             'scan_mode': 'image_only',
         }
         scanner.get_security_score.return_value = 90.0
         scanner.generate_all_reports.return_value = {'json': 'x'}
-        scanner.RESULTS_DIR = '/tmp'
+        scanner.RESULTS_DIR = tempfile.gettempdir()
 
         main()
 
@@ -214,7 +214,7 @@ class TestCLI(unittest.TestCase):
         scanner.run_image_only_scan.return_value = {
             'json_data': [],
             'dockerfile_scan': {'skipped': True},
-            'image_scan': {'skipped': False},
+            'image_scan': {'skipped': False, 'success': True},
             'scan_mode': 'image_only',
         }
         scanner.get_security_score.return_value = 90.0
@@ -243,7 +243,7 @@ class TestCLI(unittest.TestCase):
         scanner.run_image_only_scan.return_value = {
             'json_data': [],
             'dockerfile_scan': {'skipped': True},
-            'image_scan': {'skipped': False},
+            'image_scan': {'skipped': False, 'success': True},
             'scan_mode': 'image_only',
         }
         scanner.get_security_score.return_value = 90.0
@@ -284,7 +284,7 @@ class TestCLI(unittest.TestCase):
         }
         scanner.get_security_score.return_value = 90.0
         scanner.generate_all_reports.return_value = {}
-        scanner.RESULTS_DIR = "/tmp"
+        scanner.RESULTS_DIR = tempfile.gettempdir()
 
         with patch.dict(os.environ, {}, clear=True):
             main()
@@ -306,7 +306,7 @@ class TestCLI(unittest.TestCase):
         }
         scanner.get_security_score.return_value = 90.0
         scanner.generate_all_reports.return_value = {}
-        scanner.RESULTS_DIR = "/tmp"
+        scanner.RESULTS_DIR = tempfile.gettempdir()
 
         with patch.dict(os.environ, {"DOCKSEC_LOG_LEVEL": "DEBUG"}, clear=True):
             main()
@@ -341,7 +341,7 @@ class TestCLI(unittest.TestCase):
         }
         scanner.get_security_score.return_value = 90.0
         scanner.generate_all_reports.return_value = {}
-        scanner.RESULTS_DIR = "/tmp"
+        scanner.RESULTS_DIR = tempfile.gettempdir()
 
         log_path = os.path.join(self.test_dir, "nested", "dir", "docksec.log")
         argv = ["docksec", "--image-only", "-i", "test:latest", "--log-file", log_path]
@@ -583,12 +583,12 @@ class TestFailOnGate(unittest.TestCase):
             scanner.run_image_only_scan.return_value = {
                 'json_data': [{"Severity": s} for s in findings],
                 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False},
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 80.0
             scanner.generate_all_reports.return_value = {'json': 'x'}
-            scanner.RESULTS_DIR = '/tmp'
+            scanner.RESULTS_DIR = tempfile.gettempdir()
             code = 0
             try:
                 main()
@@ -621,7 +621,7 @@ class TestUnratedFindings(unittest.TestCase):
         "CVE-2026-0002": {"epss": 0.001, "percentile": 0.20},
     }
 
-    def _scan(self, findings, *flags, scores=None):
+    def _scan(self, findings, *flags, scores=None, catalog=None):
         """Run main() with --json and return (exit code, payload, scanner)."""
         import json as json_module
         from docksec.cli import main
@@ -630,12 +630,14 @@ class TestUnratedFindings(unittest.TestCase):
         with patch('sys.argv', argv), \
              patch('docksec.epss.fetch_scores',
                    return_value=self.SCORES if scores is None else scores), \
+             patch('docksec.kev.load_catalog',
+                   return_value=(catalog or {}, catalog is not None)), \
              patch('docksec.docker_scanner.DockerSecurityScanner') as cls, \
              patch('builtins.print') as printed:
             scanner = cls.return_value
             scanner.image_name = "test:latest"
             scanner.get_security_score.return_value = 90.0
-            scanner.RESULTS_DIR = '/tmp'
+            scanner.RESULTS_DIR = tempfile.gettempdir()
             scanner.generate_all_reports.return_value = {}
             scanner.run_image_only_scan.return_value = {
                 'json_data': [dict(f) for f in findings],
@@ -685,6 +687,35 @@ class TestUnratedFindings(unittest.TestCase):
                 note = self._unrated_note(payload)
                 self.assertIn("1 finding(s)", note)
                 self.assertIn("lists 0 of them", note)
+
+    def test_known_exploited_unrated_is_listed_without_epss(self):
+        # KEV confirms exploitation, so an unrated KEV-listed CVE stays
+        # listed as Fix Now even with no EPSS score. The catalog is
+        # mocked: LIKELY is a real KEV entry, and the live feed must
+        # never decide a unit test.
+        catalog = {"CVE-2021-44228": {"date_added": "2021-12-10",
+                                      "due_date": "2021-12-24",
+                                      "ransomware": True}}
+        _, payload, _ = self._scan([self.LIKELY], '--no-epss', scores={},
+                                   catalog=catalog)
+        self.assertEqual(self._ids(payload), ["CVE-2021-44228"])
+        note = self._unrated_note(payload)
+        self.assertIn("1 finding(s) have no severity rating", note)
+
+    def test_rated_known_exploited_is_fix_now_without_epss(self):
+        # --no-epss must not switch KEV off: a rated KEV-listed CVE is
+        # still forced to Fix Now, because KEV gates on the CVE findings
+        # themselves, not on the EPSS candidate set.
+        catalog = {"CVE-2021-44228": {"date_added": "2021-12-10",
+                                      "due_date": "2021-12-24",
+                                      "ransomware": True}}
+        rated_kev = {**self.LIKELY, "Severity": "HIGH"}
+        _, payload, _ = self._scan([rated_kev], '--no-epss', scores={},
+                                   catalog=catalog)
+        [finding] = payload["vulnerabilities"]
+        self.assertTrue(finding["KEV"])
+        # The JSON payload serialises the tier as its enum value.
+        self.assertEqual(finding["Priority"], "fix_now")
 
     def test_no_note_when_everything_is_rated(self):
         _, payload, _ = self._scan([self.RATED])
@@ -782,6 +813,7 @@ class TestUnratedFindings(unittest.TestCase):
                                 '--output-dir', folder]), \
              patch('subprocess.run', return_value=Mock(returncode=0, stdout='sha256:abc', stderr='')), \
              patch('docksec.epss.fetch_scores', return_value=self.SCORES), \
+             patch('docksec.kev.load_catalog', return_value=({}, False)), \
              patch.object(DockerSecurityScanner, '_check_tools', return_value=[]), \
              patch.object(DockerSecurityScanner, 'scan_image', return_value=(True, '')), \
              patch.object(DockerSecurityScanner, 'scan_image_json',
@@ -905,12 +937,12 @@ class TestJsonOutput(unittest.TestCase):
             scanner.run_image_only_scan.return_value = {
                 'json_data': [{"Severity": s} for s in (findings or [])],
                 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False},
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 90.0
             scanner.generate_all_reports.return_value = {}
-            scanner.RESULTS_DIR = '/tmp'
+            scanner.RESULTS_DIR = tempfile.gettempdir()
 
             printed = []
             code = 0
@@ -970,11 +1002,11 @@ class TestSarifOutput(unittest.TestCase):
             scanner_cls.return_value = scanner
             scanner.image_name = "test:latest"
             scanner.analysis_score = 90.0
-            scanner.RESULTS_DIR = '/tmp'
+            scanner.RESULTS_DIR = tempfile.gettempdir()
             scanner.run_image_only_scan.return_value = {
                 'json_data': [],
                 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False},
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 90.0
@@ -1019,26 +1051,30 @@ class TestBaselineGate(unittest.TestCase):
         self.addCleanup(self._tmpdir.cleanup)
         self.baseline_path = os.path.join(self._tmpdir.name, 'baseline.json')
 
-    def _run_image_only_with(self, findings, extra_argv=None):
+    def _run_image_only_with(self, findings, extra_argv=None, result_overrides=None):
         from docksec.cli import main
 
         argv = ['docksec', '--image-only', '-i', 'test:latest'] + (extra_argv or [])
         with patch('sys.argv', argv), \
+             patch('docksec.epss._fetch_batch', return_value=None), \
+             patch('docksec.kev._fetch_feed', return_value=None), \
              patch('docksec.docker_scanner.DockerSecurityScanner') as cls:
             scanner = self.scanner = Mock()
             cls.return_value = scanner
-            scanner.run_image_only_scan.return_value = {
+            results = {
                 'json_data': [
                     {"VulnerabilityID": f"CVE-{i}", "Target": "app", "PkgName": "pkg", "Severity": s}
                     for i, s in enumerate(findings)
                 ],
                 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False},
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
             }
+            results.update(result_overrides or {})
+            scanner.run_image_only_scan.return_value = results
             scanner.get_security_score.return_value = 80.0
             scanner.generate_all_reports.return_value = {'json': 'x'}
-            scanner.RESULTS_DIR = '/tmp'
+            scanner.RESULTS_DIR = self._tmpdir.name
             code = 0
             try:
                 main()
@@ -1061,6 +1097,10 @@ class TestBaselineGate(unittest.TestCase):
             data = json.load(f)
         self.assertEqual(len(data['fingerprints']), 1)
 
+        results = self.scanner.run_image_only_scan.return_value
+        self.assertTrue(results["completeness"]["has_remediation_gap"])
+        self.assertFalse(results["completeness"]["has_detection_gap"])
+
     def test_baseline_suppresses_previously_seen_findings(self):
         # First run establishes the baseline.
         self._run_image_only_with(
@@ -1080,6 +1120,145 @@ class TestBaselineGate(unittest.TestCase):
             ["CRITICAL"], ['--baseline', self.baseline_path, '--fail-on', 'critical']
         )
         self.assertEqual(code, 1)
+
+    def test_failed_image_scan_does_not_overwrite_baseline(self):
+        from docksec import baseline as baseline_mod
+
+        baseline_mod.save_baseline(self.baseline_path, {
+            "json_data": [{
+                "VulnerabilityID": "CVE-2025-1234",
+                "Target": "app",
+                "PkgName": "openssl",
+                "Severity": "HIGH",
+            }]
+        })
+        with open(self.baseline_path, "rb") as f:
+            original_baseline = f.read()
+
+        code = self._run_image_only_with(
+            [],
+            ["--baseline", self.baseline_path, "--update-baseline"],
+            {"image_scan": {"skipped": False, "success": False}},
+        )
+
+        self.assertEqual(code, 3)
+        with open(self.baseline_path, "rb") as f:
+            self.assertEqual(f.read(), original_baseline)
+
+    def test_dockerfile_scanner_failure_does_not_overwrite_baseline(self):
+        from docksec import baseline as baseline_mod
+
+        baseline_mod.save_baseline(self.baseline_path, {
+            "json_data": [{
+                "VulnerabilityID": "CVE-2025-1234",
+                "Target": "app",
+                "PkgName": "openssl",
+                "Severity": "HIGH",
+            }]
+        })
+        with open(self.baseline_path, "rb") as f:
+            original_baseline = f.read()
+
+        code = self._run_image_only_with(
+            [],
+            ["--baseline", self.baseline_path, "--update-baseline"],
+            {"dockerfile_scan_errors": ["Simulated Dockerfile scanner failure"]},
+        )
+
+        self.assertTrue(
+            self.scanner.run_image_only_scan.return_value["completeness"]["has_detection_gap"]
+        )
+        self.assertEqual(code, 3)
+        with open(self.baseline_path, "rb") as f:
+            self.assertEqual(f.read(), original_baseline)
+
+    def test_unverified_images_do_not_overwrite_baseline(self):
+        from docksec import baseline as baseline_mod
+        from unittest.mock import patch
+
+        baseline_mod.save_baseline(self.baseline_path, {
+            "json_data": [{
+                "VulnerabilityID": "CVE-2025-1234",
+                "Target": "app",
+                "PkgName": "openssl",
+                "Severity": "HIGH",
+            }]
+        })
+        with open(self.baseline_path, "rb") as f:
+            original_baseline = f.read()
+
+        with patch("docksec.cli._verify_images", return_value=["test:latest"]):
+            code = self._run_image_only_with(
+                [],
+                ["--verify-images", "--baseline", self.baseline_path, "--update-baseline"],
+            )
+
+        self.assertEqual(code, 3)
+        with open(self.baseline_path, "rb") as f:
+            self.assertEqual(f.read(), original_baseline)
+
+    def test_incomplete_compose_scan_does_not_overwrite_baseline(self):
+        from docksec import baseline as baseline_mod
+        from docksec.cli import main
+
+        # Establish an existing baseline with a known finding.
+        baseline_mod.save_baseline(self.baseline_path, {
+            "json_data": [{
+                "VulnerabilityID": "CVE-2025-1234",
+                "Target": "app",
+                "PkgName": "openssl",
+                "Severity": "HIGH",
+            }]
+        })
+        with open(self.baseline_path, "rb") as f:
+            original_baseline = f.read()
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".yml", encoding="utf-8"
+        ) as compose_file:
+            compose_file.write(
+                "services:\n"
+                "  web:\n"
+                "    image: nginx:latest\n"
+            )
+            compose_file.flush()
+
+            argv = [
+                "docksec", "--compose", compose_file.name,
+                "--scan-only", "--offline",
+                "--baseline", self.baseline_path,
+                "--update-baseline",
+            ]
+
+            with patch("sys.argv", argv), \
+                patch("docksec.compose_scanner.ComposeOrchestrator") as compose_cls, \
+                patch("docksec.docker_scanner.DockerSecurityScanner") as scanner_cls, \
+                patch("docksec.cli._load_compose_topology", return_value={}):
+
+                compose_cls.return_value.run_full_scan.return_value = {
+                    "json_data": [],
+                    "failed_services": [{"service": "web"}],
+                    "total_services": 1,
+                    "scan_mode": "compose",
+                }
+
+                scanner = scanner_cls.return_value
+                scanner.get_security_score.return_value = 80.0
+                scanner.generate_all_reports.return_value = {}
+                scanner.RESULTS_DIR = tempfile.gettempdir()
+
+                code = 0
+                try:
+                    main()
+                except SystemExit as exc:
+                    code = exc.code
+
+        self.assertEqual(code, 3)
+
+        with open(self.baseline_path, "rb") as f:
+            updated_baseline = f.read()
+
+        self.assertEqual(updated_baseline, original_baseline)
 
     def test_invalid_baseline_exits_2_without_scanning(self):
         for content in ('[]', '{"fingerprints": 5}', '{"fingerprints": ['):
@@ -1168,11 +1347,11 @@ class TestSbomAndOffline(unittest.TestCase):
             scanner_cls.return_value = scanner
             scanner.image_name = "test:latest"
             scanner.analysis_score = 90.0
-            scanner.RESULTS_DIR = '/tmp'
+            scanner.RESULTS_DIR = tempfile.gettempdir()
             scanner.run_image_only_scan.return_value = {
                 'json_data': [],
                 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False},
+                'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 90.0
@@ -1252,10 +1431,10 @@ class TestSbomAndOffline(unittest.TestCase):
             scanner = Mock()
             scanner_cls.return_value = scanner
             scanner.image_name = "test:latest"
-            scanner.RESULTS_DIR = '/tmp'
+            scanner.RESULTS_DIR = tempfile.gettempdir()
             scanner.run_image_only_scan.return_value = {
                 'json_data': [], 'dockerfile_scan': {'skipped': True},
-                'image_scan': {'skipped': False}, 'scan_mode': 'image_only',
+                'image_scan': {'skipped': False, 'success': True}, 'scan_mode': 'image_only',
             }
             scanner.get_security_score.return_value = 90.0
             scanner.generate_all_reports.return_value = {}
@@ -1282,6 +1461,43 @@ class TestInstallSkillDispatch(unittest.TestCase):
             # Must not raise SystemExit and must call install_skill().
             main()
             mock_install.assert_called_once()
+
+
+class TestDockerfileOnlyNotice(unittest.TestCase):
+    """A Dockerfile-only scan is complete, so it no longer reads as a missing input."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.dockerfile = os.path.join(self.test_dir, "Dockerfile")
+        with open(self.dockerfile, "w") as handle:
+            handle.write("FROM ubuntu:latest\n")
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def _notices(self, extra: list) -> str:
+        """Every info line printed before the scan starts, as one string."""
+        from docksec.cli import main
+
+        argv = ["docksec", self.dockerfile, "--scan-only", *extra]
+        with patch.object(sys, "argv", argv), patch(
+            "docksec.output.info"
+        ) as info, patch(
+            "docksec.docker_scanner.DockerSecurityScanner", side_effect=SystemExit(0)
+        ):
+            with self.assertRaises(SystemExit):
+                main()
+        return " ".join(str(call.args[0]) for call in info.call_args_list)
+
+    def test_no_missing_input_notice_by_default(self):
+        notices = self._notices([])
+        self.assertNotIn("No image provided", notices)
+
+    def test_verbose_adds_the_image_hint(self):
+        notices = self._notices(["--verbose"])
+        self.assertIn("Scanning the Dockerfile only", notices)
 
 
 if __name__ == '__main__':

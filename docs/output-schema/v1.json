@@ -392,7 +392,33 @@
             "monitor",
             "low_priority"
           ],
-          "description": "Priority tier from severity and EPSS. Absent when there is no EPSS data."
+          "description": "Priority tier from severity, EPSS and the KEV catalog. Absent when there is no EPSS data and the CVE is not in the catalog."
+        },
+        "KEV": {
+          "type": "boolean",
+          "description": "True when the CVE is in the CISA Known Exploited Vulnerabilities catalog. Present only for a CVE, and only when the catalog was checked."
+        },
+        "KEVDateAdded": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Date the CVE was added to the catalog. Present with KEV, null when it is not listed."
+        },
+        "KEVDueDate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "CISA remediation due date. Present with KEV, null when it is not listed."
+        },
+        "KEVRansomware": {
+          "type": "boolean",
+          "description": "True when CISA reports known ransomware use. Present with KEV."
+        },
+        "Subject": {
+          "type": "string",
+          "description": "What a compose rule matched, such as one capability or mount. Compose findings only, may be empty."
         }
       }
     },

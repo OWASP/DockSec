@@ -43,6 +43,28 @@ and the OS version are. Use one baseline file per image, and after a base image
 update (Debian 12.8 to 12.9, or 11 to 12) review the findings and save the
 baseline again.
 
+The baseline accepts the findings that were there when you saved it. These still
+count as new:
+
+- an accepted finding whose severity rises, for example from HIGH to CRITICAL
+- another match of an accepted rule in the same Dockerfile, such as a second
+  secret in `ENV`
+- in a compose file, another capability, host mount, published port, secret
+  variable or disabled security option in the same service
+
+Two things are not new: another copy of an accepted package with the same CVE,
+and a match that replaces an accepted one of the same rule in a Dockerfile, such
+as one secret in `ENV` instead of another.
+
+A baseline file from an older DockSec version (`"version": 2`, or no version)
+does not hold this information. It still works as before, and DockSec asks you to
+save it again. Review the findings first, because saving accepts everything the
+scan finds.
+
+Dockerfile paths are stored relative to the baseline file, so a committed
+baseline works on every machine and in CI. If you move the baseline file or the
+Dockerfile, save the baseline again.
+
 ## Committing the policy instead of the flags
 
 Repeating flags across pipelines drifts. A `.docksec.yml` at the repository root

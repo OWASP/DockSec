@@ -90,3 +90,56 @@ def test_report_results_lists_written_formats():
     assert "JSON" in rendered and "PDF" in rendered
     assert "CSV" not in rendered  # empty path is not listed
     assert "/tmp/out" in rendered
+
+
+def test_fix_plan_names_the_image_of_each_command_in_compose_runs():
+    """The same package can need a different version in each image (#388)."""
+    from docksec.remediation import build_plan
+
+    def vuln(image, fixed):
+        return {
+            "VulnerabilityID": "CVE-0000-0001", "PkgName": "busybox",
+            "InstalledVersion": "1.37.0-r31", "FixedVersion": fixed,
+            "Severity": "HIGH", "Target": f"svc ({image} (alpine))", "Image": image,
+        }
+
+    text = _capture(output.fix_plan, build_plan([
+        vuln("umami:latest", "1.37.0-r35"), vuln("postgres:15-alpine", "1.38.0-r12"),
+    ]))
+    assert "apk add --no-cache busybox=1.37.0-r35  (umami:latest)" in text
+    assert "apk add --no-cache busybox=1.38.0-r12  (postgres:15-alpine)" in text
+
+
+def test_fix_plan_names_every_service_and_line_of_a_rule():
+    """Only the first one was named, and the total left out the rest (#391)."""
+    from docksec.remediation import build_plan
+
+    text = _capture(output.fix_plan, build_plan([
+        {"VulnerabilityID": rule, "Severity": "LOW", "Line": line, "Target": target}
+        for rule, line, target in (
+            ("compose-no-non-root-user", None, "docker-compose.yml:web:3"),
+            ("compose-no-non-root-user", None, "docker-compose.yml:db:6"),
+            ("DL3059", 20, "Dockerfile"),
+            ("DL3059", 22, "Dockerfile"),
+            ("DL3009", 9, "Dockerfile"),
+            ("DS026", None, "Dockerfile"),
+        )
+    ]))
+    assert "on the service (web, db)" in text
+    assert "into one layer (lines 20, 22)" in text
+    assert "after installing packages (line 9)" in text
+    assert "the application is ready\n" in text
+    assert "resolves all 6 finding(s)" in text
+
+
+def test_fix_plan_names_no_image_for_a_single_image_scan():
+    from docksec.remediation import build_plan
+
+    finding = {
+        "VulnerabilityID": "CVE-0000-0001", "PkgName": "busybox",
+        "InstalledVersion": "1.37.0-r31", "FixedVersion": "1.37.0-r35",
+        "Severity": "HIGH", "Target": "alpine:3.21 (alpine 3.21.3)",
+    }
+    text = _capture(output.fix_plan, build_plan([finding]))
+    command_line = next(line for line in text.splitlines() if "apk add" in line)
+    assert command_line.strip() == "> apk add --no-cache busybox=1.37.0-r35"
