@@ -716,12 +716,16 @@ def main() -> None:
             # sent; any failure degrades to severity-only ranking and is
             # recorded as a remediation gap rather than failing the scan.
             epss_enabled = not args.no_epss and not args.offline
-            epss_candidates = sum(
+            # Counted from the CVE findings themselves, not from either
+            # signal's candidate set: EPSS and KEV each gate on this, so
+            # --no-epss (or a future EPSS candidate filter) can never
+            # silently switch KEV off for a rated CVE.
+            cve_candidates = sum(
                 1 for v in results.get("json_data", [])
                 if str(v.get("VulnerabilityID", "")).upper().startswith("CVE-")
             )
             epss_annotated = 0
-            if epss_enabled and epss_candidates:
+            if epss_enabled and cve_candidates:
                 from docksec import epss as epss_mod
                 epss_annotated = epss_mod.annotate(
                     results["json_data"], cache_dir=scanner.RESULTS_DIR, enabled=True
@@ -740,7 +744,7 @@ def main() -> None:
             # EPSS prediction, so each has its own switch.
             kev_enabled = not args.no_kev
             kev_available = True
-            if kev_enabled and epss_candidates:
+            if kev_enabled and cve_candidates:
                 from docksec import kev as kev_mod
                 _kev_count, kev_available = kev_mod.annotate(
                     results["json_data"],
@@ -762,10 +766,10 @@ def main() -> None:
                 dockerfile_errors=results.get("dockerfile_scan_errors"),
                 epss_enabled=epss_enabled,
                 epss_annotated=epss_annotated,
-                epss_candidates=epss_candidates,
+                epss_candidates=cve_candidates,
                 kev_enabled=kev_enabled,
                 kev_available=kev_available,
-                kev_candidates=epss_candidates,
+                kev_candidates=cve_candidates,
             )
             results["completeness"] = scan_completeness.to_dict()
 

@@ -702,6 +702,21 @@ class TestUnratedFindings(unittest.TestCase):
         note = self._unrated_note(payload)
         self.assertIn("1 finding(s) have no severity rating", note)
 
+    def test_rated_known_exploited_is_fix_now_without_epss(self):
+        # --no-epss must not switch KEV off: a rated KEV-listed CVE is
+        # still forced to Fix Now, because KEV gates on the CVE findings
+        # themselves, not on the EPSS candidate set.
+        catalog = {"CVE-2021-44228": {"date_added": "2021-12-10",
+                                      "due_date": "2021-12-24",
+                                      "ransomware": True}}
+        rated_kev = {**self.LIKELY, "Severity": "HIGH"}
+        _, payload, _ = self._scan([rated_kev], '--no-epss', scores={},
+                                   catalog=catalog)
+        [finding] = payload["vulnerabilities"]
+        self.assertTrue(finding["KEV"])
+        # The JSON payload serialises the tier as its enum value.
+        self.assertEqual(finding["Priority"], "fix_now")
+
     def test_no_note_when_everything_is_rated(self):
         _, payload, _ = self._scan([self.RATED])
         self.assertEqual(self._unrated_note(payload), "")
