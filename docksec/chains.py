@@ -331,7 +331,23 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "root_user": _is_root_user(config),
             "mounts": _service_mounts(config),
         }
+    def _resolve_networks(service_name: str, seen: set) -> set:
+        if service_name in seen or service_name not in view:
+            return set()
+        seen.add(service_name)
+        mode = view[service_name]["config"].get("network_mode")
+        if isinstance(mode, str):
+            stripped = mode.strip()
+            if stripped.startswith("service:"):
+                target = stripped.split(":", 1)[1].strip()
+                return _resolve_networks(target, seen)
+        return view[service_name]["networks"]
 
+    for name, data in view.items():
+        mode = data["config"].get("network_mode")
+        if isinstance(mode, str) and mode.strip().startswith("service:"):
+            target = mode.strip().split(":", 1)[1].strip()
+            data["networks"] = set(_resolve_networks(target, {name}))
     chains: List[Dict] = []
 
     for name, data in view.items():

@@ -855,3 +855,16 @@ class TestPlaintextUrlCredentials(unittest.TestCase):
                     worker={"image": "worker:1", "environment": {"DATABASE_URL": url}},
                     db={"image": "postgres:16", **db},
                 ), [("chain-lateral-to-datastore", ["web", "db"])])
+
+    def test_network_mode_service_shares_target_networks(self):
+            self.assertEqual(self._chains(
+                proxy={"image": "nginx", "ports": ["80:80"], "network_mode": "service:web"},
+                web={"image": "web:1", "networks": ["backend"]},
+                db={"image": "postgres:16", "networks": ["backend"], "environment": {"POSTGRES_PASSWORD": "secret"}},
+            ), [("chain-lateral-to-datastore", ["proxy", "db"])])
+
+    def test_network_mode_service_cycle_does_not_recurse(self):
+        self.assertEqual(self._chains(
+            a={"image": "nginx", "ports": ["80:80"], "network_mode": "service:b"},
+            b={"image": "postgres:16", "network_mode": "service:a", "environment": {"POSTGRES_PASSWORD": "secret"}},
+        ), [])
