@@ -41,6 +41,7 @@ class FixPR:
         self.event_name = os.environ.get("GITHUB_EVENT_NAME")
         self.repository = os.environ.get("GITHUB_REPOSITORY")
         self.token = os.environ.get("GITHUB_TOKEN")
+        self.github_sha = os.environ.get("GITHUB_SHA")
 
 
     def check_context(self):
@@ -75,6 +76,11 @@ class FixPR:
         if not self.token:
             raise FixPRContextError(
                 "GITHUB_TOKEN is not set or empty: the workflow must map it with GITHUB_TOKEN: ${{ github.token }}"
+            )
+
+        if not self.github_sha:
+            raise FixPRContextError(
+                "GITHUB_SHA is not set: fix-PR mode must run inside a GitHub Actions workflow"
             )
 
     def _api(self, method, path, payload=None):

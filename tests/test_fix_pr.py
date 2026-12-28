@@ -198,11 +198,21 @@ def test_refuses_empty_token(monkeypatch):
     with pytest.raises(FixPRContextError, match="GITHUB_TOKEN"):
         fp.check_context()
 
+def test_refuses_missing_github_sha(monkeypatch):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+
+    fp = FixPR()
+    with pytest.raises(FixPRContextError, match="GITHUB_SHA"):
+        fp.check_context()
 
 def test_accepts_push_context(monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    monkeypatch.setenv("GITHUB_SHA", "abc123")
 
     fp = FixPR()
     fp.check_context()
