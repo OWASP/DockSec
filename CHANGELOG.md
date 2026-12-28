@@ -43,6 +43,18 @@ All notable changes to DockSec are documented in this file.
   have their own pages, with details on what they check, why they matter,
   examples of risky configurations, and how to fix them. (#314)
 
+- **The compose port rule now flags exposed AI and notebook services.**
+  Publishing Ollama API (11434), Jupyter (8888), TensorBoard (6006), Ray
+  dashboard (8265) or Gradio (7860) on all interfaces produces a
+  `compose-port-bound-all-interfaces` finding, and `SENSITIVE_SERVICE_PORTS`
+  names each service for chain output. These services are unauthenticated by
+  default, so a key such as `OPENAI_API_KEY` or `HF_TOKEN` beside them is not
+  treated as a credential for them and does not produce
+  `chain-exposed-credentialed-datastore`. Stacks that already publish one of
+  these ports on all interfaces get a new HIGH finding, so a `--fail-on HIGH`
+  gate may start failing; `score_version` is bumped to 3 for the same reason.
+  (#283)
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key
