@@ -98,12 +98,27 @@ jobs:
       - name: Install the test tools and the pinned scanners
         run: |
           python -m pip install --upgrade pip
-          pip install pytest
+          pip install -r qa/requirements.txt
           "$RUNNER_TEMP/published/bin/python" -m docksec.setup_external_tools
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      - name: Find the previous release to compare against
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # The newest published release that is not the one under test.
+          previous=$(gh release list -R "$REPO" --exclude-drafts --exclude-pre-releases -L 10 \
+            --json tagName -q '.[].tagName' | sed 's/^v//' | grep -vxF "$VERSION" | head -n 1)
+          echo "version=${previous}" >> "$GITHUB_OUTPUT"
+
       - name: Run the end-to-end suite against the published release
         env:
+          DOCKSEC_QA_REQUIRE_SCHEMAS: '1'
+          DOCKSEC_QA_COMPARE_WITH: ${{ steps.previous.outputs.version && format('docksec=={0}', steps.previous.outputs.version) || '' }}
           DOCKSEC_QA_BIN: ${{ runner.temp }}/published/bin/docksec
           DOCKSEC_QA_SPEC: docksec==${{ steps.version.outputs.version }}
           DOCKSEC_QA_EXPECT_VERSION: ${{ steps.version.outputs.version }}

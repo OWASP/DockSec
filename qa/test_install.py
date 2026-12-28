@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from support import REPO
+from support import REPO, index_args
 
 SPEC = os.environ.get("DOCKSEC_QA_SPEC", str(REPO))
 
@@ -22,7 +22,8 @@ def installed(tmp_path_factory):
     root = tmp_path_factory.mktemp("venv")
     venv.create(root, with_pip=True)
     py = root / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-    proc = subprocess.run([str(py), "-m", "pip", "install", "--quiet", SPEC],
+    proc = subprocess.run([str(py), "-m", "pip", "install", "--quiet",
+                           *index_args(), SPEC],
                           capture_output=True, text=True, timeout=900)
     assert proc.returncode == 0, proc.stderr[-3000:]
     return root

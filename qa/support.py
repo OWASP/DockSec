@@ -72,3 +72,13 @@ INSECURE = "examples/dockerfile/Dockerfile.node-insecure"
 HARDENED = "examples/dockerfile/Dockerfile.node-hardened"
 COMPOSE_INSECURE = "examples/compose/docker-compose-insecure.yml"
 COMPOSE_SECURE = "examples/compose/docker-compose-secure.yml"
+
+
+# Resolve published versions from PyPI itself, not from whatever mirror the
+# machine is configured with: a mirror can lag a release by hours or be missing it.
+INDEX_URL = os.environ.get("DOCKSEC_QA_INDEX_URL", "https://pypi.org/simple/")
+
+
+def index_args() -> List[str]:
+    """pip arguments choosing the index; empty when DOCKSEC_QA_INDEX_URL is set to nothing."""
+    return ["--index-url", INDEX_URL] if INDEX_URL else []
