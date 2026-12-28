@@ -8,7 +8,13 @@ title: "compose-port-bound-all-interfaces: Sensitive port bound to all interface
 
 ## What it catches
 
-A database, cache, broker, or admin port is published with no host IP, so it binds 0.0.0.0.
+A database, cache, broker, or admin port - or an unauthenticated AI or notebook service - is
+published with no host IP, so it binds 0.0.0.0.
+
+Currently flagged ports: 22, 23, 111, 445, 1433, 1521, 2181, 2375, 2376, 2379, 3306,
+3389, 5432, 5900, 5984, 6006 (TensorBoard), 6379, 7860 (Gradio), 8086, 8265 (Ray
+dashboard), 8500, 8888 (Jupyter), 9092, 9200, 9300, 11211, 11434 (Ollama API), 15672,
+27017, 27018.
 
 ## Example
 
@@ -27,8 +33,9 @@ public address, the database is now exposed to the internet - a fact that is eas
 the compose file looks the same as a local-only one.
 
 Only ports that indicate a directly attackable service are flagged: databases, caches, brokers,
-admin interfaces, and the Docker API. Ordinary web ports are not, because publishing those is
-usually the point.
+admin interfaces, the Docker API, and unauthenticated AI and notebook services (Jupyter,
+Gradio, TensorBoard, Ray dashboard, Ollama API). Ordinary web ports are not, because publishing
+those is usually the point.
 
 ## How to fix it
 

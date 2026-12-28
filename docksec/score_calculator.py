@@ -23,6 +23,8 @@ logger = get_custom_logger(__name__)
 #   1: original additive model (through 2026.8.19)
 #   2: severity-weighted with ceilings; unmeasured axes excluded; compose
 #      misconfigurations scored on the configuration axis
+#   3: compose-port-bound-all-interfaces also flags AI and notebook ports,
+#      which lowers the configuration score for stacks that publish them
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -30,7 +32,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 2
+SCORE_VERSION = 3
 
 
 class SecurityScoreCalculator:
