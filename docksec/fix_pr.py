@@ -1,11 +1,14 @@
 """
-Context guards for the open_fix_pr mode of the GitHub Action.
+Fix-PR mode for the GitHub Action: apply the safe autofix subset and open a
+review pull request.
 
 Fix-PR mode writes to the repository: it creates a branch, commits the fixed
 Dockerfile and opens or updates a pull request. That capability must only run
 where the workflow is trusted -- ``push``, ``schedule`` and
 ``workflow_dispatch``. Pull-request events are refused: the PR's code is
-untrusted and could run with the repository's write token.
+untrusted and could run with the repository's write token. The event name is
+read from the runner's real ``GITHUB_EVENT_NAME``, never from a workflow input,
+so the refusal cannot be bypassed by passing a different event.
 
 The REST flow (ensure_branch, ...) drives the fix PR through the GitHub API
 with stdlib urllib only -- no gh CLI, no token in argv or URLs.
@@ -16,7 +19,7 @@ import sys
 import json
 import base64
 from urllib.request import urlopen, Request
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from docksec.autofix import FixResult
 
@@ -34,8 +37,10 @@ class FixPR:
     """
     Scan, fix, and open a pull request via the GitHub REST API
 
-    Reads its context (event name, repository, token) from the environment the
-    calling workflow maps in ``runs.env``, and validates it before any write.
+    Reads its context from the environment and validates it before any write:
+    the event name, repository, and base SHA come from the runner's own
+    ``GITHUB_*`` variables, and the token from the workflow-supplied
+    ``GITHUB_TOKEN``.
     """
 
     def __init__(self):
@@ -76,13 +81,38 @@ class FixPR:
 
         if not self.token:
             raise FixPRContextError(
-                "GITHUB_TOKEN is not set or empty: the workflow must map it with GITHUB_TOKEN: ${{ github.token }}"
+                "GITHUB_TOKEN is not set or empty: the workflow must pass github_token: ${{ github.token }}"
             )
 
         if not self.github_sha:
             raise FixPRContextError(
                 "GITHUB_SHA is not set: fix-PR mode must run inside a GitHub Actions workflow"
             )
+
+    def repo_dockerfile_path(self, dockerfile_input, workspace):
+        """
+        Normalise the dockerfile input to a repo-relative path inside the workspace.
+
+        The input is resolved against ``workspace`` and must stay inside it, so a
+        crafted ``INPUT_DOCKERFILE`` (an absolute path, or one containing ``..``)
+        cannot make the action read or write outside the checkout. Returns the
+        normalised repo-relative path -- ``Dockerfile`` for the default, or e.g.
+        ``sub/dir/Dockerfile`` -- which is the path committed on the fixes branch.
+
+        Args:
+            dockerfile_input: the raw ``INPUT_DOCKERFILE`` value (str).
+            workspace: the absolute workspace directory the paths are relative to.
+
+        Raises:
+            FixPRContextError: if the resolved path escapes the workspace.
+        """
+        candidate = os.path.normpath(os.path.join(workspace, dockerfile_input))
+        inside = candidate == workspace or candidate.startswith(workspace + os.sep)
+        if not inside:
+            raise FixPRContextError(
+                f"Dockerfile path must stay inside the workspace: {dockerfile_input!r}"
+            )
+        return os.path.relpath(candidate, workspace)
 
     def _api(self, method, path, payload=None):
         """
@@ -110,36 +140,48 @@ class FixPR:
 
     def ensure_branch(self, base_sha):
         """
-        Create the docksec/fixes branch from base_sha if it does not exist.
+        Ensure the docksec/fixes branch exists and points at base_sha.
+
+        Creates the branch from base_sha when it is missing. When it already
+        exists (a prior run left it behind) it is force-reset to base_sha, so the
+        fixes are always applied on top of the current default branch. Without
+        the reset, a stale branch would carry an old Dockerfile and the fix PR
+        could revert changes the default branch has gained since.
 
         Args:
-            base_sha: SHA of the commit the new branch should point at.
+            base_sha: SHA of the commit the branch should point at.
         """
 
         try:
-            self._api("GET", f"/repos/{self.repository}/git/ref/heads/{FIXES_BRANCH_ENCODED}")
+            _, body = self._api("GET", f"/repos/{self.repository}/git/ref/heads/{FIXES_BRANCH_ENCODED}")
 
         except HTTPError as e:
-            if e.code == 404:
-                self._api("POST", f"/repos/{self.repository}/git/refs",
-                {"ref": f"refs/heads/{FIXES_BRANCH}", "sha": base_sha})
-            else:
+            if e.code != 404:
                 raise
+            self._api("POST", f"/repos/{self.repository}/git/refs",
+                      {"ref": f"refs/heads/{FIXES_BRANCH}", "sha": base_sha})
+            return
 
-    def commit_dockerfile(self, content, message):
+        if body["object"]["sha"] != base_sha:
+            self._api("PATCH", f"/repos/{self.repository}/git/refs/heads/{FIXES_BRANCH_ENCODED}",
+                      {"sha": base_sha, "force": True})
+
+    def commit_dockerfile(self, content, message, repo_path=DOCKERFILE_PATH):
         """
         Commits the Dockerfile to the ``docksec/fixes`` branch. Only ever commits
-        the given content to the Dockerfile path -- never ``.bak``, never other paths.
+        the given content to the given repo-relative path -- never ``.bak``, never
+        any other path.
 
         Args:
             content: the fixed Dockerfile text (str),
-            message: commit message (str)
+            message: commit message (str),
+            repo_path: repo-relative path of the file to commit (str)
 
         Returns:
             bool: True if a commit was made, False if skipped (identical).
         """
-        path = f"/repos/{self.repository}/contents/{DOCKERFILE_PATH}"
-        encoded = base64.b64encode(content.encode()).decode()
+        path = f"/repos/{self.repository}/contents/{repo_path}"
+        encoded = base64.b64encode(content.encode("utf-8")).decode()
         try:
             status, body = self._api("GET", f"{path}?ref={FIXES_BRANCH_ENCODED}")
 
@@ -152,16 +194,20 @@ class FixPR:
 
             return True
 
-        existing = base64.b64decode(body["content"]).decode()
+        raw = body.get("content")
+        if raw:
+            existing = base64.b64decode(raw).decode("utf-8")
+            if existing == content:
+                return False
+        # No inline content: the contents API omits it for files over 1 MB and
+        # serves them from download_url instead. The existing text cannot be
+        # read, so it cannot be compared; the fixed version is committed rather
+        # than silently skipped on an empty string.
 
-        if existing == content:
-            return False
-        else:
+        self._api("PUT", path,
+        {"message": message, "content": encoded, "branch": FIXES_BRANCH, "sha": body["sha"]})
 
-            self._api("PUT", path,
-            {"message": message, "content": encoded, "branch": FIXES_BRANCH, "sha": body["sha"]})
-
-            return True
+        return True
 
     def create_or_update_pr(self, title, body, base_branch):
         """
@@ -179,32 +225,32 @@ class FixPR:
 
         path = f"/repos/{self.repository}/pulls?state=open&head={owner}:{FIXES_BRANCH}"
 
-        status, resp = self._api("GET", path)
+        _, resp = self._api("GET", path)
 
         if resp == []:
-            status, resp = self._api("POST", f"/repos/{self.repository}/pulls",
+            _, resp = self._api("POST", f"/repos/{self.repository}/pulls",
                     {"title": title, "head": FIXES_BRANCH, "base": base_branch, "body": body})
-
-
             return resp["number"]
-        else:
-            pr_number = resp[0]["number"]
-            status, resp = self._api("PATCH", f"/repos/{self.repository}/pulls/{pr_number}",
-                            {"body": body})
 
-            return pr_number
+        pr_number = resp[0]["number"]
+        self._api("PATCH", f"/repos/{self.repository}/pulls/{pr_number}", {"body": body})
+        return pr_number
 
     def run_fix_pr(self):
         from docksec import autofix, remediation
 
         self.check_context()
 
-        dockerfile = os.environ.get("INPUT_DOCKERFILE") or "Dockerfile"
+        dockerfile_input = os.environ.get("INPUT_DOCKERFILE") or "Dockerfile"
         severity = os.environ.get("INPUT_SEVERITY") or "CRITICAL,HIGH"
+
+        workspace = os.path.abspath(os.environ.get("GITHUB_WORKSPACE") or os.getcwd())
+        repo_path = self.repo_dockerfile_path(dockerfile_input, workspace)
+        dockerfile = os.path.join(workspace, repo_path)
 
         if not os.path.isfile(dockerfile):
             raise FixPRContextError(
-                f"Dockerfile not found: {dockerfile}"
+                f"Dockerfile not found: {dockerfile_input}"
             )
 
         results = _scan_dockerfile(dockerfile, severity)
@@ -231,14 +277,15 @@ class FixPR:
         self.ensure_branch(self.github_sha)
 
         committed = self.commit_dockerfile(
-            result.new_content, "fix: apply safe Dockerfile fixes (docksec)"
+            result.new_content, "fix: apply safe Dockerfile fixes (docksec)",
+            repo_path=repo_path
         )
 
         if not committed:
             print("Dockerfile identical to branch head")
             return 0
 
-        body = render_pr_body(result)
+        body = render_pr_body(result, repo_path)
         _, info = self._api("GET", f"/repos/{self.repository}")
 
         base_branch = info["default_branch"]
@@ -249,7 +296,7 @@ class FixPR:
 
 
 
-def render_pr_body(result: FixResult) -> str:
+def render_pr_body(result: FixResult, path: str = "Dockerfile") -> str:
     """
     Renders the Markdown body of a fix PR from an autofix result.
 
@@ -260,6 +307,7 @@ def render_pr_body(result: FixResult) -> str:
 
     Args:
         result: the FixResult returned by autofix.apply_to_dockerfile
+        path: repo-relative Dockerfile path used as the diff's file labels
 
     Returns:
         str: the Markdown body text, ready to pass to create_or_update_pr
@@ -287,7 +335,7 @@ def render_pr_body(result: FixResult) -> str:
 
     lines.append("## Diff")
     lines.append("```diff")
-    lines.append(result.diff())
+    lines.append(result.diff(path))
     lines.append("```")
 
 
@@ -305,8 +353,21 @@ def _scan_dockerfile(dockerfile: str, severity: str) -> dict:
     return scanner.run_full_scan(severity)
 
 if __name__ == "__main__":
+    # Exit codes follow the CLI contract: 0 clean, 2 usage/context error,
+    # 3 tool/runtime error. An incomplete run (scan, HTTP, or network failure)
+    # must exit 3 with a clear message -- never a traceback that reads as a
+    # crash, and never exit 0, which would look like success.
     try:
         FixPR().run_fix_pr()
     except FixPRContextError as e:
         print(f"error: {e}")
         sys.exit(2)
+    except HTTPError as e:
+        print(f"error: GitHub API request failed (HTTP {e.code}): {e.reason}")
+        sys.exit(3)
+    except URLError as e:
+        print(f"error: could not reach the GitHub API: {e.reason}")
+        sys.exit(3)
+    except Exception as e:
+        print(f"error: fix-PR run did not complete: {type(e).__name__}: {e}")
+        sys.exit(3)

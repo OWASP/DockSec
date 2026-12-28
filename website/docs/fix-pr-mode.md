@@ -37,6 +37,7 @@ jobs:
         uses: OWASP/DockSec@v2026.12.25
         with:
           open_fix_pr: true
+          github_token: ${{ github.token }}
 ```
 
 - The permissions allow it to create the branch, commit the Dockerfile, and open/update the PR; without them those API calls fail.

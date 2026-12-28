@@ -68,16 +68,7 @@ inputs:
     required: false
     default: 'false'
   github_token:
-    description: 'GITHUB_TOKEN for the fix-PR API calls'
-    required: false
-  github_repository:
-    description: 'owner/repo, for the fix-PR API calls'
-    required: false
-  github_event_name:
-    description: 'triggering event, used by the fix-PR context guards'
-    required: false
-  github_sha:
-    description: 'base commit SHA for the fixes branch'
+    description: 'GITHUB_TOKEN for the fix-PR API calls (required when open_fix_pr is true)'
     required: false
 
 runs:
@@ -102,7 +93,7 @@ runs:
     INPUT_SCAN_ONLY: ${{ inputs.scan_only }}
     INPUT_IMAGE_ONLY: ${{ inputs.image_only }}
     INPUT_OPEN_FIX_PR: ${{ inputs.open_fix_pr }}
+    # Only the token is mapped from an input. GITHUB_REPOSITORY, GITHUB_EVENT_NAME
+    # and GITHUB_SHA are provided by the runner itself; mapping them from inputs
+    # would let a workflow override the very event name the context guards trust.
     GITHUB_TOKEN: ${{ inputs.github_token }}
-    GITHUB_REPOSITORY: ${{ inputs.github_repository }}
-    GITHUB_EVENT_NAME: ${{ inputs.github_event_name }}
-    GITHUB_SHA: ${{ inputs.github_sha }}

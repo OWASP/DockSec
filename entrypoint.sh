@@ -2,12 +2,14 @@
 set -e
 
 # Fix-PR mode: bypass the normal scan and run the fix-PR orchestrator instead.
-# The orchestrator reads the GITHUB_* context from the environment (mapped in action.yml)
-# and opens or updates a pull request with the safe autofix subset.
+# It reads GITHUB_TOKEN from the environment (mapped in action.yml) and the
+# repository, event name and SHA from the runner's own GITHUB_* variables, then
+# opens or updates a pull request with the safe autofix subset. exec hands this
+# shell to the orchestrator, so its exit code (0/2/3) is the job's exit code and
+# there is no fall-through into the normal scan below.
 
 if [ "${INPUT_OPEN_FIX_PR}" = "true" ]; then
-  python -m docksec.fix_pr
-  exit $?
+  exec python -m docksec.fix_pr
 fi
 
 # Set environment variables from inputs.

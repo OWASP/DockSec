@@ -4,6 +4,7 @@
 
 import io
 import json
+import os
 import base64
 from urllib.error import HTTPError
 import pytest
@@ -129,13 +130,16 @@ def test_ensure_branch_creates_when_missing(monkeypatch):
     assert posts[0][1] == "https://api.github.com/repos/owner/repo/git/refs"
     assert posts[0][2] == {"ref": "refs/heads/docksec/fixes", "sha": "abc123sha"}
 
-def test_ensure_branch_noop_when_exists(monkeypatch):
+def test_ensure_branch_resets_stale_branch(monkeypatch):
     calls = []
 
     def fake_urlopen(req, timeout=None):
         calls.append((req.method, req.full_url, json.loads(req.data) if req.data else None))
-        if "/git/ref/heads/" in req.full_url:
-            return FakeResponse({"object": {"sha": "existing"}}, status=200)
+        if req.method == "GET":
+            return FakeResponse({"object": {"sha": "stalesha"}}, status=200)
+        if req.method == "PATCH":
+            return FakeResponse({"object": {"sha": "abc123sha"}}, status=200)
+        raise AssertionError(f"unexpected call: {req.method} {req.full_url}")
 
     monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
@@ -146,7 +150,29 @@ def test_ensure_branch_noop_when_exists(monkeypatch):
 
     posts = [c for c in calls if c[0] == "POST"]
     assert posts == []
+    patches = [c for c in calls if c[0] == "PATCH"]
+    assert len(patches) == 1
+    assert patches[0][1] == "https://api.github.com/repos/owner/repo/git/refs/heads/docksec%2Ffixes"
+    assert patches[0][2] == {"sha": "abc123sha", "force": True}
+
+def test_ensure_branch_noop_when_already_at_base(monkeypatch):
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.method, req.full_url, json.loads(req.data) if req.data else None))
+        if req.method == "GET":
+            return FakeResponse({"object": {"sha": "abc123sha"}}, status=200)
+        raise AssertionError(f"unexpected call: {req.method} {req.full_url}")
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    fp.ensure_branch("abc123sha")
+
     assert len(calls) == 1
+    assert calls[0][0] == "GET"
 
 def test_refuses_pull_request_event(monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
@@ -391,13 +417,14 @@ def test_run_fix_pr_happy_path_opens_pr(monkeypatch):
     recorded = {}
     monkeypatch.setattr(fp, "ensure_branch", lambda sha: recorded.update(ensure=sha))
     monkeypatch.setattr(fp, "commit_dockerfile",
-                        lambda c, m: recorded.update(commit=(c, m)) or True)
+                        lambda c, m, repo_path=None: recorded.update(commit=(c, m, repo_path)) or True)
     monkeypatch.setattr(fp, "create_or_update_pr",
                         lambda t, b, base: recorded.update(pr=(t, b, base)) or 42)
 
     assert fp.run_fix_pr() == 0
     assert recorded["ensure"] == "abc123"
     assert recorded["commit"][0] == "FROM python:3.12-slim\n"
+    assert recorded["commit"][2] == "Dockerfile"
     title, body, base = recorded["pr"]
     assert "DS001" in body
     assert "7 -> 3" in body and "4 resolved" in body
@@ -430,7 +457,7 @@ def test_run_fix_pr_commit_false_opens_no_pr(monkeypatch):
     recorded = {}
     monkeypatch.setattr(fp, "ensure_branch", lambda sha: recorded.update(ensure=sha))
     monkeypatch.setattr(fp, "commit_dockerfile",
-                        lambda c, m: recorded.update(commit=(c, m)) or False)
+                        lambda c, m, repo_path=None: recorded.update(commit=(c, m)) or False)
     monkeypatch.setattr(fp, "create_or_update_pr",
                         lambda t, b, base: recorded.update(pr=(t, b, base)) or 42)
 
@@ -463,7 +490,7 @@ def test_run_fix_pr_rescan_none_body_says_not_compared(monkeypatch):
     recorded = {}
     monkeypatch.setattr(fp, "ensure_branch", lambda sha: recorded.update(ensure=sha))
     monkeypatch.setattr(fp, "commit_dockerfile",
-                        lambda c, m: recorded.update(commit=(c, m)) or True)
+                        lambda c, m, repo_path=None: recorded.update(commit=(c, m)) or True)
     monkeypatch.setattr(fp, "create_or_update_pr",
                         lambda t, b, base: recorded.update(pr=(t, b, base)) or 42)
 
@@ -483,3 +510,111 @@ def test_run_fix_pr_refuses_missing_dockerfile(monkeypatch):
 
     with pytest.raises(FixPRContextError, match="Dockerfile not found"):
         fp.run_fix_pr()
+
+def test_repo_dockerfile_path_subdir():
+    fp = FixPR()
+    assert fp.repo_dockerfile_path("sub/dir/Dockerfile", "/ws") == os.path.join("sub", "dir", "Dockerfile")
+
+def test_repo_dockerfile_path_rejects_parent_escape():
+    fp = FixPR()
+    with pytest.raises(FixPRContextError, match="inside the workspace"):
+        fp.repo_dockerfile_path("../outside/Dockerfile", "/ws")
+
+def test_repo_dockerfile_path_rejects_absolute_escape():
+    fp = FixPR()
+    with pytest.raises(FixPRContextError, match="inside the workspace"):
+        fp.repo_dockerfile_path("/etc/Dockerfile", "/ws")
+
+def test_ensure_branch_reraises_non_404(monkeypatch):
+    def fake_urlopen(req, timeout=None):
+        raise HTTPError(req.full_url, 500, "Server Error", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    with pytest.raises(HTTPError):
+        fp.ensure_branch("abc123sha")
+
+def test_commit_dockerfile_reraises_non_404(monkeypatch):
+    def fake_urlopen(req, timeout=None):
+        raise HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(b'{"message":"forbidden"}'))
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    with pytest.raises(HTTPError):
+        fp.commit_dockerfile(FIXED_DOCKERFILE, "fix: apply safe autofixes")
+
+def test_commit_dockerfile_large_file_commits(monkeypatch):
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.method, req.full_url, json.loads(req.data) if req.data else None))
+        if req.method == "GET":
+            # Files over 1 MB come back without inline content.
+            return FakeResponse({"sha": "bigfilesha"})
+        if req.method == "PUT":
+            return FakeResponse({}, status=200)
+        raise AssertionError(f"unexpected call: {req.method} {req.full_url}")
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    result = fp.commit_dockerfile(FIXED_DOCKERFILE, "fix: apply safe updates")
+
+    puts = [c for c in calls if c[0] == "PUT"]
+    assert len(puts) == 1
+    assert puts[0][2]["sha"] == "bigfilesha"
+    assert result is True
+
+def test_run_fix_pr_real_engine_commits_fixed_subdir_dockerfile(monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/widget")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    monkeypatch.setenv("GITHUB_SHA", "abc123")
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("INPUT_DOCKERFILE", "sub/dir/Dockerfile")
+
+    dockerfile = tmp_path / "sub" / "dir" / "Dockerfile"
+    dockerfile.parent.mkdir(parents=True)
+    original = 'FROM python:3.12-slim\nRUN useradd --create-home app\nCMD ["python", "app.py"]\n'
+    dockerfile.write_text(original)
+
+    fp = FixPR()
+
+    # Only the scan is stubbed: build_plan, plan_edits and apply_to_dockerfile
+    # run for real against a real Dockerfile, so the committed content is the
+    # engine's output, not a fixture.
+    finding = {"VulnerabilityID": "DS002", "Severity": "HIGH", "Line": 3,
+               "Title": "last USER should not be root"}
+    monkeypatch.setattr("docksec.fix_pr._scan_dockerfile",
+                        lambda d, s: {"json_data": [finding], "dockerfile_findings": [finding]})
+    monkeypatch.setattr("docksec.autofix.rescan", lambda d, **k: 0)
+
+    recorded = {}
+    monkeypatch.setattr(fp, "ensure_branch", lambda sha: recorded.update(ensure=sha))
+    monkeypatch.setattr(fp, "commit_dockerfile",
+                        lambda c, m, repo_path=None: recorded.update(commit=(c, m, repo_path)) or True)
+    monkeypatch.setattr(fp, "_api", lambda m, path, payload=None: (200, {"default_branch": "main"}))
+    monkeypatch.setattr(fp, "create_or_update_pr",
+                        lambda t, b, base: recorded.update(pr=(t, b, base)) or 42)
+
+    assert fp.run_fix_pr() == 0
+
+    assert recorded["ensure"] == "abc123"
+    content, message, repo_path = recorded["commit"]
+    assert repo_path == os.path.join("sub", "dir", "Dockerfile")
+    assert "USER appuser" in content
+    assert content != original
+    # The engine writes the fix back to the file it was given.
+    assert dockerfile.read_text() == content
+    title, body, base = recorded["pr"]
+    assert base == "main"
+    assert "DS002" in body
+    assert "apply 1 safe Dockerfile fixes" in title
