@@ -858,6 +858,7 @@ def main() -> None:
                 )
 
                 if baseline_update_blocked:
+                    scan_ok = False
                     output.warn(
                         "Baseline update skipped because the scan was incomplete. "
                         "The existing baseline was preserved."
