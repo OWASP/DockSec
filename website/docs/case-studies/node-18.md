@@ -6,8 +6,10 @@ sidebar_position: 1
 **2,200 findings. Nine of them matter this week.**
 
 ```bash
-docksec -i node:18 --image-only --scan-only
+docksec -i node:18 --image-only
 ```
+
+Historical results captured on 2026-09-20 using DockSec 2026.9.21 and Trivy 0.74.0. Current scan results may differ.
 
 ## Result
 
@@ -62,8 +64,18 @@ The ranked list makes the decision obvious:
 1. **Move off `node:18`.** It is end-of-life. `node:22-alpine` is a different
    base with a fraction of the surface - see
    [`examples/dockerfile/Dockerfile.node-hardened`](https://github.com/OWASP/DockSec/tree/main/examples/dockerfile/Dockerfile.node-hardened).
-2. **If you cannot move yet**, `docksec --fix` and the printed `apt-get`
-   commands resolve 1,712 of the 2,200, including all nine `Fix Now` CVEs.
+2. **If you cannot move yet**, review the printed `apt-get` remediation
+   commands. In the historical scan, fixes were available for 1,712 findings.
+   DockSec's `--fix` requires an application Dockerfile and cannot modify an
+   image-only scan. From an application directory containing a Dockerfile,
+   build and tag the application image before previewing Dockerfile changes:
+
+   ```bash
+   docker build -t my-app:local .
+   docksec Dockerfile -i my-app:local --scan-only --fix --dry-run
+   ```
+
+   Review the proposed changes before applying them.
 3. **Gate on the ones that matter**, not the total:
    `docksec -i node:18 --image-only --fail-on high --baseline .docksec-baseline.json`
 
