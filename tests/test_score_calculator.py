@@ -283,6 +283,29 @@ class TestScoreVersion(unittest.TestCase):
 
         self.assertEqual(SCORE_VERSION, 3)
 
+    def test_priority_and_exploitation_signals_do_not_move_the_score(self):
+        """KEV/EPSS set Priority, and Priority is not a scoring input.
+
+        KEV annotation runs before scoring in the CLI, so this pins the
+        contract the bot review asked for: whether the KEV feed was
+        reachable, cached, or unavailable changes the fix order, never
+        the score. That is why the KEV signal needs no SCORE_VERSION
+        bump - scores for unchanged inputs do not move.
+        """
+        calc = SecurityScoreCalculator(skip_llm=True)
+        base = [_finding("HIGH", "CVE-2021-44228"), _finding("LOW", "CVE-1")]
+        kev_forced = [
+            {**base[0], "Priority": "Fix Now", "KEV": True,
+             "KEVDueDate": "2021-12-24", "KEVRansomware": True,
+             "EPSS": 0.97, "EPSSPercentile": 0.99},
+            {**base[1], "Priority": "Low Priority", "KEV": False},
+        ]
+        plain = calc.get_score_breakdown(
+            _results(base, image_skipped=False))["overall"]
+        annotated = calc.get_score_breakdown(
+            _results(kev_forced, image_skipped=False))["overall"]
+        self.assertEqual(plain, annotated)
+
 
 class TestSecretFileIndirection(unittest.TestCase):
     """`*_FILE` variables hold a path to a secret, not a secret.

@@ -21,6 +21,8 @@ import re
 import subprocess
 from typing import Dict, List, Optional
 
+from docksec.findings import is_package_finding
+
 DETECTION = "detection"
 REMEDIATION = "remediation"
 
@@ -175,6 +177,9 @@ def build(
     epss_enabled: bool = True,
     epss_annotated: int = 0,
     epss_candidates: int = 0,
+    kev_enabled: bool = True,
+    kev_available: bool = True,
+    kev_candidates: int = 0,
 ) -> ScanCompleteness:
     """Derive the completeness record from a finished scan."""
     completeness = ScanCompleteness()
@@ -183,6 +188,16 @@ def build(
         completeness.detection_gap(
             "DOCKERFILE_SCANNER_FAILED",
             f"Dockerfile analysis is incomplete: {error}",
+        )
+
+    missing_dockerfiles = results.get("missing_dockerfiles") or []
+    if missing_dockerfiles:
+        # Not "does not exist": the path can hold a variable DockSec does not resolve.
+        paths = ", ".join(f"{m['service']}: {m['path']}" for m in missing_dockerfiles)
+        completeness.detection_gap(
+            "COMPOSE_DOCKERFILE_NOT_FOUND",
+            f"The Dockerfile of {len(missing_dockerfiles)} compose service(s) "
+            f"could not be found ({paths}); their builds were not inspected.",
         )
 
     failed_services = results.get("failed_services") or []
@@ -198,6 +213,15 @@ def build(
             "COMPOSE_SERVICE_SCAN_FAILED",
             f"{scope} compose service(s) could not be scanned "
             f"({', '.join(names)}); their images were not inspected.",
+        )
+
+    included_files = results.get("included_files") or []
+    if included_files:
+        completeness.detection_gap(
+            "COMPOSE_INCLUDE_NOT_SCANNED",
+            f"{len(included_files)} included compose file(s) were not scanned "
+            f"({', '.join(included_files)}); findings in their services may be "
+            f"missing.",
         )
 
     image_scan = results.get("image_scan", {})
@@ -223,8 +247,7 @@ def build(
     vulnerabilities = results.get("json_data") or []
     unfixable = sum(
         1 for v in vulnerabilities
-        if str(v.get("VulnerabilityID", "")).upper().startswith("CVE-")
-        and not v.get("FixedVersion")
+        if is_package_finding(v) and not v.get("FixedVersion")
     )
     if unfixable:
         completeness.remediation_gap(
@@ -253,6 +276,13 @@ def build(
             "EPSS_UNAVAILABLE",
             "EPSS exploitation scores could not be retrieved, so findings are "
             "ranked by severity alone.",
+        )
+
+    if kev_enabled and kev_candidates and not kev_available:
+        completeness.remediation_gap(
+            "KEV_UNAVAILABLE",
+            "The CISA KEV catalog could not be retrieved and no cached copy "
+            "was available, so known-exploited CVEs are not marked Fix Now.",
         )
 
     return completeness

@@ -283,6 +283,11 @@ class TestExposedHostMount(unittest.TestCase):
                 "ports": ["80:80"],
                 "volumes": ["/var/run/docker.sock:/var/run/docker.sock"],
             },
+            "run_sock_web": {
+                "image": "nginx",
+                "ports": ["82:80"],
+                "volumes": ["/run/docker.sock:/var/run/docker.sock"],
+            },
             "priv_web": {
                 "image": "nginx",
                 "ports": ["81:80"],
@@ -294,7 +299,23 @@ class TestExposedHostMount(unittest.TestCase):
             [c for c in found if c["chain_id"] == "chain-exposed-host-mount"], []
         )
         escape = [c for c in found if c["chain_id"] == "chain-exposed-escape-path"]
-        self.assertEqual(len(escape), 2)
+        self.assertEqual(len(escape), 3)
+
+    def test_run_is_treated_like_var_run(self):
+        """/var/run links to /run, but only /var/run was listed (#423)."""
+        for path in ("/run", "/var/run", "/run/containerd", "/var/run/containerd"):
+            with self.subTest(path=path):
+                found = chains.detect(_stack({
+                    "web": {
+                        "image": "nginx",
+                        "ports": ["80:80"],
+                        "volumes": [f"{path}:/host"],
+                    }
+                }))
+                self.assertEqual(
+                    [c["chain_id"] for c in found], ["chain-exposed-host-mount"]
+                )
+                self.assertIn(path, found[0]["title"])
 
     def test_multiple_sensitive_mounts_emit_single_chain_for_service(self):
         found = chains.detect(_stack({
