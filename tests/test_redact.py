@@ -136,3 +136,37 @@ def test_leaves_quoted_pure_reference_alone():
 def test_has_url_password_reads_variables_like_compose(value, expected):
     """A variable with no literal default was reported as a password."""
     assert has_url_password(value) is expected
+
+
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        (
+            "POSTGRES_PASSWORD: hunter2 # dev only",
+            f"POSTGRES_PASSWORD: {REDACTED} # dev only",
+        ),
+        (
+            "POSTGRES_PASSWORD: hunter#2",
+            f"POSTGRES_PASSWORD: {REDACTED}",
+        ),
+        (
+            '"POSTGRES_PASSWORD": hunter2',
+            f'"POSTGRES_PASSWORD": {REDACTED}',
+        ),
+        (
+            '- "DB_PASSWORD=correct horse battery"',
+            f'- "DB_PASSWORD={REDACTED}"',
+        ),
+    ],
+)
+def test_redacts_compose_secret_edge_cases(content, expected):
+    redacted, count = redact_content(content)
+    assert count == 1
+    assert redacted == expected
+
+
+def test_preserves_hash_in_non_secret_value():
+    content = "APP_NAME: hunter#2 # development"
+    redacted, count = redact_content(content)
+    assert count == 0
+    assert redacted == content

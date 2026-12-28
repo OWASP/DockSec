@@ -56,7 +56,12 @@ _ASSIGN_EQ = re.compile(
 
 # YAML mapping style: KEY: value (compose dict-style environment).
 _ASSIGN_COLON = re.compile(
-    r"^(?P<lead>\s*-?\s*)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)\s*:\s+(?P<val>\"[^\"]*\"|'[^']*'|\S[^#\n]*)$"
+    r"""^(?P<lead>\s*-?\s*)(?P<key_quote>["'])?(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?(key_quote)(?P=key_quote))(?P<sep>\s*:\s+)(?P<val>\S.*?)(?P<comment>\s+#.*)?$"""
+)
+
+# A quoted Compose environment list item is one complete assignment.
+_ASSIGN_QUOTED_LIST = re.compile(
+    r"""^(?P<lead>\s*-\s*)(?P<quote>["'])(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P<sep>\s*=\s*)(?P<val>.*?)(?P=quote)(?P<trail>\s*(?:#.*)?)$"""
 )
 
 # Dockerfile space form: ENV KEY value
@@ -127,7 +132,22 @@ def redact_content(content: str) -> Tuple[str, int]:
     lines = []
     for line in content.split("\n"):
         original = line
-        line = _ASSIGN_EQ.sub(_sub_eq, line)
+
+        quoted_list = _ASSIGN_QUOTED_LIST.match(line)
+        if (
+            quoted_list
+            and _SECRET_KEY.search(quoted_list.group("key"))
+            and not _is_placeholder(quoted_list.group("val"))
+        ):
+            count += 1
+            line = (
+                f"{quoted_list.group('lead')}{quoted_list.group('quote')}"
+                f"{quoted_list.group('key')}{quoted_list.group('sep')}"
+                f"{REDACTED}{quoted_list.group('quote')}"
+                f"{quoted_list.group('trail')}"
+            )
+        else:
+            line = _ASSIGN_EQ.sub(_sub_eq, line)
 
         if line == original:
             m = _ASSIGN_COLON.match(line)
@@ -137,7 +157,12 @@ def redact_content(content: str) -> Tuple[str, int]:
                 and not _is_placeholder(m.group("val"))
             ):
                 count += 1
-                line = f"{m.group('lead')}{m.group('key')}: {REDACTED}"
+                quote = m.group("key_quote") or ""
+                comment = m.group("comment") or ""
+                line = (
+                    f"{m.group('lead')}{quote}{m.group('key')}{quote}"
+                    f"{m.group('sep')}{REDACTED}{comment}"
+                )
 
         if line == original:
             m = _ENV_SPACE.match(line)
