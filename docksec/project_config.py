@@ -345,7 +345,9 @@ def load_config_file(path: str) -> tuple[DocksecFileConfig, list[str]]:
     for name in ("ignore_file", "baseline"):
         value = getattr(config, name)
         if value:
-            setattr(config, name, os.path.join(config_dir, value))
+            # join() leaves an absolute value as it is; "~" has to be expanded
+            # first, or it would be taken as a folder name.
+            setattr(config, name, os.path.join(config_dir, os.path.expanduser(value)))
 
     return config, warnings
 
