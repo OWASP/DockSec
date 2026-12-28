@@ -12,11 +12,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from docksec.docker_scanner import (  # noqa: E402 - after the sys.path insert
-    CompromisedScannerError,
     DockerSecurityScanner,
     refuse_compromised_release,
     trivy_version,
 )
+from docksec.errors import CompromisedScannerError  # noqa: E402
 
 
 class TestDockerSecurityScanner(unittest.TestCase):

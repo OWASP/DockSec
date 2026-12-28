@@ -654,3 +654,27 @@ def test_plaintext_secret_env_detects_url_passwords(tmp_path, env_block, expecte
     assert bool(findings) is expected_finding
     if expected_finding:
         assert "hunter2" not in str(findings[0])
+
+
+def test_a_refused_scanner_propagates_instead_of_failing_a_service(valid_compose_file, mocker):
+    """A compromised Trivy is a refusal, not a per-service failure.
+
+    The orchestrator wraps each service in `except Exception`, so without the
+    re-raise a refusal would be collected as a failed service and the run would
+    finish with a normal exit code instead of exit 3.
+    """
+    import subprocess
+
+    from docksec.errors import CompromisedScannerError
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:3] == ['docker', 'image', 'inspect']:
+            raise subprocess.CalledProcessError(1, cmd, stderr="No such image")
+        if '--version' in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="Version: 0.69.5", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    mocker.patch('docksec.docker_scanner.subprocess.run', side_effect=fake_run)
+
+    with pytest.raises(CompromisedScannerError):
+        ComposeOrchestrator(valid_compose_file, scan_only=True, offline=True).run_full_scan()

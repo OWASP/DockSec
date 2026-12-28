@@ -16,7 +16,8 @@ from docksec.chains import (
 from docksec.enums import Severity
 from docksec.redact import has_url_password
 from docksec.utils import get_custom_logger
-from docksec.docker_scanner import CompromisedScannerError, DockerSecurityScanner
+from docksec.docker_scanner import DockerSecurityScanner
+from docksec.errors import CompromisedScannerError
 
 logger = get_custom_logger(__name__)
 
