@@ -281,6 +281,8 @@ def find_base_images(content: str) -> List[Tuple[int, str, Optional[str]]]:
 
     for line, instruction in _instructions(content):
         words = instruction.split()
+        if not words:  # a line with only the escape character
+            continue
         keyword = words[0].upper()
 
         # Only arguments declared before the first FROM are visible to FROM.

@@ -16,6 +16,15 @@ from docksec.enums import LLMProvider, Severity
 logger = logging.getLogger(__name__)
 
 
+# The model used for each provider when the user has not chosen one.
+DEFAULT_MODELS = {
+    LLMProvider.OPENAI.value: "gpt-6-luna",
+    LLMProvider.ANTHROPIC.value: "claude-haiku-4-5",
+    LLMProvider.GOOGLE.value: "gemini-3.8-flash",
+    LLMProvider.OLLAMA.value: "llama3.1",
+}
+
+
 @dataclass
 class DocksecConfig:
     """
@@ -40,7 +49,7 @@ class DocksecConfig:
         timeout_docker_scout: Timeout for Docker Scout scans (seconds)
         timeout_llm: Timeout for LLM API calls (seconds)
         max_retries_llm: Maximum number of retry attempts for LLM calls
-        llm_model: Model name to use (e.g., gpt-4o, claude-3-5-sonnet-20241022, gemini-3.8-flash, llama3.1)
+        llm_model: Model name to use (e.g., gpt-6-luna, claude-3-5-sonnet-20241022, gemini-3.8-flash, llama3.1)
         llm_temperature: Temperature setting for LLM (0-1)
     """
     
@@ -65,7 +74,7 @@ class DocksecConfig:
     
     # LLM Configuration
     max_retries_llm: int = 2
-    llm_model: str = "gpt-4o"
+    llm_model: str = ""  # Empty means the user has not chosen a model
     llm_temperature: float = 0.0
     
     # Retry Configuration
@@ -99,13 +108,8 @@ class DocksecConfig:
         env_model = os.getenv("LLM_MODEL")
         if env_model:
             self.llm_model = env_model
-        elif self.llm_model == "gpt-4o":  # If still default, adjust based on provider
-            if self.llm_provider == LLMProvider.ANTHROPIC:
-                self.llm_model = "claude-haiku-4-5"
-            elif self.llm_provider == LLMProvider.GOOGLE:
-                self.llm_model = "gemini-3.8-flash"
-            elif self.llm_provider == LLMProvider.OLLAMA:
-                self.llm_model = "llama3.1"
+        elif not self.llm_model:
+            self.llm_model = DEFAULT_MODELS.get(self.llm_provider, "")
         
         # Load Ollama base URL from environment
         self.ollama_base_url = os.getenv("OLLAMA_BASE_URL", self.ollama_base_url)
@@ -317,7 +321,7 @@ Note: You can use scan-only mode (--scan-only) without an API key.
             timeout_docker_scout=int(os.getenv("DOCKSEC_TIMEOUT_DOCKER_SCOUT", "300")),
             timeout_llm=int(os.getenv("DOCKSEC_TIMEOUT_LLM", "60")),
             max_retries_llm=int(os.getenv("DOCKSEC_MAX_RETRIES_LLM", "2")),
-            llm_model=os.getenv("LLM_MODEL", "gpt-4o"),
+            llm_model=os.getenv("LLM_MODEL", ""),
             llm_temperature=float(os.getenv("LLM_TEMPERATURE", "0.0")),
             retry_attempts=int(os.getenv("DOCKSEC_RETRY_ATTEMPTS", "3")),
             retry_min_wait=int(os.getenv("DOCKSEC_RETRY_MIN_WAIT", "2")),

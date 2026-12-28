@@ -41,6 +41,7 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--output-dir DIR] [--json] [--sarif] [--sbom]
                [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
                [--dry-run] [--force] [--no-eol] [--no-epss] [--verify-images]
+               [--no-kev]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
@@ -66,7 +67,7 @@ options:
   --provider {openai,anthropic,google,ollama}
                         LLM provider to use (default: openai, can also set
                         LLM_PROVIDER env var)
-  --model MODEL         Model name to use (e.g., gpt-4o, claude-haiku-4-5,
+  --model MODEL         Model name to use (e.g., gpt-6-luna, claude-haiku-4-5,
                         gemini-3.8-flash, llama3.1)
   --compact-output      Use compact output format (less verbose)
   --severity SEVERITY   Comma-separated severity levels to scan for (default:
@@ -105,6 +106,9 @@ options:
                         images and the -i image with cosign (needs cosign and
                         network access; also on when .docksec.yml has a
                         trust_policy)
+  --no-kev              Skip the CISA KEV known-exploited lookup (only the
+                        public feed is downloaded, nothing about the scan is
+                        sent; --offline uses the cached feed only)
   --incomplete-policy {warn,fail}
                         What to do when a scanner could not run: 'warn'
                         reports the gap and continues (default), 'fail' exits

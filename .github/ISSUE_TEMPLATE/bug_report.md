@@ -65,7 +65,7 @@ Paste error message or relevant logs here
 
 ```bash
 # Contents of .env file (remove sensitive data)
-LLM_MODEL=gpt-4o
+LLM_MODEL=gpt-6-luna
 TRIVY_SCAN_TIMEOUT=600
 ```
 

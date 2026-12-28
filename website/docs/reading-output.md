@@ -21,13 +21,20 @@ Security Score  28.6 / 100   POOR
 
 The score is deterministic and versioned (`score_version` in `--json`). The
 same inputs always produce the same number, because a score that drifts between
-identical runs cannot be defended in a CI gate or a compliance review.
+identical runs cannot be defended in a CI gate or a compliance review. Priority
+tiers are not a scoring input: EPSS and KEV annotation change the fix order
+below, never the score, so whether the KEV feed was reachable or served from
+cache cannot move the number.
 
 Read it as **exposure**, not as a grade on your work.
 
 ## Priority
 
-The EPSS tiers. This is the block that answers "what do I do first".
+The priority tiers. This is the block that answers "what do I do first".
+A CVE in CISA's KEV catalog of known-exploited vulnerabilities is always
+`Fix Now`, whatever its severity or EPSS score, and is marked `KEV` with
+its CISA due date in the fix plan and reports. The remaining tiers combine
+severity with EPSS exploitation likelihood.
 
 ```text
 Priority
@@ -37,13 +44,15 @@ Priority
 
 | Tier | Meaning |
 | --- | --- |
-| `Fix Now` | High impact **and** top-decile exploitation likelihood |
+| `Fix Now` | In CISA KEV (known exploited), **or** high impact **and** top-decile exploitation likelihood |
 | `Fix Soon` | High impact, but not currently being exploited widely |
 | `Monitor` | Lower impact or not rated yet, but exploitation is common |
 | `Low Priority` | Lower impact, exploitation uncommon |
 
 A finding with no EPSS data is left untiered rather than assigned an optimistic
-one - missing data is not evidence of low risk.
+one - missing data is not evidence of low risk. `--no-kev` turns the KEV
+lookup off; `--offline` uses the cached KEV feed only, and if no cached
+copy exists the gap is recorded in Coverage.
 
 ## Unrated findings
 

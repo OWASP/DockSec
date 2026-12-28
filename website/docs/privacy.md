@@ -21,6 +21,10 @@ DockSec is designed so you always know what leaves your machine.
   by default. When it is on, cosign requests the signatures of your base images
   from their registries, with your Docker credentials for that registry, and
   downloads Sigstore's public verification keys. `--offline` turns it off.
+- **KEV downloads a public feed only.** The known-exploited lookup downloads
+  CISA's public KEV catalog and matches it locally; nothing about your scan
+  is sent anywhere. The feed is cached for 24 hours. `--no-kev` turns it
+  off; `--offline` uses the cached copy only.
 - **The AI pass sends the scanned file and the findings.** When it runs, the
   Dockerfile or compose file content and the scanner findings for it are sent to
   the LLM provider you configured.
@@ -36,7 +40,8 @@ DockSec is designed so you always know what leaves your machine.
 
 `--offline` runs a scan with no network access. It uses the Trivy vulnerability
 database already on disk (no DB update) and skips the AI pass, EPSS, the
-end-of-life check and the Docker Scout scan, all of which need the network:
+end-of-life check and the Docker Scout scan, all of which need the network.
+KEV uses its cached feed if one exists and otherwise records a coverage gap:
 
 ```bash
 docksec --image-only -i myapp:latest --offline
