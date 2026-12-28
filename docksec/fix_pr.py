@@ -193,6 +193,61 @@ class FixPR:
 
             return pr_number
 
+    def run_fix_pr(self):
+        from docksec import autofix, remediation
+
+        self.check_context()
+
+        dockerfile = os.environ.get("INPUT_DOCKERFILE") or "Dockerfile"
+        severity = os.environ.get("INPUT_SEVERITY") or "CRITICAL,HIGH"
+
+        if not os.path.isfile(dockerfile):
+            raise FixPRContextError(
+                f"Dockerfile not found: {dockerfile}"
+            )
+
+        results = _scan_dockerfile(dockerfile, severity)
+
+        findings = results.get("json_data") or []
+        before = len(results.get("dockerfile_findings") or [])
+
+        plan = remediation.build_plan(findings, dockerfile)
+        applicable, needs_review = autofix.plan_edits(plan)
+        if not applicable:
+            print("no automatically applicable changes")
+            return 0
+
+        result = autofix.apply_to_dockerfile(
+            dockerfile, plan, dry_run=False, backup=False)
+
+        if not result.applied:
+            print("applicable fixes already in place")
+            return 0
+
+        result.findings_before = before
+        result.findings_after = autofix.rescan(dockerfile)
+
+        self.ensure_branch(self.github_sha)
+
+        committed = self.commit_dockerfile(
+            result.new_content, "fix: apply safe Dockerfile fixes (docksec)"
+        )
+
+        if not committed:
+            print("Dockerfile identical to branch head")
+            return 0
+
+        body = render_pr_body(result)
+        _, info = self._api("GET", f"/repos/{self.repository}")
+
+        base_branch = info["default_branch"]
+        title = f"docksec: apply {len(result.applied)} safe Dockerfile fixes"
+        pr_number = self.create_or_update_pr(title, body, base_branch)
+        print(f"opened/updated PR #{pr_number}")
+        return 0
+
+
+
 def render_pr_body(result: FixResult) -> str:
     """
     Renders the Markdown body of a fix PR from an autofix result.
@@ -241,3 +296,12 @@ def render_pr_body(result: FixResult) -> str:
     "A human must review and merge; DockSec never merges automatically.")
 
     return "\n".join(lines)
+
+def _scan_dockerfile(dockerfile: str, severity: str) -> dict:
+    """Scan a Dockerfile and return the raw results dict (json_data, dockerfile_findings)."""
+    from docksec.docker_scanner import DockerSecurityScanner
+    scanner = DockerSecurityScanner(dockerfile, None, scan_only=True, offline=True)
+    return scanner.run_full_scan(severity)
+
+
+
