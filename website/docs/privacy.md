@@ -29,11 +29,18 @@ DockSec is designed so you always know what leaves your machine.
   flagged. `--no-redact` opts out.
 - **Fully local AI is supported.** `--provider ollama` keeps the AI pass on
   your own hardware. `--scan-only` or `--offline` skips it entirely.
-- **No telemetry.** DockSec collects no usage data.
+- **Docker Scout sends package metadata.** If Docker Scout is installed, a scan
+  with `-i` also runs `docker scout quickview`, which sends package URLs and layer
+  digests [to Docker](https://docs.docker.com/scout/deep-dive/data-handling/).
+  `--offline` and `--json` skip it.
+- **No telemetry from DockSec.** DockSec collects no usage data. Trivy, which it
+  runs, sends [anonymous usage data](https://trivy.dev/docs/latest/guide/advanced/telemetry/)
+  to Aqua by default, including under `--offline`. Set
+  `TRIVY_DISABLE_TELEMETRY=true` to stop it.
 
 ## Offline mode
 
-`--offline` runs a scan with no network access. It uses the Trivy vulnerability
+`--offline` runs a scan that needs no network access. It uses the Trivy vulnerability
 database already on disk (no DB update) and skips the AI pass, EPSS and the
 Docker Scout scan, all of which need the network. KEV uses its cached feed
 if one exists and otherwise records a coverage gap:

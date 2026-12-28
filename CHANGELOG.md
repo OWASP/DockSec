@@ -6,6 +6,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The comparison pages match current tool versions.** Each page shows the date and
+  version it was checked against. Local edits, fix pull requests and verified
+  rebuilds are now separate rows, as are Compose rule checks and exploit chains,
+  and network use is described per tool. The privacy page and README now say what
+  a scan sends, including through Docker Scout and Trivy. (#312)
 - **`compose-plaintext-secret-env` and exploit chains now detect literal passwords in connection URLs** such as `DATABASE_URL: postgres://user:hunter2@db/app` and `REDIS_URL: redis://:hunter2@cache:6379`, reusing the URL credential pattern from `docksec/redact.py`. Variables without a literal default (`${VAR}`, `$VAR`, `${VAR:?error}`) and passwordless URLs remain unflagged, and passwords are never included in findings. (#435, #438)
 - **Exploit chains match a password in a connection URL to the service it opens.** With
   `DATABASE_URL: postgres://app:hunter2@db/app` on `worker`, the chain named `worker` instead of

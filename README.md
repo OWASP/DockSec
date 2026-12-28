@@ -20,7 +20,8 @@ and Docker Scout, then turns hundreds of findings into a short, ordered list:
 which CVEs are known to have been exploited or have higher predicted
 exploitation likelihood, which findings combine into an attack path, and the
 exact change that fixes each one. An optional AI pass explains the
-results in plain English. Everything runs on your machine.
+results in plain English. Scanners run on your machine; what a scan sends, and
+how to turn it off, is in [Data flow and privacy](https://owasp.github.io/DockSec/docs/privacy).
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/OWASP/DockSec/main/images/demo.gif" alt="DockSec scanning a Dockerfile, then previewing its automatic fixes" width="900">
@@ -97,7 +98,7 @@ Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-re
   or SPDX SBOM, and an OpenVEX export of the waivers.
 - **Honest output.** A deterministic 0-100 score, and coverage notes that say
   what the scan could not check.
-- **Local first.** No telemetry. Secrets are redacted before anything reaches an
+- **Local first.** DockSec collects no usage data. Secrets are redacted before anything reaches an
   AI provider, and `--provider ollama` keeps the AI pass on your own hardware.
 
 ## AI analysis
