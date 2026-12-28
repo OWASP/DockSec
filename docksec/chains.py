@@ -83,6 +83,9 @@ def _parse_port(entry) -> tuple:
 
 def _service_networks(config: Dict) -> List[str]:
     """Networks a service is attached to; the implicit default counts."""
+    network_mode = config.get("network_mode")
+    if isinstance(network_mode, str) and network_mode.strip():
+        return []
     networks = config.get("networks")
     if not networks:
         return ["default"]

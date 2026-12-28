@@ -232,6 +232,41 @@ class TestLateralMovement(unittest.TestCase):
             [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
         )
 
+    def test_host_network_mode_does_not_join_default_network(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "network_mode": "host"},
+            "db": {"image": "postgres:16", "environment": {"POSTGRES_PASSWORD": "x"}},
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
+        )
+
+    def test_none_network_mode_does_not_join_default_network(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"]},
+            "db": {
+                "image": "postgres:16",
+                "network_mode": "none",
+                "environment": {"POSTGRES_PASSWORD": "x"},
+            },
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
+        )
+
+    def test_two_none_network_mode_services_do_not_share_a_network(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"], "network_mode": "none"},
+            "db": {
+                "image": "postgres:16",
+                "network_mode": "none",
+                "environment": {"POSTGRES_PASSWORD": "x"},
+            },
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
+        )
+
 
 class TestExposedHostMount(unittest.TestCase):
     """An internet-facing service that bind-mounts a sensitive host path."""
