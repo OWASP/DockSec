@@ -187,6 +187,34 @@ class TestContextAssembly(unittest.TestCase):
         self.assertLessEqual(listed, ai_analysis.MAX_VULNERABILITIES_IN_CONTEXT)
         self.assertIn("further lower-severity findings not listed", context)
 
+    def test_omitted_compose_services_are_reported(self):
+        services = {f"svc{i:02d}": {"image": "nginx"} for i in range(25)}
+        context = ai_analysis.build_context(
+            "services: {}", "docker-compose file", {"json_data": []}, {"services": services}
+        )
+        self.assertEqual(
+            context.count("- service=svc"), ai_analysis.MAX_SERVICES_IN_CONTEXT
+        )
+        self.assertIn("... and 5 more services not listed", context)
+
+    def test_omitted_dockerfile_findings_are_reported(self):
+        findings = [
+            {"VulnerabilityID": f"DL{i:04d}", "Severity": "LOW",
+             "PkgName": "dockerfile", "Line": i, "Title": "t"}
+            for i in range(1, 36)
+        ]
+        context = ai_analysis.build_context("FROM x", "Dockerfile", {"json_data": findings})
+        self.assertEqual(
+            context.count("- DL"), ai_analysis.MAX_DOCKERFILE_FINDINGS_IN_CONTEXT
+        )
+        self.assertIn("... and 5 further lower-severity findings not listed", context)
+
+    def test_complete_lists_have_no_omitted_notice(self):
+        context = ai_analysis.build_context(
+            "services: {}", "docker-compose file", _results(), _compose()
+        )
+        self.assertNotIn("not listed", context)
+
     def test_most_severe_findings_are_listed_first(self):
         findings = [
             {"VulnerabilityID": "CVE-2021-00001", "Severity": "LOW", "PkgName": "a",
