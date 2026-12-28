@@ -1,0 +1,124 @@
+# Test a published release the way a user gets it.
+#
+# After "Release DockSec" succeeds, wait for the version to appear on PyPI,
+# install it into a clean environment, pull the published container image, and
+# run the end-to-end suite (qa/) against both. A failure is rerun once; only a
+# failure that happens twice fails this run.
+#
+# The tests come from the release tag, so they match the release. A tag cut
+# before qa/ existed has no suite; start such a run by hand and pick a ref that
+# has one.
+#
+# Read-only: no secrets, no model, no write permission.
+
+name: QA post-release
+
+on:
+  workflow_run:
+    workflows: [Release DockSec]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published version to test (for example 2026.12.28.1)'
+        required: true
+        type: string
+      ref:
+        description: 'Git ref that holds the tests (default: the release tag)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-post-release
+  cancel-in-progress: false
+
+jobs:
+  qa:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Work out the version to test
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+          else
+            tag=$(gh release view -R "$REPO" --json tagName -q .tagName)
+            version="${tag#v}"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]{4}\.[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+            echo "::error::unexpected version: $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=${INPUT_REF:-v$version}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.version.outputs.ref }}
+
+      - name: Check that the release has the tests
+        run: |
+          if [ ! -f qa/run_qa.py ]; then
+            echo "::error::this ref has no qa/ suite; re-run by hand with a ref that does"
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Wait for the release on PyPI and install it
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/published"
+          for attempt in $(seq 1 30); do
+            if "$RUNNER_TEMP/published/bin/pip" install --quiet "docksec==${VERSION}"; then
+              exit 0
+            fi
+            echo "docksec==${VERSION} is not installable yet (attempt ${attempt}); waiting"
+            sleep 30
+          done
+          echo "::error::docksec==${VERSION} never became installable"
+          exit 1
+
+      - name: Install the test tools and the pinned scanners
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest
+          "$RUNNER_TEMP/published/bin/python" -m docksec.setup_external_tools
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run the end-to-end suite against the published release
+        env:
+          DOCKSEC_QA_BIN: ${{ runner.temp }}/published/bin/docksec
+          DOCKSEC_QA_SPEC: docksec==${{ steps.version.outputs.version }}
+          DOCKSEC_QA_EXPECT_VERSION: ${{ steps.version.outputs.version }}
+          DOCKSEC_QA_IMAGE_UNDER_TEST: ghcr.io/owasp/docksec:${{ steps.version.outputs.version }}
+        run: python qa/run_qa.py --out qa-results
+
+      - name: Show the summary
+        if: always()
+        run: |
+          if [ -f qa-results/summary.md ]; then cat qa-results/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-results-${{ steps.version.outputs.version }}
+          path: qa-results
+          if-no-files-found: warn

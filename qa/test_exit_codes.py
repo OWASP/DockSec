@@ -57,8 +57,8 @@ def test_unknown_flag_exits_2(run):
     assert res.code == 2, res.describe()
 
 
-def test_a_scan_that_could_not_run_does_not_exit_0(run, monkeypatch):
+def test_a_scan_that_could_not_run_does_not_exit_0(run, path_without_scanners):
     """With the scanners off the PATH, a scan must not report success."""
     res = run([INSECURE, "--scan-only", "--offline", "--no-config", "--no-cache",
-               "--incomplete-policy", "fail"], path="/usr/bin:/bin")
+               "--incomplete-policy", "fail"], path=path_without_scanners)
     assert res.code == 3, res.describe()
