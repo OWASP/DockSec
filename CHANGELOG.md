@@ -6,6 +6,15 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **`--baseline` no longer accepts more than what was saved.** After one
+  dangerous capability, host mount, published port or plaintext secret of a
+  service was in the baseline, every other one in that service passed
+  `--fail-on` too. The same happened for a second match of a rule in a
+  Dockerfile, and for an accepted finding that later got a higher severity. All
+  of these now count as new. Older baseline files work as before; review the
+  findings and save the file again with `--update-baseline` to get the stricter
+  check. Older DockSec versions cannot read the new file. (#468)
+
 - **Compose checks now read every spelling of capabilities and security
   options.** `CAP_SYS_ADMIN`, `seccomp=unconfined` and `apparmor=unconfined` now
   give findings, and `no-new-privileges=true` or `no-new-privileges` without a

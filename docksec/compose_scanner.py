@@ -44,7 +44,7 @@ class ComposeScanner:
             logger.error(f"Failed to parse compose file: {e}")
             return False
 
-    def _add_finding(self, rule_id: str, severity: Severity, title: str, description: str, remediation: str, service: str, line: int):
+    def _add_finding(self, rule_id: str, severity: Severity, title: str, description: str, remediation: str, service: str, line: int, subject: str = ""):
         self.findings.append({
             "VulnerabilityID": rule_id,
             "Severity": severity.value,
@@ -62,6 +62,9 @@ class ComposeScanner:
             "Status": "affected",
             "CVSS": "N/A",
             "PrimaryURL": f"{RULE_DOC_BASE_URL}/{rule_id}.md",
+            # What the rule matched, when it can match several things in one
+            # service. Baselines tell those findings apart by it.
+            "Subject": subject,
         })
 
     def _get_line(self, node: Any, default: int = 0) -> int:
@@ -174,12 +177,13 @@ class ComposeScanner:
             return
         dangerous = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'ALL'}
         for cap in cap_add:
-            if str(cap).upper().removeprefix('CAP_') in dangerous:
+            name = str(cap).upper().removeprefix('CAP_')
+            if name in dangerous:
                 self._add_finding(
                     "compose-dangerous-capabilities", Severity.CRITICAL, "Dangerous Capabilities",
                     f"cap_add includes {cap}.",
                     "Drop to least privilege.",
-                    service, self._get_line(cap_add, default_line)
+                    service, self._get_line(cap_add, default_line), name
                 )
 
     def _check_sensitive_host_mount(self, service: str, config: dict, default_line: int):
@@ -197,7 +201,7 @@ class ComposeScanner:
                     "compose-sensitive-host-mount", Severity.CRITICAL, "Sensitive Host Mount",
                     f"Bind mount of sensitive host directory: {path}.",
                     "Scope to a specific subpath and mount read-only where possible.",
-                    service, self._get_line(volumes, default_line)
+                    service, self._get_line(volumes, default_line), path
                 )
 
     def _check_plaintext_secret_env(self, service: str, config: dict, default_line: int):
@@ -212,7 +216,7 @@ class ComposeScanner:
                             "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                             "A likely secret in an environment value.",
                             "Move to Docker secrets or an injected secret store; never commit.",
-                            service, self._get_line(env, default_line)
+                            service, self._get_line(env, default_line), str(k)
                         )
         elif isinstance(env, dict):
             for k, v in env.items():
@@ -222,7 +226,7 @@ class ComposeScanner:
                         "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                         "A likely secret in an environment value.",
                         "Move to Docker secrets or an injected secret store; never commit.",
-                        service, self._get_line(env, default_line)
+                        service, self._get_line(env, default_line), str(k)
                     )
 
     # Suffixes marking a variable that holds a *path to* a secret rather than
@@ -294,7 +298,7 @@ class ComposeScanner:
                     "compose-port-bound-all-interfaces", Severity.HIGH, "Sensitive Port Bound to All Interfaces",
                     f"Port {published} ({service_type}) is published with no host IP, binding 0.0.0.0.",
                     "Bind to 127.0.0.1, or use expose for internal-only traffic.",
-                    service, self._get_line(ports, default_line)
+                    service, self._get_line(ports, default_line), str(published)
                 )
 
     @staticmethod
@@ -317,7 +321,7 @@ class ComposeScanner:
                     "compose-disabled-security-opt", Severity.HIGH, "Disabled Security Options",
                     "security_opt sets apparmor:unconfined or seccomp:unconfined.",
                     "Keep default profiles unless there is a tested reason.",
-                    service, self._get_line(sec_opt, default_line)
+                    service, self._get_line(sec_opt, default_line), name
                 )
 
     def _check_no_non_root_user(self, service: str, config: dict, default_line: int):

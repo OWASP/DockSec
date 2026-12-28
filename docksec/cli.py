@@ -918,8 +918,7 @@ def main() -> None:
                 triggering = _findings_at_or_above(results, args.fail_on)
                 if args.baseline:
                     from docksec import baseline as baseline_mod
-                    new_ids = {baseline_mod.fingerprint(v) for v in baseline_mod.new_findings(results, baseline_fingerprints)}
-                    triggering = [v for v in triggering if baseline_mod.fingerprint(v) in new_ids]
+                    triggering = baseline_mod.new_findings({"json_data": triggering}, baseline_fingerprints)
                 if triggering:
                     gate_triggered = True
                     suffix = " (new since baseline)" if args.baseline else ""

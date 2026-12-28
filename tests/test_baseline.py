@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from docksec import baseline
+from docksec.compose_scanner import ComposeScanner
 
 # PkgName, and two Targets of the same finding in two builds.
 SAME_FINDING = [
@@ -88,7 +89,7 @@ class TestLoadSaveBaseline(unittest.TestCase):
             baseline.save_baseline(path, results)
             loaded = baseline.load_baseline(path)
             self.assertEqual(len(loaded), 2)
-            self.assertIn(baseline.fingerprint(results["json_data"][0]), loaded)
+            self.assertIn(f"{baseline.fingerprint(results['json_data'][0])}|HIGH", loaded)
 
     def test_save_dedupes_identical_findings(self):
         vuln = {"VulnerabilityID": "CVE-1", "Target": "a", "PkgName": "pkg1", "Severity": "HIGH"}
@@ -106,7 +107,7 @@ class TestLoadSaveBaseline(unittest.TestCase):
             baseline.save_baseline(path, {"json_data": []})
             with open(path) as f:
                 data = json.load(f)
-            self.assertEqual(data, {"version": 2, "fingerprints": []})
+            self.assertEqual(data, {"version": 3, "fingerprints": []})
 
     def _load(self, data):
         with tempfile.TemporaryDirectory() as d:
@@ -122,20 +123,27 @@ class TestLoadSaveBaseline(unittest.TestCase):
                 loaded, _ = self._load({"fingerprints": [f"CVE-1|{before}|{pkg}"]})
                 self.assertEqual(loaded, [_fingerprint(after, pkg)])
 
-    def test_load_says_when_older_entries_are_compared_differently(self):
-        old = ["CVE-1|api:1 (debian 12.8)|openssl", "DL3008|Dockerfile|dockerfile"]
-        _, info = self._load({"fingerprints": old})
-        info.assert_called_once()
-        self.assertIn("1 of its entries", info.call_args[0][0])
-        for data in ({"fingerprints": old[1:]}, {"version": 2, "fingerprints": old}):
+    def test_load_asks_to_save_a_file_from_an_older_version_again(self):
+        old = ["CVE-1|api (debian 12.8)|openssl"]
+        for data in ({"fingerprints": old}, {"version": 2, "fingerprints": old}):
+            with self.subTest(data=data):
+                _, info = self._load(data)
+                info.assert_called_once()
+                self.assertIn("--update-baseline", info.call_args[0][0])
+        for data in (
+            {"fingerprints": []}, {"version": 2, "fingerprints": []},
+            {"version": 3, "fingerprints": [f"{old[0]}|HIGH"]},
+        ):
             with self.subTest(data=data):
                 _, info = self._load(data)
                 info.assert_not_called()
 
     def test_load_does_not_change_a_file_from_this_version(self):
         entry = _fingerprint("a:b.yml:8080:3", "docker-compose")
-        loaded, _ = self._load({"version": 2, "fingerprints": [entry]})
-        self.assertEqual(loaded, [entry])
+        for version, saved in ((2, entry), (3, f"{entry}|HIGH")):
+            with self.subTest(version=version):
+                loaded, _ = self._load({"version": version, "fingerprints": [saved]})
+                self.assertEqual(loaded, [saved])
 
     def test_load_leaves_entries_it_cannot_read(self):
         broken = ["", "|", "CVE-1", "CVE-1|", "CVE-1|pkg1"]
@@ -218,7 +226,9 @@ class TestLoadSaveBaseline(unittest.TestCase):
                 with self.subTest(path=path):
                     baseline.save_baseline(path, {"json_data": [finding]})
                     with open(path) as f:
-                        self.assertEqual(json.load(f)["fingerprints"], ["DL3006|./Dockerfile|dockerfile"])
+                        self.assertEqual(
+                            json.load(f)["fingerprints"], ["DL3006|./Dockerfile|dockerfile|HIGH"]
+                        )
                     self.assertEqual(
                         baseline.new_findings({"json_data": [finding]}, baseline.load_baseline(path)), []
                     )
@@ -241,15 +251,15 @@ class TestLoadSaveBaseline(unittest.TestCase):
                 finding = {"VulnerabilityID": "CVE-1", "Target": target, "PkgName": pkg, "Severity": "HIGH"}
                 baseline.save_baseline(path, {"json_data": [finding]})
                 with open(path) as f:
-                    self.assertEqual(json.load(f)["fingerprints"], [_fingerprint(target, pkg)])
-                self.assertEqual(baseline.load_baseline(path), [_fingerprint(target, pkg)])
+                    self.assertEqual(json.load(f)["fingerprints"], [f"{_fingerprint(target, pkg)}|HIGH"])
+                self.assertEqual(baseline.load_baseline(path), [f"{_fingerprint(target, pkg)}|HIGH"])
 
     def test_load_rejects_a_file_that_is_not_a_baseline(self):
         for data in (
             [], None, "a|b|c", {"fingerprints": 5}, {"fingerprints": "a|b|c"},
             {"fingerprints": {"a|b|c": 1}}, {"fingerprints": [["a"]]},
             {"fingerprints": [7]}, {"fingerprints": None},
-            {"version": 3, "fingerprints": []}, {"version": None, "fingerprints": []},
+            {"version": 4, "fingerprints": []}, {"version": None, "fingerprints": []},
         ):
             with self.subTest(data=data), self.assertRaisesRegex(ValueError, "Baseline file"):
                 self._load(data)
@@ -285,6 +295,136 @@ class TestNewFindings(unittest.TestCase):
 
     def test_new_findings_handles_no_findings(self):
         self.assertEqual(baseline.new_findings({"json_data": []}, []), [])
+
+
+class TestAcceptedOnlyOnce(unittest.TestCase):
+    """What was accepted must not let something else through."""
+
+    RULE = {"VulnerabilityID": "DS031", "Target": "/repo/Dockerfile", "PkgName": "dockerfile"}
+    PACKAGE = {
+        "VulnerabilityID": "CVE-1", "Target": "Node.js", "PkgName": "lodash", "InstalledVersion": "4.17.0"
+    }
+
+    def _new(self, before, after):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "baseline.json")
+            baseline.save_baseline(path, {"json_data": before})
+            return baseline.new_findings({"json_data": after}, baseline.load_baseline(path))
+
+    def test_accepts_the_same_or_a_lower_severity_only(self):
+        for finding in (self.RULE, self.PACKAGE):
+            for before, after, is_new in [
+                ("HIGH", "HIGH", False), ("HIGH", "MEDIUM", False), ("HIGH", "UNKNOWN", False),
+                ("HIGH", None, False), ("high", "HIGH", False),
+                ("HIGH", "CRITICAL", True), ("LOW", "MEDIUM", True),
+            ]:
+                with self.subTest(pkg=finding["PkgName"], before=before, after=after):
+                    current = {**finding, "Severity": after}
+                    new = self._new([{**finding, "Severity": before}], [current])
+                    self.assertEqual(new, [current] if is_new else [])
+
+    def test_one_entry_accepts_one_match_of_a_file_rule(self):
+        for before, after, new in [
+            (["HIGH"], ["HIGH", "HIGH"], ["HIGH"]),
+            (["HIGH", "HIGH"], ["HIGH", "HIGH"], []),
+            (["HIGH", "HIGH"], ["HIGH"], []),
+            (["HIGH", "HIGH"], ["HIGH", "HIGH", "LOW"], ["LOW"]),
+            (["HIGH", "LOW"], ["LOW", "HIGH"], []),
+            (["HIGH", "LOW"], ["HIGH", "HIGH"], ["HIGH"]),
+            (["LOW", "HIGH"], ["MEDIUM", "CRITICAL"], ["CRITICAL"]),
+        ]:
+            with self.subTest(before=before, after=after):
+                found = self._new(
+                    [{**self.RULE, "Severity": level} for level in before],
+                    [{**self.RULE, "Severity": level} for level in after],
+                )
+                self.assertEqual([v["Severity"] for v in found], new)
+
+    def test_another_copy_of_an_accepted_package_is_known(self):
+        copy = {**self.PACKAGE, "Severity": "HIGH"}
+        self.assertEqual(self._new([copy], [copy, {**copy, "InstalledVersion": "4.17.1"}]), [])
+        worse = {**copy, "Severity": "CRITICAL"}
+        self.assertEqual(self._new([copy, copy], [copy, worse]), [worse])
+
+    def test_older_entry_accepts_every_match_as_before(self):
+        path_finding = {**self.RULE, "Severity": "CRITICAL"}
+        port = {
+            "VulnerabilityID": "compose-port", "Target": "compose.yml:db:4",
+            "PkgName": "docker-compose", "Severity": "HIGH", "Subject": "5432",
+        }
+        old = ["DS031|/repo/Dockerfile|dockerfile", "compose-port|compose.yml:db|docker-compose"]
+        findings = [path_finding, path_finding, port, {**port, "Subject": "6379"}]
+        self.assertEqual(baseline.new_findings({"json_data": findings}, old), [])
+
+
+class TestComposeRules(unittest.TestCase):
+    """A compose rule can match several things in one service."""
+
+    SERVICE = """\
+services:
+  web:
+    image: alpine:3.22
+    cap_add: [{cap_add}]
+    volumes: [{volumes}]
+    ports: [{ports}]
+    environment: {environment}
+    security_opt: [{security_opt}]
+"""
+    ACCEPTED = {
+        "cap_add": "NET_ADMIN", "volumes": "/sys:/host/sys:ro", "ports": "'5432:5432'",
+        "environment": "{API_TOKEN: abc123}", "security_opt": "'seccomp:unconfined'",
+    }
+
+    def _findings(self, folder, prefix="", **changes):
+        path = os.path.join(folder, "compose.yml")
+        with open(path, "w") as f:
+            f.write(prefix + self.SERVICE.format(**{**self.ACCEPTED, **changes}))
+        scanner = ComposeScanner(path)
+        self.assertTrue(scanner.parse())
+        return scanner.scan()
+
+    def _new(self, **changes):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "baseline.json")
+            baseline.save_baseline(path, {"json_data": self._findings(d)})
+            with open(path) as f:
+                self.assertNotIn("abc123", f.read())
+            new = baseline.new_findings(
+                {"json_data": self._findings(d, **changes)}, baseline.load_baseline(path)
+            )
+            return [(v["VulnerabilityID"], v["Subject"]) for v in new]
+
+    def test_added_or_replaced_match_is_new(self):
+        cap, mount, port, secret, option = (
+            "compose-dangerous-capabilities", "compose-sensitive-host-mount",
+            "compose-port-bound-all-interfaces", "compose-plaintext-secret-env",
+            "compose-disabled-security-opt",
+        )
+        for changes, new in [
+            ({"cap_add": "NET_ADMIN, SYS_ADMIN"}, (cap, "SYS_ADMIN")),
+            ({"cap_add": "ALL"}, (cap, "ALL")),
+            ({"volumes": "'/sys:/host/sys:ro', '/:/host'"}, (mount, "/")),
+            ({"volumes": "'/:/host'"}, (mount, "/")),
+            ({"ports": "'5432:5432', '6379:6379'"}, (port, "6379")),
+            ({"environment": "{API_TOKEN: abc123, DB_PASSWORD: hunter2}"}, (secret, "DB_PASSWORD")),
+            ({"environment": "['API_TOKEN=abc123', 'DB_PASSWORD=hunter2']"}, (secret, "DB_PASSWORD")),
+            ({"security_opt": "'seccomp:unconfined', 'apparmor=unconfined'"}, (option, "apparmor")),
+        ]:
+            with self.subTest(changes=changes):
+                self.assertEqual(self._new(**changes), [new])
+
+    def test_another_spelling_order_or_line_is_known(self):
+        for changes in [
+            {}, {"prefix": "# a comment\n\n"},
+            {"cap_add": "cap_net_admin"}, {"cap_add": "CHOWN, NET_ADMIN"},
+            {"volumes": "/sys/:/host/sys"},
+            {"volumes": "{type: bind, source: /sys, target: /x}"},
+            {"ports": "'127.0.0.1:6379:6379', '0.0.0.0:5432:5432'"},
+            {"environment": "['API_TOKEN=another']"}, {"security_opt": "'seccomp=unconfined'"},
+            {"cap_add": "", "ports": ""},
+        ]:
+            with self.subTest(changes=changes):
+                self.assertEqual(self._new(**changes), [])
 
 
 if __name__ == '__main__':
