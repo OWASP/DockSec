@@ -16,16 +16,16 @@ them CRITICAL. That output cannot be acted on. A team either ignores it or
 spends a sprint on it, and both are the wrong call.
 
 The reason is that severity measures *impact if exploited*, not *likelihood of
-being exploited*. Those are different questions, and only one of them helps you
-decide what to do on a Tuesday.
+being exploited*. Both measures help determine which findings deserve attention.
 
 ## What DockSec adds
 
-**EPSS-based priority.** EPSS is the modelled probability that a CVE is
-exploited in the wild within 30 days. On that same `node:18` image, nine CVEs
-land in `Fix Now`. The top one, CVE-2026-31431, sits at the 100th percentile -
-and is rated HIGH, so a severity-sorted list buries it under 226 CRITICALs
-nobody is exploiting.
+**EPSS-based priority.** EPSS estimates the likelihood of observing
+exploitation activity for a CVE over the next 30 days. In the historical
+`node:18` scan, nine CVEs landed in `Fix Now`. CVE-2026-31431
+was at the 100th percentile despite being rated HIGH, rather than
+CRITICAL. A severity-only list places it below 226 CRITICAL findings.
+EPSS alone does not establish whether exploitation is occurring.
 
 That inversion is the clearest argument for the tool. See the
 [case study](./case-studies/node-18).

@@ -16,7 +16,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Understand the output',
       collapsed: false,
-      items: ['reading-output', 'exploit-chains', 'fix-mode', 'limitations'],
+      items: ['reading-output', 'exploit-chains', 'fix-mode', 'sbom-check', 'limitations'],
     },
     {
       type: 'category',

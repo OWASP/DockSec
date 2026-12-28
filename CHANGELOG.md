@@ -6,7 +6,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
-- **`compose-plaintext-secret-env` and exploit chains now detect literal passwords in connection URLs** such as `DATABASE_URL: postgres://user:hunter2@db/app` and `REDIS_URL: redis://:hunter2@cache:6379`, reusing the URL credential pattern from `docksec/redact.py`. Pure `${VAR}` placeholders and passwordless URLs remain unflagged, and passwords are never included in findings. (#435)
+- **`compose-plaintext-secret-env` and exploit chains now detect literal passwords in connection URLs** such as `DATABASE_URL: postgres://user:hunter2@db/app` and `REDIS_URL: redis://:hunter2@cache:6379`, reusing the URL credential pattern from `docksec/redact.py`. Variables without a literal default (`${VAR}`, `$VAR`, `${VAR:?error}`) and passwordless URLs remain unflagged, and passwords are never included in findings. (#435, #438)
+- **Exploit chains match a password in a connection URL to the service it opens.** With
+  `DATABASE_URL: postgres://app:hunter2@db/app` on `worker`, the chain named `worker` instead of
+  `db`. When `db` also published its port, the CRITICAL chain was missing. (#441)
 
 ### Added
 
@@ -89,6 +92,13 @@ All notable changes to DockSec are documented in this file.
   these ports on all interfaces get a new HIGH finding, so a `--fail-on HIGH`
   gate may start failing; `score_version` is bumped to 3 for the same reason.
   (#283)
+
+- **`--sbom-check` reports which minimum elements the SBOM is missing.** It
+  writes the CycloneDX SBOM as `--sbom` does, then checks it against the NTIA
+  2021 and CISA 2026 minimum elements: pass or fail per element, the share of
+  components missing each field, and which components they are. With `--json` the
+  full result is under `sbom_check`. It reads CycloneDX only, and does not
+  change the exit code. (#286)
 
 ### Removed
 

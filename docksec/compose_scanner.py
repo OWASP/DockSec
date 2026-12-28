@@ -287,7 +287,7 @@ class ComposeScanner:
         local_ips = {'127.0.0.1', 'localhost', '::1'}
         for port in ports:
             host_ip, published = self._parse_port_entry(port)
-            if host_ip and str(host_ip) in local_ips:
+            if host_ip and str(host_ip).strip('[]') in local_ips:
                 continue
             if published in self.SENSITIVE_PORTS:
                 service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
