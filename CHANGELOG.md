@@ -34,6 +34,17 @@ All notable changes to DockSec are documented in this file.
 - **The bug report template and CLI reference now name `gpt-6-luna` as the
   default OpenAI model.** This follows the default model change. (#385)
 
+### Changed
+
+- **The README and documentation examples now pin the 2026.12.28 release.** The
+  container image tag, GitHub Action ref and pre-commit `rev` in the examples,
+  and the latest version shown on the website, were moved from 2026.12.26.
+  Copy-pasted CI snippets now use the latest release. (#457)
+
+- **The supported versions section of SECURITY.md was updated.** It now
+  describes security support for the latest release only, using calendar
+  versioning. The vulnerability reporting instructions are unchanged. (#376)
+
 ## 2026.12.28
 
 ### Fixed
