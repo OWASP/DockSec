@@ -20,3 +20,7 @@ jobs:
         uses: ./
         with:
           open_fix_pr: true
+          github_token: ${{ github.token }}
+          github_repository: ${{ github.repository }}
+          github_event_name: ${{ github.event_name }}
+          github_sha: ${{ github.sha }}

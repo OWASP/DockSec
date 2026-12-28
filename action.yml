@@ -67,6 +67,18 @@ inputs:
     description: 'Open or update a pull request containing the safe autofix subset (trusted events only)'
     required: false
     default: 'false'
+  github_token:
+    description: 'GITHUB_TOKEN for the fix-PR API calls'
+    required: false
+  github_repository:
+    description: 'owner/repo, for the fix-PR API calls'
+    required: false
+  github_event_name:
+    description: 'triggering event, used by the fix-PR context guards'
+    required: false
+  github_sha:
+    description: 'base commit SHA for the fixes branch'
+    required: false
 
 runs:
   using: 'docker'
@@ -90,7 +102,7 @@ runs:
     INPUT_SCAN_ONLY: ${{ inputs.scan_only }}
     INPUT_IMAGE_ONLY: ${{ inputs.image_only }}
     INPUT_OPEN_FIX_PR: ${{ inputs.open_fix_pr }}
-    GITHUB_TOKEN: ${{ github.token }}
-    GITHUB_REPOSITORY: ${{ github.repository }}
-    GITHUB_EVENT_NAME: ${{ github.event_name }}
-    GITHUB_SHA: ${{ github.sha }}
+    GITHUB_TOKEN: ${{ inputs.github_token }}
+    GITHUB_REPOSITORY: ${{ inputs.github_repository }}
+    GITHUB_EVENT_NAME: ${{ inputs.github_event_name }}
+    GITHUB_SHA: ${{ inputs.github_sha }}
