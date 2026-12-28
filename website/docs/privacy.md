@@ -32,7 +32,7 @@ DockSec is designed so you always know what leaves your machine.
 - **Docker Scout sends package metadata.** If Docker Scout is installed, a scan
   with `-i` also runs `docker scout quickview`, which sends package URLs and layer
   digests [to Docker](https://docs.docker.com/scout/deep-dive/data-handling/).
-  `--offline` and `--json` skip it.
+  `--offline`, `--json` and `--ai-only` skip it, and so do Compose scans.
 - **No telemetry from DockSec.** DockSec collects no usage data. Trivy, which it
   runs, sends [anonymous usage data](https://trivy.dev/docs/latest/guide/advanced/telemetry/)
   to Aqua by default, including under `--offline`. Set

@@ -153,6 +153,11 @@ def _format_dockerfile_findings(findings: List[Dict]) -> str:
             f"- {finding.get('VulnerabilityID')} [{finding.get('Severity')}]"
             f"{location}  {finding.get('Title')}"
         )
+
+    omitted = len(config_findings) - MAX_DOCKERFILE_FINDINGS_IN_CONTEXT
+    if omitted > 0:
+        lines.append(f"- ... and {omitted} further lower-severity findings not listed")
+
     return "\n".join(lines)
 
 
@@ -223,6 +228,10 @@ def _format_compose_topology(compose_data: Optional[Dict]) -> str:
             attributes.append(f"depends_on={list(config['depends_on'])}")
 
         lines.append(f"- service={name}  " + "  ".join(attributes))
+
+    omitted = len(services) - MAX_SERVICES_IN_CONTEXT
+    if omitted > 0:
+        lines.append(f"- ... and {omitted} more services not listed")
 
     return "\n".join(lines)
 

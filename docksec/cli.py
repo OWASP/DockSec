@@ -220,6 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
                         choices=['cyclonedx', 'spdx'],
                         help='SBOM format to write with --sbom: cyclonedx '
                              '(.cdx.json, default) or spdx (.spdx.json)')
+    parser.add_argument('--sbom-check', dest='sbom_check', action='store_true', help='Write the SBOM and report which NTIA (2021) and CISA (2026) minimum elements it is missing (implies --sbom; CycloneDX only; does not change the exit code)')
     parser.add_argument('--offline', dest='offline', action='store_true', default=None, help='Run without network access: use the local Trivy DB (no DB update) and skip AI analysis')
     parser.add_argument('--fix', dest='fix', action='store_true', help='Apply the safe subset of the suggested Dockerfile changes, keep a .bak, and re-scan to show the delta. Refuses to run on a dirty git working tree unless --force is given.')
     parser.add_argument('--dry-run', dest='dry_run', action='store_true', help='With --fix, print the diff without writing anything')
@@ -273,6 +274,8 @@ def main() -> None:
 
     parser = build_parser()
     args = parser.parse_args()
+    if args.sbom_check:
+        args.sbom = True
 
     # Configure the terminal output layer before anything is printed.
     from docksec import output
@@ -447,6 +450,10 @@ def main() -> None:
 
     if args.sbom_format and not args.sbom:
         output.error("--sbom-format requires --sbom")
+        sys.exit(2)
+
+    if args.sbom_check and args.sbom_format == "spdx":
+        output.error("--sbom-check reads CycloneDX only; remove --sbom-format spdx")
         sys.exit(2)
 
     # --fix edits a Dockerfile in place, so it needs one. Compose changes alter
@@ -808,18 +815,23 @@ def main() -> None:
             if args.sarif:
                 report_paths["sarif"] = _generate_sarif_report(scanner, results)
 
-            # SBOM is opt-in via --sbom. It needs a real image to inventory, so
-            # it is skipped (with a note) for compose runs and when no image was
-            # scanned.
+            # SBOM is opt-in via --sbom or --sbom-check. It needs a real image to
+            # inventory, so it is skipped (with a note) for compose runs and when
+            # no image was scanned.
             if args.sbom:
                 if run_compose_analysis or not args.image:
-                    output.warn("--sbom needs a single image (-i); skipping SBOM for this run.")
+                    sbom_flag = "--sbom-check" if args.sbom_check else "--sbom"
+                    output.warn(f"{sbom_flag} needs a single image (-i); skipping SBOM for this run.")
                 else:
                     sbom_path = _generate_sbom_report(
                         scanner, args.sbom_format or "cyclonedx"
                     )
                     if sbom_path:
                         report_paths["sbom"] = sbom_path
+                    if args.sbom_check:
+                        sbom_report = _check_sbom(output, sbom_path)
+                        if sbom_report:
+                            results["sbom_check"] = sbom_report
 
             # Run advanced scan if available and image is provided (skip for compose
             # and for --json, since Docker Scout output is not part of the payload
@@ -879,11 +891,25 @@ def main() -> None:
                     f"checked: {', '.join(unverified_images)}."
                 )
 
-            # --update-baseline: snapshot current findings and skip gating.
+            # --update-baseline: never replace a baseline with incomplete scan results.
             if args.update_baseline:
-                from docksec import baseline as baseline_mod
-                baseline_mod.save_baseline(args.baseline, results)
-                output.info(f"Baseline written to {args.baseline}")
+                completeness = results.get("completeness") or {}
+                baseline_update_blocked = bool(
+                    failed_services
+                    or unverified_images
+                    or completeness.get("has_detection_gap")
+                )
+
+                if baseline_update_blocked:
+                    scan_ok = False
+                    output.warn(
+                        "Baseline update skipped because the scan was incomplete. "
+                        "The existing baseline was preserved."
+                    )
+                else:
+                    from docksec import baseline as baseline_mod
+                    baseline_mod.save_baseline(args.baseline, results)
+                    output.info(f"Baseline written to {args.baseline}")
 
             # --fail-on gate: flag findings at or above the chosen threshold.
             # With --baseline (and not --update-baseline), only findings not
@@ -892,8 +918,7 @@ def main() -> None:
                 triggering = _findings_at_or_above(results, args.fail_on)
                 if args.baseline:
                     from docksec import baseline as baseline_mod
-                    new_ids = {baseline_mod.fingerprint(v) for v in baseline_mod.new_findings(results, baseline_fingerprints)}
-                    triggering = [v for v in triggering if baseline_mod.fingerprint(v) in new_ids]
+                    triggering = baseline_mod.new_findings({"json_data": triggering}, baseline_fingerprints)
                 if triggering:
                     gate_triggered = True
                     suffix = " (new since baseline)" if args.baseline else ""
@@ -1128,6 +1153,20 @@ def _generate_sbom_report(scanner, sbom_format):
     return generator.generate_cyclonedx_report(sbom_json, tool_version=get_version())
 
 
+def _check_sbom(output, sbom_path):
+    """Check the written SBOM. Warns and returns None if it could not run."""
+    from docksec import sbom_check
+
+    if not sbom_path:
+        output.warn("SBOM check did not run: no SBOM was generated.")
+        return None
+    try:
+        return sbom_check.check_file(sbom_path)
+    except (OSError, ValueError) as e:
+        output.warn(f"SBOM check did not run: {e}")
+        return None
+
+
 def _print_json_results(results, scanner, report_paths):
     """Print scan results as a single JSON object to stdout.
 
@@ -1173,6 +1212,8 @@ def _print_json_results(results, scanner, report_paths):
         payload["scan_info"]["total_services"] = results.get("total_services")
     if "ai_findings" in results:
         payload["ai_analysis"] = results["ai_findings"]
+    if results.get("sbom_check"):
+        payload["sbom_check"] = results["sbom_check"]
     if report_paths:
         payload["report_files"] = {fmt: path for fmt, path in report_paths.items() if path}
 
@@ -1225,6 +1266,7 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
         completeness_mod.coverage_notes(results, ai_ran=bool(results.get("ai_findings"))),
         gaps=gap_messages,
     )
+    output.sbom_check(results.get("sbom_check"))
 
     if report_paths:
         output.report_results(report_paths, scanner.RESULTS_DIR)
