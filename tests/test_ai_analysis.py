@@ -237,7 +237,15 @@ class TestPromptVersioning(unittest.TestCase):
     change."""
 
     def test_prompt_version_is_set(self):
-        self.assertGreaterEqual(ai_analysis.PROMPT_VERSION, 2)
+        # v3: KEV known-exploited marker added to the vulnerability context.
+        self.assertGreaterEqual(ai_analysis.PROMPT_VERSION, 3)
+
+    def test_kev_marker_reaches_the_prompt(self):
+        results = _results()
+        results["json_data"][0]["KEV"] = True
+        results["json_data"][0]["KEVDueDate"] = "2021-12-24"
+        context = ai_analysis.build_context("FROM node:18", "Dockerfile", results)
+        self.assertIn("kev=known_exploited kev_due=2021-12-24", context)
 
     def test_system_prompt_covers_the_four_required_behaviours(self):
         prompt = ai_analysis.SYSTEM_PROMPT.upper()

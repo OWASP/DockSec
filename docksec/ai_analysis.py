@@ -39,7 +39,7 @@ logger = get_custom_logger(__name__)
 # Bumped whenever the prompt or the expected output shape changes. Recorded in
 # the results payload so a change in AI output can be attributed to a prompt
 # revision rather than mistaken for drift in the model.
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 
 # Bound the context sent to the model. A 400-CVE image would otherwise produce a
 # prompt that is mostly noise, and the findings that matter are the ranked ones.
