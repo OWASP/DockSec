@@ -14,6 +14,7 @@ from docksec.chains import (
     _parse_volume,
 )
 from docksec.enums import Severity
+from docksec.redact import has_url_password
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
 
@@ -206,7 +207,7 @@ class ComposeScanner:
             for item in env:
                 if isinstance(item, str) and '=' in item:
                     k, v = item.split('=', 1)
-                    if self._is_secret_key(k) and v and not v.startswith('${'):
+                    if (self._is_secret_key(k) and v and not v.startswith('${')) or has_url_password(v):
                         self._add_finding(
                             "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                             "A likely secret in an environment value.",
@@ -215,7 +216,8 @@ class ComposeScanner:
                         )
         elif isinstance(env, dict):
             for k, v in env.items():
-                if self._is_secret_key(k) and v and not str(v).startswith('${'):
+                val = "" if v is None else str(v)
+                if (self._is_secret_key(k) and val and not val.startswith('${')) or has_url_password(val):
                     self._add_finding(
                         "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                         "A likely secret in an environment value.",

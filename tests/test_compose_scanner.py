@@ -624,3 +624,30 @@ def test_flagged_ports_doc_matches_sensitive_ports():
     section = text.split("Currently flagged ports:", 1)[1].split("\n\n", 1)[0]
     documented = {int(number) for number in re.findall(r"\d+", section)}
     assert documented == set(ComposeScanner.SENSITIVE_PORTS)
+
+
+@pytest.mark.parametrize(
+    ("env_block", "expected_finding"),
+    [
+        ("DATABASE_URL: postgres://user:hunter2@db/app", True),
+        ("- DATABASE_URL=postgres://user:hunter2@db/app", True),
+        ("REDIS_URL: redis://:hunter2@cache:6379", True),
+        ("DATABASE_URL: postgres://user:${DB_PASSWORD}@db/app", False),
+        ("DATABASE_URL: postgres://db/app", False),
+        ("DATABASE_URL: postgres://user:@db/app", False),
+    ],
+)
+def test_plaintext_secret_env_detects_url_passwords(tmp_path, env_block, expected_finding):
+    """Issue #435: literal passwords embedded in connection URLs must be flagged without leaking them."""
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  app:\n    image: app:1.0\n    environment:\n      {env_block}\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    findings = [
+        f for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-plaintext-secret-env"
+    ]
+    assert bool(findings) is expected_finding
+    if expected_finding:
+        assert "hunter2" not in str(findings[0])

@@ -21,6 +21,7 @@ import posixpath
 from typing import Dict, List, Optional, Tuple
 
 from docksec.enums import Severity
+from docksec.redact import has_url_password
 
 # Sensitive host paths that expose host credentials, configuration, or kernel
 # interfaces when bind-mounted into a container. "/" matches only the root mount
@@ -118,11 +119,11 @@ def _plaintext_credentials(config: Dict) -> List[str]:
         lowered = key.lower()
         if lowered.endswith(("_file", "_path", "_filepath")):
             continue
-        if not any(hint in lowered for hint in CREDENTIAL_KEY_HINTS):
+        if not value:
             continue
-        if not value or value.startswith("${"):
-            continue
-        found.append(key)
+        is_secret_name = any(hint in lowered for hint in CREDENTIAL_KEY_HINTS)
+        if (is_secret_name and not value.startswith("${")) or has_url_password(value):
+            found.append(key)
     return found
 
 
