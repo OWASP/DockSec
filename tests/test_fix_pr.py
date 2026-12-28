@@ -8,7 +8,9 @@ import base64
 from urllib.error import HTTPError
 import pytest
 
-from docksec.fix_pr import FixPR, FixPRContextError
+from docksec.fix_pr import FixPR, FixPRContextError, render_pr_body
+from docksec.autofix import FixResult
+
 
 FIXED_DOCKERFILE = "FROM python:3.12-slim\nRUN useradd --create-home app\nUSER app\n"
 
@@ -265,3 +267,70 @@ def test_create_or_update_pr_updates_when_open_pr_exists(monkeypatch):
     assert set(payload.keys()) == {"body"}
     assert payload["body"] == body
     assert result == 7
+
+def test_render_pr_body_full_result(monkeypatch):
+    result = FixResult()
+    result.applied = [{"rule": "DS001", "severity": "high", "description": "pin base image"}]
+    result.skipped = [{"instruction": "verify multi-stage", "reason": "needs context"}]
+    result.findings_before = 7
+    result.findings_after = 3
+    result.original_content = "FROM python:3.9\n"
+    result.new_content = "FROM python:3.12-slim\n"
+
+    body = render_pr_body(result)
+
+    assert "## What changed" in body
+    assert "DS001" in body
+    assert "pin base image" in body
+    assert "## Skipped" in body
+    assert "verify multi-stage" in body
+    assert "7 -> 3" in body
+    assert "4 resolved" in body
+    assert "## Diff" in body
+    assert "```diff" in body
+    assert "never merges automatically" in body
+
+def test_render_pr_body_delta_none(monkeypatch):
+    result = FixResult()
+    result.applied = [{"rule": "DS001", "severity": "high", "description": "pin base image"}]
+    result.skipped = [{"instruction": "verify multi-stage", "reason": "needs context"}]
+    result.findings_before = None
+    result.findings_after = None
+    result.original_content = "FROM python:3.9\n"
+    result.new_content = "FROM python:3.12-slim\n"
+
+    body = render_pr_body(result)
+
+    assert "## What changed" in body
+    assert "DS001" in body
+    assert "pin base image" in body
+    assert "## Skipped" in body
+    assert "verify multi-stage" in body
+    assert "7 -> 3" not in body
+    assert "not compared" in body
+    assert "resolved" not in body
+    assert "## Diff" in body
+    assert "```diff" in body
+    assert "never merges automatically" in body
+
+def test_render_pr_body_empty_skipped(monkeypatch):
+    result = FixResult()
+    result.applied = [{"rule": "DS001", "severity": "high", "description": "pin base image"}]
+    result.skipped = []
+    result.findings_before = None
+    result.findings_after = None
+    result.original_content = "FROM python:3.9\n"
+    result.new_content = "FROM python:3.12-slim\n"
+
+    body = render_pr_body(result)
+
+    assert "## What changed" in body
+    assert "DS001" in body
+    assert "pin base image" in body
+    assert "Skipped" not in body
+    assert "not compared" in body
+    assert "7 -> 3" not in body
+    assert "## What changed" in body
+    assert "## Diff" in body
+    assert "```diff" in body
+    assert "never merges automatically" in body
