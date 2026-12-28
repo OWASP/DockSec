@@ -14,6 +14,7 @@ from docksec.chains import (
     _parse_volume,
 )
 from docksec.enums import Severity
+from docksec.redact import has_url_password
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
 
@@ -206,7 +207,7 @@ class ComposeScanner:
             for item in env:
                 if isinstance(item, str) and '=' in item:
                     k, v = item.split('=', 1)
-                    if self._is_secret_key(k) and v and not v.startswith('${'):
+                    if (self._is_secret_key(k) and v and not v.startswith('${')) or has_url_password(v):
                         self._add_finding(
                             "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                             "A likely secret in an environment value.",
@@ -215,7 +216,8 @@ class ComposeScanner:
                         )
         elif isinstance(env, dict):
             for k, v in env.items():
-                if self._is_secret_key(k) and v and not str(v).startswith('${'):
+                val = "" if v is None else str(v)
+                if (self._is_secret_key(k) and val and not val.startswith('${')) or has_url_password(val):
                     self._add_finding(
                         "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                         "A likely secret in an environment value.",
@@ -284,7 +286,7 @@ class ComposeScanner:
         local_ips = {'127.0.0.1', 'localhost', '::1'}
         for port in ports:
             host_ip, published = self._parse_port_entry(port)
-            if host_ip and str(host_ip) in local_ips:
+            if host_ip and str(host_ip).strip('[]') in local_ips:
                 continue
             if published in self.SENSITIVE_PORTS:
                 service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
@@ -420,6 +422,36 @@ class ComposeScanner:
             path = entry.get('path') if isinstance(entry, dict) else entry
             paths.extend(path if isinstance(path, list) else [path])
         return [str(path) for path in paths if path]
+
+
+def _is_healthcheck_disabled(disable: object) -> bool:
+    """Interpret Compose healthcheck.disable booleans and string literals."""
+    if isinstance(disable, bool):
+        return disable
+    if isinstance(disable, str):
+        return disable.strip().lower() in {"true", "yes", "1", "on"}
+    return bool(disable)
+
+
+def _service_defines_healthcheck(config: dict) -> bool:
+    """Return True when a compose service configures an active healthcheck."""
+    hc = config.get('healthcheck')
+    if not isinstance(hc, dict) or not hc or _is_healthcheck_disabled(hc.get('disable')):
+        return False
+    test = hc.get('test')
+    if isinstance(test, str):
+        stripped = test.strip()
+        return bool(stripped) and stripped.upper() != 'NONE'
+    if isinstance(test, (list, tuple)):
+        if not test:
+            return False
+        first = '' if test[0] is None else str(test[0]).strip().upper()
+        if not first or first == 'NONE':
+            return False
+        if first in {'CMD', 'CMD-SHELL'}:
+            return any(item is not None and str(item).strip() for item in test[1:])
+        return True
+    return False
 
 
 def _expects_local_dockerfile(build: Any) -> bool:
@@ -561,7 +593,11 @@ class ComposeOrchestrator:
                         all_findings.extend(res['json_data'])
                 else:
                     # Both
-                    res = service_scanner.run_full_scan(severity)
+                    ignored_df_ids = {"DS026"} if _service_defines_healthcheck(config) else None
+                    if ignored_df_ids:
+                        res = service_scanner.run_full_scan(severity, ignored_dockerfile_ids=ignored_df_ids)
+                    else:
+                        res = service_scanner.run_full_scan(severity)
                     if not res['dockerfile_scan']['success'] or not res['image_scan']['success']:
                         all_success = False
 

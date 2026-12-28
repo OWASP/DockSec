@@ -8,7 +8,9 @@ compliance report both depend on that number.
 
 import re
 from typing import Dict
+from docksec.dockerfile import final_user
 from docksec.enums import Severity
+from docksec.provenance import DockerfileError, find_base_images
 from docksec.utils import get_custom_logger
 
 # Initialize logger
@@ -25,7 +27,9 @@ logger = get_custom_logger(__name__)
 #      misconfigurations scored on the configuration axis
 #   3: compose-port-bound-all-interfaces also flags AI and notebook ports,
 #      which lowers the configuration score for stacks that publish them
-#   4: end-of-life base image findings (DOCKSEC-EOL-BASE) are scored, so a
+#   4: the root and base image checks read the build stages instead of matching
+#      single lines
+#   5: end-of-life base image findings (DOCKSEC-EOL-BASE) are scored, so a
 #      Dockerfile on an end-of-life base scores lower than before
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
@@ -34,7 +38,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 4
+SCORE_VERSION = 5
 
 
 class SecurityScoreCalculator:
@@ -298,6 +302,41 @@ class SecurityScoreCalculator:
         )
         return bool(credential_pattern.search(dockerfile_content))
 
+    @staticmethod
+    def _runs_as_root(dockerfile_content: str) -> bool:
+        """Whether the final image runs as root.
+
+        Only the last USER counts. A USER before it, or in a stage that is only
+        used to build, does not change what the container runs as.
+        """
+        try:
+            user = final_user(dockerfile_content.splitlines(keepends=True))
+        except DockerfileError as e:
+            logger.debug("Could not read the final USER, assuming root: %s", e)
+            return True
+        return user is None or user[1].split(':')[0].lower() in ('root', '0')
+
+    @staticmethod
+    def _base_image_penalty(dockerfile_content: str) -> int:
+        """Points for a base image that can change: 15 for :latest, 10 for no tag.
+
+        A digest pins the image whatever its tag is. An image named by a build
+        argument without a default is unknown, so it costs nothing.
+        """
+        try:
+            images = find_base_images(dockerfile_content)
+        except DockerfileError as e:
+            logger.debug("Could not read the base images: %s", e)
+            return 0
+        penalty = 0
+        for _, _, image in images:
+            if not image or '@' in image:
+                continue
+            tag = image.rsplit('/', 1)[-1].partition(':')[2].lower()
+            if tag in ('', 'latest'):
+                penalty = max(penalty, 15 if tag else 10)
+        return penalty
+
     # Compose misconfiguration rules that describe a configuration weakness, and
     # the points each deducts from the configuration axis. Keyed by rule ID so a
     # renamed rule fails loudly in tests rather than silently scoring zero.
@@ -327,7 +366,7 @@ class SecurityScoreCalculator:
         Hadolint output, and compose misconfiguration findings.
 
         Dockerfile checks (and points deducted):
-            - Container running as root (no USER directive, or USER root/0): -25
+            - Container running as root (no final USER, or it is root/0): -25
             - Exposed credentials via ENV (password/secret/token/key patterns): -30
             - Mutable base image tag (:latest or no tag): -15
             - Missing HEALTHCHECK directive: -10
@@ -373,13 +412,11 @@ class SecurityScoreCalculator:
 
         # ------------------------------------------------------------------
         # Check 1: Running as root (-25 points)
-        # A Dockerfile with no USER directive, or with USER root / USER 0,
+        # A final image with no USER directive, or with USER root / USER 0,
         # runs the container process as root — the highest-risk misconfiguration.
         # ------------------------------------------------------------------
         if dockerfile_content:
-            has_user = bool(re.search(r'^\s*USER\s+\S+', dockerfile_content, re.MULTILINE | re.IGNORECASE))
-            explicit_root = bool(re.search(r'^\s*USER\s+(root|0)\s*$', dockerfile_content, re.MULTILINE | re.IGNORECASE))
-            if not has_user or explicit_root:
+            if self._runs_as_root(dockerfile_content):
                 logger.debug("Config score: running as root detected (-25)")
                 score -= 25
         elif 'DL3002' in hadolint_output or 'last user should not be root' in hadolint_output.lower():
@@ -400,13 +437,10 @@ class SecurityScoreCalculator:
         # reproducible and may pull a future image with unknown vulnerabilities.
         # ------------------------------------------------------------------
         if dockerfile_content:
-            if re.search(r'^\s*FROM\s+\S+:latest', dockerfile_content, re.MULTILINE | re.IGNORECASE):
-                logger.debug("Config score: :latest base image tag detected (-15)")
-                score -= 15
-            elif re.search(r'^\s*FROM\s+[^\s:@]+\s*(?:#.*)?$', dockerfile_content, re.MULTILINE | re.IGNORECASE):
-                # FROM with no tag and no digest
-                logger.debug("Config score: untagged base image detected (-10)")
-                score -= 10
+            penalty = self._base_image_penalty(dockerfile_content)
+            if penalty:
+                logger.debug("Config score: mutable base image tag detected (-%s)", penalty)
+                score -= penalty
         elif 'DL3007' in hadolint_output or 'using latest' in hadolint_output.lower():
             score -= 15
 

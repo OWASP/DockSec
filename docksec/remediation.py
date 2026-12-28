@@ -153,15 +153,17 @@ def _package_manager_hint(finding: Dict) -> Optional[str]:
 
 
 def _parse_version_key(version: str):
-    """Sort key for version strings: numeric segments compared numerically.
+    """Sort key for version strings: every run of digits compared numerically.
+
+    Digits are split from letters, so deb12u10 ranks above deb12u9 and r10 above
+    r9. A number ranks above letters in the same position, as in RPM.
 
     Good enough to pick the highest of a set of candidate fix versions, without
     taking on a full PEP 440 / semver dependency for a display concern.
     """
     return [
-        int(part) if part.isdigit() else part
-        for part in re.split(r"[.\-+~_]", version.strip())
-        if part
+        (1, int(part), "") if part.isdigit() else (0, 0, part)
+        for part in re.findall(r"[0-9]+|[A-Za-z]+", version)
     ]
 
 
@@ -176,12 +178,7 @@ def _best_fixed_version(raw: str) -> str:
     candidates = [part.strip() for part in str(raw).split(",") if part.strip()]
     if len(candidates) <= 1:
         return candidates[0] if candidates else str(raw).strip()
-    try:
-        return max(candidates, key=_parse_version_key)
-    except TypeError:
-        # Mixed numeric/string segments are not orderable; fall back to the
-        # first entry, which Trivy lists as the primary fix.
-        return candidates[0]
+    return max(candidates, key=_parse_version_key)
 
 
 def _upgrade_command(package: str, version: str, manager: Optional[str]) -> str:
@@ -263,11 +260,7 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
         if Severity.rank(finding.get("Severity")) > Severity.rank(entry["severity"]):
             entry["severity"] = finding.get("Severity")
         # Upgrading once must satisfy every finding against this package.
-        try:
-            if _parse_version_key(fixed) > _parse_version_key(entry["fixed"]):
-                entry["fixed"] = fixed
-        except TypeError:
-            pass
+        entry["fixed"] = max(entry["fixed"], fixed, key=_parse_version_key)
 
     for entry in by_package.values():
         entry["command"] = _upgrade_command(
