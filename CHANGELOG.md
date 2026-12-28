@@ -25,6 +25,13 @@ All notable changes to DockSec are documented in this file.
   suppressed unless the healthcheck is set to `disable: true`. Standalone
   Dockerfile scans are unchanged. (#399)
 
+- **`--update-baseline` no longer overwrites an existing baseline when the scan
+  was incomplete.** Before, the baseline was saved even when Compose services
+  failed to scan, images stayed unverified or detection gaps were reported,
+  which could erase recorded finding fingerprints. The existing baseline is now
+  kept in those cases, and gaps that only concern remediation still allow the
+  update. (#426)
+
 ### Added
 
 - **The website now has a page for each Docker Compose rule and a rules index.**
