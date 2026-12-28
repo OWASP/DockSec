@@ -39,7 +39,7 @@ logger = get_custom_logger(__name__)
 # Bumped whenever the prompt or the expected output shape changes. Recorded in
 # the results payload so a change in AI output can be attributed to a prompt
 # revision rather than mistaken for drift in the model.
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 
 # Bound the context sent to the model. A 400-CVE image would otherwise produce a
 # prompt that is mostly noise, and the findings that matter are the ranked ones.
@@ -121,6 +121,11 @@ def _format_vulnerabilities(vulnerabilities: List[Dict]) -> str:
             parts.append(f"priority={vuln['Priority']}")
         if vuln.get("EPSSPercentile") is not None:
             parts.append(f"epss_percentile={vuln['EPSSPercentile']:.2f}")
+        if vuln.get("KEV"):
+            kev_part = "kev=known_exploited"
+            if vuln.get("KEVDueDate"):
+                kev_part += f" kev_due={vuln['KEVDueDate']}"
+            parts.append(kev_part)
         if vuln.get("Title"):
             parts.append(f"title={vuln['Title']}")
         lines.append("  ".join(parts))

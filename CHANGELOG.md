@@ -13,6 +13,16 @@ All notable changes to DockSec are documented in this file.
   (`image-unsigned`). Both count for `--fail-on`, waivers and the score.
   Expected signers for distroless and Chainguard images are built in. Off by
   default, and it needs cosign. (#280)
+- **CISA KEV known-exploited CVEs are always Fix Now.** DockSec downloads
+  CISA's public Known Exploited Vulnerabilities catalog (cached for 24
+  hours, matched locally, nothing about the scan is sent), annotates each
+  CVE finding with `KEV`, `KEVDateAdded`, `KEVDueDate` and `KEVRansomware`,
+  and forces KEV-listed findings to the Fix Now tier whatever their EPSS
+  score. The marker and CISA due date appear in the terminal summary, JSON,
+  SARIF (property and tag), and the HTML, PDF and Markdown reports.
+  `--no-kev` turns it off; `--offline` uses the cached feed only, and a
+  missing catalog is recorded as a completeness gap instead of failing the
+  scan. (#272)
 
 - **`docksec doctor` checks the local setup.** It reports OK, WARN or FAIL for
   Trivy, Hadolint, Docker, the AI provider, the results directory and the
