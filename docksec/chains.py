@@ -331,6 +331,9 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "root_user": _is_root_user(config),
             "mounts": _service_mounts(config),
         }
+
+    # network_mode "container:<name>" is intentionally left unresolved because
+    # external container namespaces aren't defined in the compose file.
     def _resolve_networks(service_name: str, seen: set) -> set:
         if service_name in seen or service_name not in view:
             return set()
@@ -343,11 +346,15 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 return _resolve_networks(target, seen)
         return view[service_name]["networks"]
 
+    resolved_networks: Dict[str, set] = {}
     for name, data in view.items():
         mode = data["config"].get("network_mode")
         if isinstance(mode, str) and mode.strip().startswith("service:"):
             target = mode.strip().split(":", 1)[1].strip()
-            data["networks"] = set(_resolve_networks(target, {name}))
+            resolved_networks[name] = set(_resolve_networks(target, {name}))
+    for name, networks in resolved_networks.items():
+        view[name]["networks"] = networks
+
     chains: List[Dict] = []
 
     for name, data in view.items():
