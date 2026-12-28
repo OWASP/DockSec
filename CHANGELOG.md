@@ -6,6 +6,39 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **Compose checks now read every spelling of capabilities and security
+  options.** `CAP_SYS_ADMIN`, `seccomp=unconfined` and `apparmor=unconfined` now
+  give findings, and `no-new-privileges=true` or `no-new-privileges` without a
+  value is no longer reported as missing. A stack that uses one of the first
+  spellings gets a new CRITICAL or HIGH finding, so a `--fail-on` gate can start
+  to fail. (#405)
+
+- **Sensitive host mounts are now found in the long volume syntax.** `{type:
+  bind, source: /, target: /host}` and a source with a trailing slash gave no
+  finding before. `/run/docker.sock` now counts as the Docker socket. A stack
+  that uses these spellings gets a new CRITICAL finding, so a `--fail-on` gate
+  can start to fail. (#404)
+
+- **Compose scans no longer report DS026 for services that define a
+  healthcheck.** When a service in the compose file has an active `healthcheck`
+  (not `disable: true`), the Dockerfile scan run as part of the compose scan
+  skips the missing HEALTHCHECK finding. Standalone Dockerfile scans are
+  unchanged, and toggling the healthcheck in the compose file no longer returns
+  stale cached results. (#399)
+
+### Added
+
+- **The website now has a page for each Docker Compose rule and a rules index.**
+  Each page says what the rule checks, why it matters, shows an example and how
+  to fix it. The examples page links to the index. (#344)
+
+- **The bug report template and CLI reference now name `gpt-6-luna` as the
+  default OpenAI model.** This follows the default model change. (#385)
+
+## 2026.12.28
+
+### Fixed
+
 - **`compose-plaintext-secret-env` and exploit chains now detect literal passwords in connection URLs** such as `DATABASE_URL: postgres://user:hunter2@db/app` and `REDIS_URL: redis://:hunter2@cache:6379`, reusing the URL credential pattern from `docksec/redact.py`. Variables without a literal default (`${VAR}`, `$VAR`, `${VAR:?error}`) and passwordless URLs remain unflagged, and passwords are never included in findings. (#435, #438)
 - **Exploit chains match a password in a connection URL to the service it opens.** With
   `DATABASE_URL: postgres://app:hunter2@db/app` on `worker`, the chain named `worker` instead of
@@ -96,19 +129,6 @@ All notable changes to DockSec are documented in this file.
   looked complete. It now adds a line saying how many were not listed, as the
   CVE list already did. Complete lists get no extra line. (#448)
 
-- **Compose checks now read every spelling of capabilities and security
-  options.** `CAP_SYS_ADMIN`, `seccomp=unconfined` and `apparmor=unconfined` now
-  give findings, and `no-new-privileges=true` or `no-new-privileges` without a
-  value is no longer reported as missing. A stack that uses one of the first
-  spellings gets a new CRITICAL or HIGH finding, so a `--fail-on` gate can start
-  to fail. (#405)
-
-- **Sensitive host mounts are now found in the long volume syntax.** `{type:
-  bind, source: /, target: /host}` and a source with a trailing slash gave no
-  finding before. `/run/docker.sock` now counts as the Docker socket. A stack
-  that uses these spellings gets a new CRITICAL finding, so a `--fail-on` gate
-  can start to fail. (#404)
-
 ### Added
 
 - **`--verify-images` checks who signed your base images.** It verifies the cosign
@@ -193,13 +213,6 @@ All notable changes to DockSec are documented in this file.
   Dockerfile and the published image. It shows an exploit chain from the public
   app to the database and lists where DockSec got a result wrong, with the
   commit, image digests and tool versions of the run. (#384)
-
-- **The website now has a page for each Docker Compose rule and a rules index.**
-  Each page says what the rule checks, why it matters, shows an example and how
-  to fix it. The examples page links to the index. (#344)
-
-- **The bug report template and CLI reference now name `gpt-6-luna` as the
-  default OpenAI model.** This follows the default model change. (#385)
 
 ### Removed
 
