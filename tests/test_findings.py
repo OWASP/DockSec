@@ -12,8 +12,11 @@ from docksec.findings import (
     HADOLINT_SEVERITY,
     HADOLINT_TRIVY_COLLISIONS,
     deduplicate,
+    dockerfile_has_instructions,
+    empty_dockerfile_finding,
     parse_hadolint_json,
     parse_trivy_config_json,
+    scan_dockerfile_findings,
     summarize,
 )
 
@@ -217,6 +220,56 @@ class TestSummary(unittest.TestCase):
         self.assertIn("3 Dockerfile issue(s)", text)
         self.assertIn("CRITICAL: 1", text)
         self.assertIn("HIGH: 2", text)
+
+
+class TestEmptyDockerfile(unittest.TestCase):
+    def test_empty_and_comment_only_dockerfiles_have_no_instructions(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            for name, content in (
+                ("empty", ""),
+                ("whitespace", " \n\t\n"),
+                ("comments", "# syntax=docker/dockerfile:1\n\n# no instructions\n"),
+            ):
+                path = Path(directory) / name
+                path.write_text(content)
+                self.assertFalse(dockerfile_has_instructions(str(path)))
+
+    def test_dockerfile_with_an_instruction_is_scannable(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Dockerfile"
+            path.write_text("# comment\nFROM alpine:3.20\n")
+            self.assertTrue(dockerfile_has_instructions(str(path)))
+
+    def test_scan_reports_a_structured_finding_without_running_tools(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Dockerfile"
+            path.write_text("")
+            with patch("docksec.findings.run_hadolint") as hadolint, patch(
+                "docksec.findings.run_trivy_config"
+            ) as trivy:
+                findings, errors = scan_dockerfile_findings(str(path))
+
+            hadolint.assert_not_called()
+            trivy.assert_not_called()
+            self.assertEqual(errors, [])
+            self.assertEqual(len(findings), 1)
+            self.assertEqual(findings[0]["VulnerabilityID"], "DOCKERFILE_EMPTY")
+            self.assertEqual(findings[0]["Severity"], "HIGH")
+
+    def test_empty_finding_uses_the_shared_finding_shape(self):
+        finding = empty_dockerfile_finding("Dockerfile")
+        for key in ("VulnerabilityID", "Severity", "Title", "Target", "PkgName"):
+            self.assertIn(key, finding)
 
 
 if __name__ == "__main__":

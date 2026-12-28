@@ -60,6 +60,37 @@ HADOLINT_SEVERITY = {
 HADOLINT_TIMEOUT = 300
 TRIVY_CONFIG_TIMEOUT = 300
 
+def dockerfile_has_instructions(dockerfile_path: str) -> bool:
+    """Return whether a Dockerfile has content beyond whitespace and comments."""
+    try:
+        with open(dockerfile_path, "r", encoding="utf-8", errors="replace") as handle:
+            for raw_line in handle:
+                line = raw_line.strip()
+                if line and not line.startswith("#"):
+                    return True
+    except (OSError, UnicodeError) as exc:
+        logger.warning("Could not inspect Dockerfile %s: %s", dockerfile_path, exc)
+        return True
+    return False
+
+
+def empty_dockerfile_finding(dockerfile_path: str) -> Dict:
+    """Build a finding for a Dockerfile with no instructions."""
+    return _finding(
+        rule_id="DOCKERFILE_EMPTY",
+        severity=Severity.HIGH.value,
+        title="Dockerfile contains no instructions",
+        description=(
+            "The Dockerfile is empty or contains only comments and whitespace, "
+            "so there is no build configuration to scan."
+        ),
+        target=dockerfile_path,
+        line=1,
+        remediation="Add Dockerfile instructions such as FROM and USER.",
+        source="docksec",
+    )
+
+
 # Trivy has changed its misconfiguration ID format between releases: 0.68 emits
 # "DS001" with an AVDID of "AVD-DS-0002", while 0.74 emits "DS-0001" and no
 # AVDID at all. Left alone, the collision map and the fix table - both keyed on
@@ -321,6 +352,9 @@ def scan_dockerfile_findings(
     coverage, not abort the run. The caller records them as detection gaps so
     the shortfall is reported rather than silently absorbed.
     """
+    if not dockerfile_has_instructions(dockerfile_path):
+        return [empty_dockerfile_finding(dockerfile_path)], []
+
     errors: List[str] = []
 
     hadolint_ok, hadolint_findings, hadolint_error = run_hadolint(dockerfile_path)
