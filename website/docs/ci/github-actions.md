@@ -50,3 +50,5 @@ makes DockSec exit non-zero, losing the findings exactly when they matter.
 
 The upload needs `security-events: write` in the job's permissions. Pin actions
 to a commit SHA in workflows you depend on.
+
+Note that DockSec can open a fix pull request on a schedule. See [Fix-PR mode](/docs/fix-pr-mode).
