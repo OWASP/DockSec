@@ -16,6 +16,10 @@ All notable changes to DockSec are documented in this file.
   while a suffixed build of a compromised release, such as `0.69.5+build1`, is
   still refused. There is no flag to skip the check: install a supported release.
 
+### Fixed
+
+- **`compose-plaintext-secret-env` and exploit chains now detect literal passwords in connection URLs** such as `DATABASE_URL: postgres://user:***@db/app` and `REDIS_URL: redis://:***@cache:6379`, reusing the URL credential pattern from `docksec/redact.py`. Pure `${VAR}` placeholders and passwordless URLs remain unflagged, and passwords are never included in findings. (#435)
+
 ### Added
 
 - **`--verify-images` checks who signed your base images.** It verifies the cosign
@@ -277,6 +281,11 @@ All notable changes to DockSec are documented in this file.
 - **Links and the demo GIF in the README were broken on the PyPI project page.**
   Relative links resolved against pypi.org, so all 9 now point at GitHub. The
   PyPI page shows the fix starting with the next release. (#326)
+
+- **Fix commands use the highest fixed version for Debian and Alpine packages.**
+  Versions such as `deb12u4` and `deb12u15`, or `r9` and `r10`, were compared as
+  text, so the command could name the older one and leave some of the findings it
+  listed unfixed. The numbers in them are now compared as numbers. (#410)
 
 ## 2026.12.26
 

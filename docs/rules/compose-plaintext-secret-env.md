@@ -4,7 +4,9 @@
 
 ## What it catches
 
-An `environment` entry whose key names a credential carries a literal value.
+An `environment` entry whose key names a credential carries a literal value, or an
+`environment` value embeds a literal password in a connection URL (such as
+`DATABASE_URL: postgres://user:hunter2@db/app` or `REDIS_URL: redis://:hunter2@cache:6379`).
 
 ## Example
 

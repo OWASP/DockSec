@@ -719,3 +719,36 @@ class TestRuleDocumentation(unittest.TestCase):
         for rule_id in self._rule_ids():
             with self.subTest(rule=rule_id):
                 self.assertIn(rule_id, index)
+
+
+class TestPlaintextUrlCredentials(unittest.TestCase):
+    """Issue #435: exploit chains must recognize literal passwords in connection URLs."""
+
+    def test_detects_url_passwords_in_dict_and_list_env(self):
+        for env in (
+            {"DATABASE_URL": "postgres://user:hunter2@db/app"},
+            ["DATABASE_URL=postgres://user:hunter2@db/app"],
+            {"REDIS_URL": "redis://:hunter2@cache:6379"},
+        ):
+            with self.subTest(env=env):
+                found = chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"]},
+                    "db": {"image": "postgres:16", "environment": env},
+                }))
+                lateral = [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"]
+                self.assertEqual(len(lateral), 1)
+                self.assertNotIn("hunter2", str(lateral[0]))
+
+    def test_ignores_placeholder_and_passwordless_urls(self):
+        for url in (
+            "postgres://user:${DB_PASSWORD}@db/app",
+            "postgres://db/app",
+            "postgres://user:@db/app",
+        ):
+            with self.subTest(url=url):
+                found = chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"]},
+                    "db": {"image": "postgres:16", "environment": {"DATABASE_URL": url}},
+                }))
+                lateral = [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"]
+                self.assertEqual(lateral, [])

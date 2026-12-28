@@ -710,6 +710,27 @@ class TestCompromisedScannerRelease(unittest.TestCase):
         with self.assertRaises(CompromisedScannerError):
             refuse_compromised_release("trivy", output)
 
+    def test_the_real_version_output_of_the_shipped_image_is_read(self):
+        # Verbatim, captured twice from the image DockSec publishes:
+        #   docker run --rm --entrypoint trivy ghcr.io/owasp/docksec:latest --version
+        #   → "Version: 0.74.0" (the same after `trivy fs --download-db-only`, so
+        #   --version prints no database section: this fixture is the whole answer).
+        fixtures = Path(__file__).parent / "fixtures"
+        output = (fixtures / "trivy_version_shipped_image.txt").read_text(encoding="utf-8")
+        self.assertEqual(output.splitlines()[0], "Version: 0.74.0")
+        self.assertEqual(trivy_version(output), "0.74.0")
+        refuse_compromised_release("trivy", output)  # does not raise
+
+    def test_a_database_section_does_not_supply_the_release(self):
+        # Not captured output: a tolerance case, because other Trivy subcommands
+        # and versions do print a database block, and its indented `Version: 2`
+        # must not be read as the scanner's release.
+        fixture = (Path(__file__).parent / "fixtures" /
+                   "trivy_version_db_section_synthetic.txt")
+        output = fixture.read_text(encoding="utf-8")
+        self.assertEqual(trivy_version(output), "0.74.0")
+        refuse_compromised_release("trivy", output)  # does not raise
+
     def test_a_suffixed_compromised_release_is_still_refused(self):
         # It came from the compromised release line, whatever the suffix says.
         for output in ("Version: 0.69.5+build1\n", "Version: 0.69.5-rc1\n",
