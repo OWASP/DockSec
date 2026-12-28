@@ -5,15 +5,7 @@
   "version": 1,
   "metadata": {
     "timestamp": "2026-01-01T00:00:00+00:00",
-    "tools": {
-      "components": [
-        {
-          "type": "application",
-          "name": "trivy",
-          "version": "0.74.0"
-        }
-      ]
-    },
+    "tools": {"components": [{"type": "application", "name": "trivy", "version": "0.74.0"}]},
     "component": {
       "bom-ref": "image",
       "type": "container",
@@ -22,27 +14,14 @@
     }
   },
   "components": [
-    {
-      "bom-ref": "os",
-      "type": "operating-system",
-      "name": "debian",
-      "version": "12.15"
-    },
+    {"bom-ref": "os", "type": "operating-system", "name": "debian", "version": "12.15"},
     {
       "bom-ref": "pkg:deb/debian/libssl3@3.0.17",
       "type": "library",
-      "supplier": {
-        "name": "Example Maintainers"
-      },
+      "supplier": {"name": "Example Maintainers"},
       "name": "libssl3",
       "version": "3.0.17",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
+      "licenses": [{"license": {"id": "MIT"}}],
       "purl": "pkg:deb/debian/libssl3@3.0.17"
     },
     {
@@ -54,22 +33,8 @@
     }
   ],
   "dependencies": [
-    {
-      "ref": "image",
-      "dependsOn": [
-        "os",
-        "pkg:pypi/pip@25.0"
-      ]
-    },
-    {
-      "ref": "os",
-      "dependsOn": [
-        "pkg:deb/debian/libssl3@3.0.17"
-      ]
-    },
-    {
-      "ref": "pkg:deb/debian/libssl3@3.0.17",
-      "dependsOn": []
-    }
+    {"ref": "image", "dependsOn": ["os", "pkg:pypi/pip@25.0"]},
+    {"ref": "os", "dependsOn": ["pkg:deb/debian/libssl3@3.0.17"]},
+    {"ref": "pkg:deb/debian/libssl3@3.0.17", "dependsOn": []}
   ]
 }

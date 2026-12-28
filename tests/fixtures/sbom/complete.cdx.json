@@ -6,44 +6,17 @@
   "version": 1,
   "metadata": {
     "timestamp": "2026-01-01T00:00:00Z",
-    "lifecycles": [
-      {
-        "phase": "post-build"
-      }
-    ],
-    "tools": {
-      "components": [
-        {
-          "type": "application",
-          "name": "trivy",
-          "version": "0.74.0"
-        }
-      ]
-    },
-    "authors": [
-      {
-        "name": "Example Author"
-      }
-    ],
+    "lifecycles": [{"phase": "post-build"}],
+    "tools": {"components": [{"type": "application", "name": "trivy", "version": "0.74.0"}]},
+    "authors": [{"name": "Example Author"}],
     "component": {
       "bom-ref": "image",
       "type": "container",
-      "supplier": {
-        "name": "Example Corp"
-      },
+      "supplier": {"name": "Example Corp"},
       "name": "example/app",
       "version": "1.0.0",
-      "hashes": [
-        {
-          "alg": "SHA-256",
-          "content": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        }
-      ],
-      "licenses": [
-        {
-          "expression": "Apache-2.0"
-        }
-      ],
+      "hashes": [{"alg": "SHA-256", "content": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],
+      "licenses": [{"expression": "Apache-2.0"}],
       "purl": "pkg:oci/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     }
   },
@@ -51,67 +24,28 @@
     {
       "bom-ref": "pkg:deb/debian/libssl3@3.0.17",
       "type": "library",
-      "supplier": {
-        "name": "Example Maintainers"
-      },
+      "supplier": {"name": "Example Maintainers"},
       "name": "libssl3",
       "version": "3.0.17",
-      "hashes": [
-        {
-          "alg": "SHA-256",
-          "content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
+      "hashes": [{"alg": "SHA-256", "content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+      "licenses": [{"license": {"id": "MIT"}}],
       "purl": "pkg:deb/debian/libssl3@3.0.17"
     },
     {
       "bom-ref": "pkg:deb/debian/libc6@2.36",
       "type": "library",
-      "supplier": {
-        "name": "Example Maintainers"
-      },
+      "supplier": {"name": "Example Maintainers"},
       "name": "libc6",
       "version": "2.36",
-      "hashes": [
-        {
-          "alg": "SHA-256",
-          "content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ],
+      "hashes": [{"alg": "SHA-256", "content": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+      "licenses": [{"license": {"id": "MIT"}}],
       "purl": "pkg:deb/debian/libc6@2.36"
     }
   ],
   "dependencies": [
-    {
-      "ref": "image",
-      "dependsOn": [
-        "pkg:deb/debian/libssl3@3.0.17"
-      ]
-    },
-    {
-      "ref": "pkg:deb/debian/libssl3@3.0.17",
-      "dependsOn": [
-        "pkg:deb/debian/libc6@2.36"
-      ]
-    },
-    {
-      "ref": "pkg:deb/debian/libc6@2.36",
-      "dependsOn": []
-    }
+    {"ref": "image", "dependsOn": ["pkg:deb/debian/libssl3@3.0.17"]},
+    {"ref": "pkg:deb/debian/libssl3@3.0.17", "dependsOn": ["pkg:deb/debian/libc6@2.36"]},
+    {"ref": "pkg:deb/debian/libc6@2.36", "dependsOn": []}
   ],
   "signature": {
     "algorithm": "ES256",

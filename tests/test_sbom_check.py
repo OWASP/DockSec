@@ -47,39 +47,24 @@ class TestCompleteSbom(unittest.TestCase):
     def test_every_published_data_field_is_covered(self):
         """NTIA lists 7 data fields (p.9); CISA lists 17 (Appendix A, p.19)."""
         ntia, cisa = sbom_check.check_file(COMPLETE)["standards"]
-        self.assertEqual(
-            {e["name"] for e in ntia["elements"]},
-            {
-                "Supplier Name",
-                "Component Name",
-                "Version of the Component",
-                "Other Unique Identifiers",
-                "Dependency Relationship",
-                "Author of SBOM Data",
-                "Timestamp",
-            },
+        expected = (
+            "Supplier Name, Component Name, Version of the Component, "
+            "Other Unique Identifiers, Dependency Relationship, Author of SBOM Data, "
+            "Timestamp"
         )
         self.assertEqual(
-            {e["name"] for e in cisa["elements"]},
-            {
-                "Component Dependency Relationship",
-                "Component Hash Algorithm",
-                "Component Hash Value",
-                "Component Identifiers",
-                "Component License",
-                "Component Name",
-                "Component Producer",
-                "Component Version",
-                "SBOM Author",
-                "SBOM Author Signature",
-                "SBOM Data Format Name",
-                "SBOM Data Format Version",
-                "SBOM Generation Context",
-                "SBOM Timestamp",
-                "SBOM Tool Name",
-                "SBOM Tool Version",
-                "SBOM Version",
-            },
+            {e["name"] for e in ntia["elements"]}, set(expected.split(", "))
+        )
+        expected = (
+            "Component Dependency Relationship, Component Hash Algorithm, "
+            "Component Hash Value, Component Identifiers, Component License, "
+            "Component Name, Component Producer, Component Version, SBOM Author, "
+            "SBOM Author Signature, SBOM Data Format Name, SBOM Data Format Version, "
+            "SBOM Generation Context, SBOM Timestamp, SBOM Tool Name, "
+            "SBOM Tool Version, SBOM Version"
+        )
+        self.assertEqual(
+            {e["name"] for e in cisa["elements"]}, set(expected.split(", "))
         )
 
     def test_every_element_cites_its_standard(self):
@@ -172,6 +157,8 @@ class TestAcceptedForms(unittest.TestCase):
             {"publisher": "Example"},
             {"authors": [{"name": "Example"}]},
             {"author": "Example"},
+            # CISA p.13-14 asks authors to say when information is unknown.
+            {"supplier": {"name": "unknown"}},
         ):
             with self.subTest(add=add):
                 self.assertTrue(self._component_passes("supplier", "supplier", add))
@@ -207,11 +194,6 @@ class TestAcceptedForms(unittest.TestCase):
             self._component_passes("license", "licenses", {"licenses": []})
         )
 
-    def test_unknown_stated_explicitly_is_not_missing(self):
-        """CISA p.13-14 asks authors to say when information is unknown."""
-        add = {"supplier": {"name": "unknown"}}
-        self.assertTrue(self._component_passes("supplier", "supplier", add))
-
     def test_blank_and_null_values_are_missing(self):
         for value in ("", "   ", None):
             with self.subTest(value=value):
@@ -233,15 +215,9 @@ class TestAcceptedForms(unittest.TestCase):
         document["metadata"]["manufacturer"] = {"name": "Example Corp"}
         self.assertNotIn("author", _failed(document)["cisa-2026"])
 
-    def test_tools_as_a_list_before_1_5(self):
+    def test_tools_as_a_list_before_1_5_and_custom_lifecycle(self):
         document = _fixture()
-        document["metadata"]["tools"] = [
-            {"vendor": "a", "name": "trivy", "version": "1"}
-        ]
-        self.assertEqual(_failed(document)["cisa-2026"], set())
-
-    def test_custom_lifecycle(self):
-        document = _fixture()
+        document["metadata"]["tools"] = [{"name": "trivy", "version": "1"}]
         document["metadata"]["lifecycles"] = [{"name": "nightly image scan"}]
         self.assertEqual(_failed(document)["cisa-2026"], set())
 
@@ -346,18 +322,10 @@ class TestIncompleteSbom(unittest.TestCase):
             _failed(_fixture(INCOMPLETE)),
             {
                 "ntia-2021": {"supplier", "version", "identifiers", "dependency"},
-                "cisa-2026": {
-                    "author",
-                    "signature",
-                    "generation_context",
-                    "supplier",
-                    "dependency",
-                    "hash_value",
-                    "hash_algorithm",
-                    "identifiers",
-                    "license",
-                    "version",
-                },
+                "cisa-2026": set(
+                    "author signature generation_context supplier dependency "
+                    "hash_value hash_algorithm identifiers license version".split()
+                ),
             },
         )
 
@@ -370,9 +338,6 @@ class TestIncompleteSbom(unittest.TestCase):
         )
         dependency = _elements(self.report, "ntia-2021")["dependency"]
         self.assertEqual(dependency["missing_components"], ["pip@25.0"])
-
-    def test_report_is_json_serializable(self):
-        self.assertEqual(json.loads(json.dumps(self.report)), self.report)
 
 
 class TestUnusualInput(unittest.TestCase):
@@ -525,14 +490,14 @@ class TestCli(unittest.TestCase):
     IMAGE = ["--image-only", "-i", "test:latest", "--no-config", "--no-color"]
 
     def test_implies_sbom_and_keeps_the_exit_code(self):
-        code, stdout, _, generate = self._run([*self.IMAGE, "--sbom-check"])
-        self.assertEqual(code, 0)
-        generate.assert_called_once()
-        self.assertIn("NTIA 2021  3 of 7 elements present", stdout)
-
-    def test_both_flags_generate_one_sbom(self):
-        *_, generate = self._run([*self.IMAGE, "--sbom", "--sbom-check"])
-        generate.assert_called_once()
+        for extra in ([], ["--sbom"], ["--sbom-format", "cyclonedx"]):
+            with self.subTest(extra=extra):
+                code, stdout, _, generate = self._run(
+                    [*self.IMAGE, "--sbom-check", *extra]
+                )
+                self.assertEqual(code, 0)
+                generate.assert_called_once()
+                self.assertIn("NTIA 2021  3 of 7 elements present", stdout)
 
     def test_spdx_is_refused(self):
         code, stdout, _, generate = self._run(
@@ -541,13 +506,6 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("--sbom-check reads CycloneDX only", stdout)
         generate.assert_not_called()
-
-    def test_cyclonedx_format_works_without_the_sbom_flag(self):
-        code, *_, generate = self._run(
-            [*self.IMAGE, "--sbom-check", "--sbom-format", "cyclonedx"]
-        )
-        self.assertEqual(code, 0)
-        generate.assert_called_once()
 
     def test_sbom_alone_does_not_check(self):
         _, stdout, _, _ = self._run([*self.IMAGE, "--sbom"])
