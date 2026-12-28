@@ -586,4 +586,4 @@ class TestScoreVersion(_DockerfileTestCase):
             )
 
         self.assertLess(score(findings), score([]))
-        self.assertGreaterEqual(SCORE_VERSION, 3)
+        self.assertGreaterEqual(SCORE_VERSION, 4)

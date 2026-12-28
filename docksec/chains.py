@@ -29,14 +29,25 @@ from docksec.enums import Severity
 SENSITIVE_HOST_PREFIXES = ("/etc", "/root", "/run", "/var/run", "/proc", "/sys")
 
 # Ports whose exposure means the service speaks a protocol worth attacking
-# directly: databases, caches, brokers, admin interfaces.
+# directly: databases, caches, brokers, admin interfaces, and unauthenticated
+# AI and notebook services (Jupyter, Gradio, TensorBoard, Ray dashboard,
+# Ollama API).
 SENSITIVE_SERVICE_PORTS = {
     22: "SSH", 1433: "MSSQL", 1521: "Oracle", 2375: "Docker API",
     2376: "Docker API (TLS)", 2379: "etcd", 3306: "MySQL", 3389: "RDP",
-    5432: "PostgreSQL", 5984: "CouchDB", 6379: "Redis", 8086: "InfluxDB",
-    8500: "Consul", 9092: "Kafka", 9200: "Elasticsearch", 11211: "memcached",
-    15672: "RabbitMQ admin", 27017: "MongoDB",
+    5432: "PostgreSQL", 5984: "CouchDB", 6006: "TensorBoard",
+    6379: "Redis", 7860: "Gradio", 8086: "InfluxDB", 8265: "Ray dashboard",
+    8500: "Consul", 8888: "Jupyter", 9092: "Kafka", 9200: "Elasticsearch",
+    11211: "memcached", 11434: "Ollama API", 15672: "RabbitMQ admin",
+    27017: "MongoDB",
 }
+
+# Ports of services that have no login of their own: anyone who can reach
+# Jupyter, Gradio, TensorBoard, the Ray dashboard or Ollama can use it. A
+# credential-named environment variable next to one of them is usually a
+# third-party API key (OPENAI_API_KEY, HF_TOKEN), not a credential for the
+# service, so these ports are left out of the credential-based chains.
+UNAUTHENTICATED_SERVICE_PORTS = {6006, 7860, 8265, 8888, 11434}
 
 # Environment keys that name a credential rather than a path to one.
 CREDENTIAL_KEY_HINTS = ("password", "passwd", "secret", "token", "api_key",
@@ -274,8 +285,14 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
 
     for name, data in view.items():
         # Chain 1: a credentialed datastore reachable from outside the host.
+        # An unauthenticated service (Jupyter, Gradio, ...) is skipped: a key
+        # in its environment is a third-party API key, not a login for it.
         for port in data["sensitive_ports"]:
-            if port["public"] and data["credentials"]:
+            if (
+                port["public"]
+                and data["credentials"]
+                and port["port"] not in UNAUTHENTICATED_SERVICE_PORTS
+            ):
                 chains.append(_chain(
                     "chain-exposed-credentialed-datastore",
                     f"{port['service_type']} on '{name}' is reachable from any host "
@@ -394,7 +411,12 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             if not shared:
                 continue
             # Already covered by chain 1 when the datastore is itself public.
-            if any(p["public"] for p in target["sensitive_ports"]):
+            # An unauthenticated service is never covered by chain 1, so its
+            # ports must not hide it as a lateral target either.
+            if any(
+                p["public"] and p["port"] not in UNAUTHENTICATED_SERVICE_PORTS
+                for p in target["sensitive_ports"]
+            ):
                 continue
             network_note = (
                 "the default network, which every service joins when none is "

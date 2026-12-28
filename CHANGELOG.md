@@ -15,7 +15,7 @@ All notable changes to DockSec are documented in this file.
   `--offline` or the new `--no-eol` turns it off. Images that cannot be mapped,
   such as private or digest-only ones, are counted in the coverage notes, and a
   failed lookup is a detection gap. These findings are scored, so
-  `score_version` is now 3: a Dockerfile on an end-of-life base scores lower
+  `score_version` is now 4: a Dockerfile on an end-of-life base scores lower
   than it did for the same scanner output. (#278)
 - **`--verify-images` checks who signed your base images.** It verifies the cosign
   signature and SLSA provenance of every `FROM` image and of the `-i` image
@@ -53,6 +53,18 @@ All notable changes to DockSec are documented in this file.
 - **Added Docker Compose security rules to the website.** All 17 rules now
   have their own pages, with details on what they check, why they matter,
   examples of risky configurations, and how to fix them. (#314)
+
+- **The compose port rule now flags exposed AI and notebook services.**
+  Publishing Ollama API (11434), Jupyter (8888), TensorBoard (6006), Ray
+  dashboard (8265) or Gradio (7860) on all interfaces produces a
+  `compose-port-bound-all-interfaces` finding, and `SENSITIVE_SERVICE_PORTS`
+  names each service for chain output. These services are unauthenticated by
+  default, so a key such as `OPENAI_API_KEY` or `HF_TOKEN` beside them is not
+  treated as a credential for them and does not produce
+  `chain-exposed-credentialed-datastore`. Stacks that already publish one of
+  these ports on all interfaces get a new HIGH finding, so a `--fail-on HIGH`
+  gate may start failing; `score_version` is bumped to 3 for the same reason.
+  (#283)
 
 ### Removed
 

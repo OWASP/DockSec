@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from docksec import cli
+from docksec.chains import SENSITIVE_SERVICE_PORTS
 from docksec.compose_scanner import (
     RULE_DOC_BASE_URL,
     ComposeOrchestrator,
@@ -572,3 +573,54 @@ def test_every_spelling_of_an_option_is_found(tmp_path, setting, rule_id):
 ])
 def test_safe_options_are_not_reported(tmp_path, setting, rule_id):
     assert rule_id not in _rule_ids(tmp_path, f"{{image: 'app:1', {setting}}}")
+
+
+AI_AND_NOTEBOOK_PORTS = [6006, 7860, 8265, 8888, 11434]
+
+
+def test_sensitive_service_ports_are_all_known_to_sensitive_ports():
+    # Every port named in chains.py must also be flagged by the compose port
+    # rule, so the two lists cannot drift apart.
+    missing = set(SENSITIVE_SERVICE_PORTS) - set(ComposeScanner.SENSITIVE_PORTS)
+    assert not missing, f"missing from SENSITIVE_PORTS: {missing}"
+
+
+@pytest.mark.parametrize("port", AI_AND_NOTEBOOK_PORTS)
+def test_ai_and_notebook_ports_bound_to_all_interfaces_are_flagged(tmp_path, port):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f'services:\n  ai:\n    image: ollama/ollama:0.5.0\n    ports:\n      - "{port}:{port}"\n'
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    findings = [
+        f for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-port-bound-all-interfaces"
+    ]
+    assert len(findings) == 1
+    assert str(port) in findings[0]["Description"]
+
+
+@pytest.mark.parametrize("port", AI_AND_NOTEBOOK_PORTS)
+def test_ai_and_notebook_ports_on_localhost_are_not_flagged(tmp_path, port):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f'services:\n  ai:\n    image: ollama/ollama:0.5.0\n    ports:\n      - "127.0.0.1:{port}:{port}"\n'
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-port-bound-all-interfaces" not in ids
+
+
+def test_flagged_ports_doc_matches_sensitive_ports():
+    """The docs page spells out the flagged ports; it must match the code."""
+    docs = (
+        Path(__file__).resolve().parents[1]
+        / "docs" / "rules" / "compose-port-bound-all-interfaces.md"
+    )
+    text = docs.read_text(encoding="utf-8")
+    assert "Currently flagged ports:" in text
+    section = text.split("Currently flagged ports:", 1)[1].split("\n\n", 1)[0]
+    documented = {int(number) for number in re.findall(r"\d+", section)}
+    assert documented == set(ComposeScanner.SENSITIVE_PORTS)
