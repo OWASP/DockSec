@@ -56,7 +56,7 @@ _ASSIGN_EQ = re.compile(
 
 # YAML mapping style: KEY: value (compose dict-style environment).
 _ASSIGN_COLON = re.compile(
-    r"""^(?P<lead>\s*-?\s*)(?P<key_quote>["'])?(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?(key_quote)(?P=key_quote))(?P<sep>\s*:\s+)(?P<val>\S.*?)(?P<comment>\s+#.*)?$"""
+    r"""^(?P<lead>\s*-?\s*)(?P<key_quote>["'])?(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?(key_quote)(?P=key_quote))(?P<sep>\s*:\s+)(?P<val>"[^"]*"|'[^']*'|\S.*?)(?P<comment>\s+#.*)?$"""
 )
 
 # A quoted Compose environment list item is one complete assignment.

@@ -157,6 +157,14 @@ def test_has_url_password_reads_variables_like_compose(value, expected):
             '- "DB_PASSWORD=correct horse battery"',
             f'- "DB_PASSWORD={REDACTED}"',
         ),
+        (
+            'DB_PASSWORD: "abc # def"',
+            f"DB_PASSWORD: {REDACTED}",
+        ),
+        (
+            "DB_PASSWORD: 'abc # def'",
+            f"DB_PASSWORD: {REDACTED}",
+        ),
     ],
 )
 def test_redacts_compose_secret_edge_cases(content, expected):
