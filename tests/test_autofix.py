@@ -305,6 +305,67 @@ class TestWholeInstructions(unittest.TestCase):
                 self.assertIn("never closed", result.skipped[0]["reason"])
 
 
+class TestImageWithoutShell(unittest.TestCase):
+    """The user is created with a RUN line, which needs a shell in the image (#419)."""
+
+    END = "COPY --from=build /app /app\nENTRYPOINT [\"/app\"]\n"
+
+    def _fix(self, content):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS002"]))
+            return result, Path(path).read_text()
+
+    def test_image_without_a_shell_is_listed_for_review(self):
+        distroless = "gcr.io/distroless/static-debian12"
+        for name, (start, image) in {
+            "scratch": ("FROM scratch\n", "scratch"),
+            "distroless": (f"FROM {distroless}\n", distroless),
+            "distroless with a platform and a tag": (
+                f"FROM --platform=linux/amd64 {distroless}:nonroot AS final\n",
+                f"{distroless}:nonroot",
+            ),
+            "stage built on scratch": (
+                "FROM scratch AS base\nFROM alpine AS other\nFROM base\n", "scratch"
+            ),
+            "stage built on distroless": (
+                f"FROM {distroless} AS base\nFROM base AS next\nFROM next\n", distroless
+            ),
+            "distroless from a build argument": (
+                f"ARG BASE={distroless}\nFROM golang AS build\nFROM ${{BASE}}\n", distroless
+            ),
+        }.items():
+            with self.subTest(name):
+                content = start + self.END
+                result, after = self._fix(content)
+                self.assertEqual(after, content)
+                self.assertEqual(result.applied, [])
+                self.assertEqual([edit["rule"] for edit in result.skipped], ["DS002"])
+                self.assertIn(f"'{image}' has no shell", result.skipped[0]["reason"])
+
+    def test_only_the_image_of_the_last_stage_counts(self):
+        for name, start in {
+            "scratch in an earlier stage": "FROM scratch AS files\nFROM alpine\n",
+            "distroless in an earlier stage": (
+                "FROM gcr.io/distroless/static-debian12 AS files\nFROM alpine\n"
+            ),
+            "stage chosen by a build argument": (
+                "ARG BASE=base\nFROM alpine AS base\nFROM ${BASE}\n"
+            ),
+            "build argument without a default": "ARG BASE\nFROM ${BASE}\n",
+        }.items():
+            with self.subTest(name):
+                result, after = self._fix(start + self.END)
+                self.assertIn("USER appuser\nENTRYPOINT", after)
+                self.assertEqual(result.skipped, [])
+
+    def test_existing_user_needs_nothing(self):
+        content = "FROM scratch\nUSER 65532:65532\n" + self.END
+        result, after = self._fix(content)
+        self.assertEqual(after, content)
+        self.assertEqual(result.skipped, [])
+
+
 class TestAptNoRecommends(unittest.TestCase):
     def test_flag_is_added(self):
         lines = ["RUN apt-get update && apt-get install -y curl\n"]

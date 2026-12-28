@@ -24,7 +24,8 @@ import shutil
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
-from docksec.provenance import DockerfileError, _instructions
+from docksec.dockerfile import build_stages, final_stages, final_user
+from docksec.provenance import DockerfileError, find_base_images
 from docksec.utils import get_custom_logger
 
 logger = get_custom_logger(__name__)
@@ -42,8 +43,9 @@ APPLICABLE_EDITS = {"add_user", "apt_no_recommends", "add_to_copy"}
 #       means knowing where the project keeps secrets.
 #   DS017 / DL3059 (combine RUN layers) - rewriting shell across lines risks
 #       changing behaviour.
-#   An explicit `USER root` (DS002, DL3002) - see _explicit_root_user. Only a
-#       missing USER is added, together with the user it switches to.
+#   An explicit `USER root`, or an image without a shell (DS002, DL3002) - see
+#       _user_needs_review. Only a missing USER is added, together with the user
+#       it switches to.
 #   add_healthcheck (DS026) - only the project knows what "ready" means for its
 #       service. A generic check such as "PID 1 exists" makes the rule pass and
 #       the finding count as resolved while nothing useful is checked.
@@ -115,53 +117,38 @@ def working_tree_is_dirty(path: str) -> Optional[bool]:
         return None
 
 
-def _stages(lines: List[str]) -> List[List[Tuple[int, List[str]]]]:
-    """The build stages, each a list of ``(line index, words)`` per instruction.
-
-    Works on whole instructions: the ``CMD`` on the second line of a HEALTHCHECK
-    is not a CMD instruction. Raises DockerfileError when the file cannot be split.
-    """
-    stages: List[List[Tuple[int, List[str]]]] = [[]]
-    for number, instruction in _instructions("".join(lines)):
-        words = instruction.split()
-        if not words:  # a line with only the escape character
-            continue
-        if words[0].upper() == "FROM":
-            stages.append([])
-        stages[-1].append((number - 1, words))
-    return stages
-
-
-def _final_user(lines: List[str]) -> Optional[Tuple[int, str]]:
-    """The USER the final image runs as, with its line index, or None.
-
-    A stage without a USER line keeps the user of the stage it builds on.
-    """
-    wanted = None  # the name of the stage to look at next; None for the last stage
-    for stage in reversed(_stages(lines)):
-        # FROM [--platform=...] image [AS name]
-        origin = [word.lower() for word in stage[0][1] if not word.startswith("--")] if stage else []
-        name = origin[3] if len(origin) > 3 else ""
-        if wanted is not None and name != wanted:
-            continue
-        users = [(index, words[1]) for index, words in stage
-                 if words[0].upper() == "USER" and len(words) > 1]
-        if users:
-            return users[-1]
-        # No USER here, so continue with the stage this one is built from.
-        wanted = origin[1] if len(origin) > 1 else ""
+def _image_without_shell(lines: List[str]) -> Optional[str]:
+    """The image the final stage starts from when a RUN line cannot work in it."""
+    first_stage = final_stages(lines)[-1]
+    if not first_stage or first_stage[0][1][0].upper() != "FROM":
+        return None
+    index, words = first_stage[0]
+    written = next((word for word in words[1:] if not word.startswith("--")), "")
+    # Fills in build arguments. Leaves out scratch, so that one is as written.
+    images = {line: resolved for line, _, resolved in find_base_images("".join(lines))}
+    image = images.get(index + 1) or written
+    if image.lower() == "scratch" or "distroless" in image.lower():
+        return image
     return None
 
 
-def _explicit_root_user(lines: List[str]) -> Optional[str]:
-    """Where the final image is switched to root, or None when it is not.
+def _user_needs_review(lines: List[str]) -> Optional[str]:
+    """Why --fix cannot set the user of the final image, or None when it can.
 
-    Rewriting that line would need a user that exists in the image and can read
+    Changing `USER root` would need a user that exists in the image and can read
     and write what the service needs, which the Dockerfile alone does not tell.
+    Without a shell, the RUN line that creates the user breaks the build.
     """
-    found = _final_user(lines)
-    if found and found[1].split(":")[0].lower() in ("root", "0"):
-        return f"line {found[0] + 1} sets 'USER {found[1]}'"
+    found = final_user(lines)
+    if found:
+        if found[1].split(":")[0].lower() not in ("root", "0"):
+            return None
+        return (f"line {found[0] + 1} sets 'USER {found[1]}'; "
+                "create the user and check file permissions before switching")
+    image = _image_without_shell(lines)
+    if image:
+        return (f"'{image}' has no shell to create a user with; set a numeric one such as "
+                "'USER 65532:65532' and check file permissions")
     return None
 
 
@@ -171,10 +158,10 @@ def _add_user(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     When that stage has no CMD or ENTRYPOINT the line is appended, which is
     still correct.
     """
-    if _final_user(lines):
+    if final_user(lines):
         return lines, None
 
-    commands = [index for index, words in _stages(lines)[-1]
+    commands = [index for index, words in build_stages(lines)[-1]
                 if words[0].upper() in ("CMD", "ENTRYPOINT")]
     insert_at = commands[-1] if commands else -1
     block = [
@@ -220,7 +207,7 @@ def _add_to_copy(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     silently change what the build produces.
     """
     new_lines, touched = list(lines), []
-    for index, words in (item for stage in _stages(lines) for item in stage):
+    for index, words in (item for stage in build_stages(lines) for item in stage):
         if words[0].upper() != "ADD":
             continue
         # Options such as --chmod come before the sources.
@@ -297,17 +284,14 @@ def apply_to_dockerfile(
         if not handler:
             continue
         try:
-            root_user = _explicit_root_user(lines) if handler is _add_user else None
-            new_lines, description = (lines, None) if root_user else handler(lines)
+            reason = _user_needs_review(lines) if handler is _add_user else None
+            new_lines, description = (lines, None) if reason else handler(lines)
         except DockerfileError as exc:
             result.skipped.insert(0, {**edit, "reason": f"{exc}; fix that first"})
             continue
-        if root_user:
+        if reason:
             # First, because the output only shows the first few manual items.
-            result.skipped.insert(0, {
-                **edit,
-                "reason": f"{root_user}; create the user and check file permissions before switching",
-            })
+            result.skipped.insert(0, {**edit, "reason": reason})
             continue
         if description is None:
             # The condition was already satisfied - nothing to do, and saying

@@ -21,6 +21,8 @@ import re
 import subprocess
 from typing import Dict, List, Optional
 
+from docksec.findings import is_package_finding
+
 DETECTION = "detection"
 REMEDIATION = "remediation"
 
@@ -175,6 +177,9 @@ def build(
     epss_enabled: bool = True,
     epss_annotated: int = 0,
     epss_candidates: int = 0,
+    kev_enabled: bool = True,
+    kev_available: bool = True,
+    kev_candidates: int = 0,
 ) -> ScanCompleteness:
     """Derive the completeness record from a finished scan."""
     completeness = ScanCompleteness()
@@ -242,8 +247,7 @@ def build(
     vulnerabilities = results.get("json_data") or []
     unfixable = sum(
         1 for v in vulnerabilities
-        if str(v.get("VulnerabilityID", "")).upper().startswith("CVE-")
-        and not v.get("FixedVersion")
+        if is_package_finding(v) and not v.get("FixedVersion")
     )
     if unfixable:
         completeness.remediation_gap(
@@ -272,6 +276,13 @@ def build(
             "EPSS_UNAVAILABLE",
             "EPSS exploitation scores could not be retrieved, so findings are "
             "ranked by severity alone.",
+        )
+
+    if kev_enabled and kev_candidates and not kev_available:
+        completeness.remediation_gap(
+            "KEV_UNAVAILABLE",
+            "The CISA KEV catalog could not be retrieved and no cached copy "
+            "was available, so known-exploited CVEs are not marked Fix Now.",
         )
 
     return completeness
