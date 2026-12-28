@@ -39,8 +39,9 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--model MODEL] [--compact-output]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
                [--output-dir DIR] [--json] [--sarif] [--sbom]
-               [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
-               [--dry-run] [--force] [--no-epss] [--verify-images]
+               [--sbom-format {cyclonedx,spdx}] [--sbom-check]
+               [--offline] [--fix] [--dry-run] [--force] [--no-epss]
+               [--verify-images] [--no-kev]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
@@ -86,6 +87,9 @@ options:
   --sbom-format {cyclonedx,spdx}
                         SBOM format to write with --sbom: cyclonedx
                         (.cdx.json, default) or spdx (.spdx.json)
+  --sbom-check          Write the SBOM and report which NTIA (2021) and CISA
+                        (2026) minimum elements it is missing (implies --sbom;
+                        CycloneDX only; does not change the exit code)
   --offline             Run without network access: use the local Trivy DB (no
                         DB update) and skip AI analysis
   --fix                 Apply the safe subset of the suggested Dockerfile
@@ -102,6 +106,9 @@ options:
                         images and the -i image with cosign (needs cosign and
                         network access; also on when .docksec.yml has a
                         trust_policy)
+  --no-kev              Skip the CISA KEV known-exploited lookup (only the
+                        public feed is downloaded, nothing about the scan is
+                        sent; --offline uses the cached feed only)
   --incomplete-policy {warn,fail}
                         What to do when a scanner could not run: 'warn'
                         reports the gap and continues (default), 'fail' exits
@@ -197,6 +204,8 @@ Two more are independent of `--format`, because they target tooling:
   skip it. Feed it to Dependency-Track or any SBOM consumer.
   Add `--sbom-format spdx` to write an SPDX JSON document (`<image>.spdx.json`)
   instead. It lists packages, not vulnerabilities.
+- `--sbom-check` writes the CycloneDX SBOM and reports which NTIA and CISA minimum
+  elements it is missing. It does not read SPDX. See [SBOM check](./sbom-check).
 
 ## AI-assistant skills
 

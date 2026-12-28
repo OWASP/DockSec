@@ -220,12 +220,14 @@ def build_parser() -> argparse.ArgumentParser:
                         choices=['cyclonedx', 'spdx'],
                         help='SBOM format to write with --sbom: cyclonedx '
                              '(.cdx.json, default) or spdx (.spdx.json)')
+    parser.add_argument('--sbom-check', dest='sbom_check', action='store_true', help='Write the SBOM and report which NTIA (2021) and CISA (2026) minimum elements it is missing (implies --sbom; CycloneDX only; does not change the exit code)')
     parser.add_argument('--offline', dest='offline', action='store_true', default=None, help='Run without network access: use the local Trivy DB (no DB update) and skip AI analysis')
     parser.add_argument('--fix', dest='fix', action='store_true', help='Apply the safe subset of the suggested Dockerfile changes, keep a .bak, and re-scan to show the delta. Refuses to run on a dirty git working tree unless --force is given.')
     parser.add_argument('--dry-run', dest='dry_run', action='store_true', help='With --fix, print the diff without writing anything')
     parser.add_argument('--force', dest='force', action='store_true', help='With --fix, apply changes even when the git working tree has uncommitted changes to the target file')
     parser.add_argument('--no-epss', dest='no_epss', action='store_true', default=None, help='Skip the EPSS exploitation-likelihood lookup and rank findings by severity alone (only CVE IDs are ever sent; implied by --offline)')
     parser.add_argument('--verify-images', dest='verify_images', action='store_true', default=None, help='Verify the signatures and build provenance of the FROM images and the -i image with cosign (needs cosign and network access; also on when .docksec.yml has a trust_policy)')
+    parser.add_argument('--no-kev', dest='no_kev', action='store_true', default=None, help='Skip the CISA KEV known-exploited lookup (only the public feed is downloaded, nothing about the scan is sent; --offline uses the cached feed only)')
     parser.add_argument('--incomplete-policy', dest='incomplete_policy', choices=['warn', 'fail'], default='warn', help="What to do when a scanner could not run: 'warn' reports the gap and continues (default), 'fail' exits 3 so CI cannot pass on an incomplete scan")
     parser.add_argument('--no-redact', dest='no_redact', action='store_true', default=None, help='Do not mask secret-looking values before sending file content to the AI provider')
     parser.add_argument('--no-cache', dest='no_cache', action='store_true', default=None, help='Bypass the scan results cache and force a fresh scan')
@@ -272,6 +274,8 @@ def main() -> None:
 
     parser = build_parser()
     args = parser.parse_args()
+    if args.sbom_check:
+        args.sbom = True
 
     # Configure the terminal output layer before anything is printed.
     from docksec import output
@@ -446,6 +450,10 @@ def main() -> None:
 
     if args.sbom_format and not args.sbom:
         output.error("--sbom-format requires --sbom")
+        sys.exit(2)
+
+    if args.sbom_check and args.sbom_format == "spdx":
+        output.error("--sbom-check reads CycloneDX only; remove --sbom-format spdx")
         sys.exit(2)
 
     # --fix edits a Dockerfile in place, so it needs one. Compose changes alter
@@ -715,19 +723,46 @@ def main() -> None:
             # sent; any failure degrades to severity-only ranking and is
             # recorded as a remediation gap rather than failing the scan.
             epss_enabled = not args.no_epss and not args.offline
-            epss_candidates = sum(
+            # Counted from the CVE findings themselves, not from either
+            # signal's candidate set: EPSS and KEV each gate on this, so
+            # --no-epss (or a future EPSS candidate filter) can never
+            # silently switch KEV off for a rated CVE.
+            cve_candidates = sum(
                 1 for v in results.get("json_data", [])
                 if str(v.get("VulnerabilityID", "")).upper().startswith("CVE-")
             )
             epss_annotated = 0
-            if epss_enabled and epss_candidates:
+            if epss_enabled and cve_candidates:
                 from docksec import epss as epss_mod
                 epss_annotated = epss_mod.annotate(
                     results["json_data"], cache_dir=scanner.RESULTS_DIR, enabled=True
                 )
             results["epss_enabled"] = epss_enabled
 
-            # After EPSS, which decides which unrated findings are listed.
+            # CISA KEV, after EPSS so a known-exploited CVE is forced to
+            # Fix Now whatever its EPSS tier, and still after waivers and
+            # before scoring. Priority is not a scoring input (the
+            # calculator reads Severity and rule IDs only), so feed or
+            # cache state cannot move the score. Only the public feed is
+            # downloaded; nothing about the scan is sent. --no-kev
+            # disables it, --offline
+            # restricts it to the cached feed, and --no-epss does not imply
+            # it: confirmed exploitation is a separate signal from the
+            # EPSS prediction, so each has its own switch.
+            kev_enabled = not args.no_kev
+            kev_available = True
+            if kev_enabled and cve_candidates:
+                from docksec import kev as kev_mod
+                _kev_count, kev_available = kev_mod.annotate(
+                    results["json_data"],
+                    cache_dir=scanner.RESULTS_DIR,
+                    enabled=True,
+                    offline=bool(args.offline),
+                )
+            results["kev_enabled"] = kev_enabled
+
+            # After EPSS and KEV, which decide which unrated findings are
+            # listed: a known-exploited unrated CVE is Fix Now, so it stays.
             _filter_unrated(results, list_all=list_unrated)
 
             # Record what this scan could not determine, before anything
@@ -738,7 +773,10 @@ def main() -> None:
                 dockerfile_errors=results.get("dockerfile_scan_errors"),
                 epss_enabled=epss_enabled,
                 epss_annotated=epss_annotated,
-                epss_candidates=epss_candidates,
+                epss_candidates=cve_candidates,
+                kev_enabled=kev_enabled,
+                kev_available=kev_available,
+                kev_candidates=cve_candidates,
             )
             results["completeness"] = scan_completeness.to_dict()
 
@@ -777,18 +815,23 @@ def main() -> None:
             if args.sarif:
                 report_paths["sarif"] = _generate_sarif_report(scanner, results)
 
-            # SBOM is opt-in via --sbom. It needs a real image to inventory, so
-            # it is skipped (with a note) for compose runs and when no image was
-            # scanned.
+            # SBOM is opt-in via --sbom or --sbom-check. It needs a real image to
+            # inventory, so it is skipped (with a note) for compose runs and when
+            # no image was scanned.
             if args.sbom:
                 if run_compose_analysis or not args.image:
-                    output.warn("--sbom needs a single image (-i); skipping SBOM for this run.")
+                    sbom_flag = "--sbom-check" if args.sbom_check else "--sbom"
+                    output.warn(f"{sbom_flag} needs a single image (-i); skipping SBOM for this run.")
                 else:
                     sbom_path = _generate_sbom_report(
                         scanner, args.sbom_format or "cyclonedx"
                     )
                     if sbom_path:
                         report_paths["sbom"] = sbom_path
+                    if args.sbom_check:
+                        sbom_report = _check_sbom(output, sbom_path)
+                        if sbom_report:
+                            results["sbom_check"] = sbom_report
 
             # Run advanced scan if available and image is provided (skip for compose
             # and for --json, since Docker Scout output is not part of the payload
@@ -1097,6 +1140,20 @@ def _generate_sbom_report(scanner, sbom_format):
     return generator.generate_cyclonedx_report(sbom_json, tool_version=get_version())
 
 
+def _check_sbom(output, sbom_path):
+    """Check the written SBOM. Warns and returns None if it could not run."""
+    from docksec import sbom_check
+
+    if not sbom_path:
+        output.warn("SBOM check did not run: no SBOM was generated.")
+        return None
+    try:
+        return sbom_check.check_file(sbom_path)
+    except (OSError, ValueError) as e:
+        output.warn(f"SBOM check did not run: {e}")
+        return None
+
+
 def _print_json_results(results, scanner, report_paths):
     """Print scan results as a single JSON object to stdout.
 
@@ -1142,6 +1199,8 @@ def _print_json_results(results, scanner, report_paths):
         payload["scan_info"]["total_services"] = results.get("total_services")
     if "ai_findings" in results:
         payload["ai_analysis"] = results["ai_findings"]
+    if results.get("sbom_check"):
+        payload["sbom_check"] = results["sbom_check"]
     if report_paths:
         payload["report_files"] = {fmt: path for fmt, path in report_paths.items() if path}
 
@@ -1169,7 +1228,10 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
     output.section("Results")
     output.severity_table({**counts, "UNKNOWN": counts.get("UNKNOWN", 0) + unlisted})
     output.score(getattr(scanner, "analysis_score", None))
-    output.priority_summary(epss_mod.counts_by_priority(vulnerabilities))
+    output.priority_summary(
+        epss_mod.counts_by_priority(vulnerabilities),
+        kev_count=sum(1 for v in vulnerabilities if v.get("KEV")),
+    )
 
     # Rule-detected chains render here so they appear with or without AI. When
     # the AI pass ran it has already shown its own (richer) chain analysis, so
@@ -1191,6 +1253,7 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
         completeness_mod.coverage_notes(results, ai_ran=bool(results.get("ai_findings"))),
         gaps=gap_messages,
     )
+    output.sbom_check(results.get("sbom_check"))
 
     if report_paths:
         output.report_results(report_paths, scanner.RESULTS_DIR)

@@ -9,7 +9,7 @@ failure never costs the user their scan results.
 import unittest
 from unittest.mock import MagicMock, patch
 
-from docksec import ai_analysis
+from docksec import ai_analysis, completeness
 from docksec.utils import AIFinding, CorrelatedAnalysis, ExploitChain
 
 
@@ -122,6 +122,55 @@ class TestContextAssembly(unittest.TestCase):
         self.assertIn("No package vulnerabilities", context)
         self.assertIn("No Dockerfile misconfigurations", context)
 
+    def test_a_skipped_image_scan_is_not_reported_as_clean(self):
+        """Not checked and nothing found are different facts."""
+        results = {"json_data": [], "image_scan": {"success": True, "skipped": True}}
+        context = ai_analysis.build_context("FROM x", "Dockerfile", results)
+        self.assertIn("Not checked: no image was scanned.", context)
+        self.assertNotIn("No package vulnerabilities", context)
+
+    def test_a_clean_image_scan_is_still_reported_as_clean(self):
+        results = {
+            "json_data": [],
+            "image_scan": {"success": True, "skipped": False},
+            "completeness": {"gaps": []},
+        }
+        context = ai_analysis.build_context("FROM x", "Dockerfile", results)
+        self.assertIn("No package vulnerabilities were found.", context)
+        self.assertNotIn("Not checked", context)
+        self.assertNotIn("SCAN GAPS", context)
+
+    def test_compose_scan_does_not_claim_that_no_image_was_scanned(self):
+        """A compose scan also sets skipped when its images were clean."""
+        results = {
+            "json_data": [], "scan_mode": "compose",
+            "image_scan": {"success": True, "skipped": True},
+        }
+        context = ai_analysis.build_context("services: {}", "docker-compose file", results)
+        self.assertNotIn("Not checked", context)
+
+    def test_failed_scans_reach_the_prompt(self):
+        results = {
+            "json_data": [],
+            "dockerfile_scan_errors": ["Hadolint timed out"],
+            "image_scan": {"success": False, "skipped": False},
+        }
+        record = completeness.build(results, results["dockerfile_scan_errors"])
+        results["completeness"] = record.to_dict()
+        context = ai_analysis.build_context("FROM x", "Dockerfile", results)
+        self.assertIn("SCAN GAPS", context)
+        self.assertIn("Hadolint timed out", context)
+        self.assertIn("image vulnerability scan failed", context)
+
+    def test_a_missing_fixed_version_is_not_a_scan_gap(self):
+        results = _results()
+        results["json_data"][0]["FixedVersion"] = None
+        results["image_scan"] = {"success": True, "skipped": False}
+        results["completeness"] = completeness.build(results).to_dict()
+        self.assertTrue(results["completeness"]["gaps"])
+        context = ai_analysis.build_context("FROM x", "Dockerfile", results)
+        self.assertNotIn("SCAN GAPS", context)
+
     def test_large_finding_sets_are_bounded(self):
         """A 400-CVE image would otherwise produce a prompt that is mostly
         noise."""
@@ -137,6 +186,34 @@ class TestContextAssembly(unittest.TestCase):
         listed = context.count("- CVE-2021-")
         self.assertLessEqual(listed, ai_analysis.MAX_VULNERABILITIES_IN_CONTEXT)
         self.assertIn("further lower-severity findings not listed", context)
+
+    def test_omitted_compose_services_are_reported(self):
+        services = {f"svc{i:02d}": {"image": "nginx"} for i in range(25)}
+        context = ai_analysis.build_context(
+            "services: {}", "docker-compose file", {"json_data": []}, {"services": services}
+        )
+        self.assertEqual(
+            context.count("- service=svc"), ai_analysis.MAX_SERVICES_IN_CONTEXT
+        )
+        self.assertIn("... and 5 more services not listed", context)
+
+    def test_omitted_dockerfile_findings_are_reported(self):
+        findings = [
+            {"VulnerabilityID": f"DL{i:04d}", "Severity": "LOW",
+             "PkgName": "dockerfile", "Line": i, "Title": "t"}
+            for i in range(1, 36)
+        ]
+        context = ai_analysis.build_context("FROM x", "Dockerfile", {"json_data": findings})
+        self.assertEqual(
+            context.count("- DL"), ai_analysis.MAX_DOCKERFILE_FINDINGS_IN_CONTEXT
+        )
+        self.assertIn("... and 5 further lower-severity findings not listed", context)
+
+    def test_complete_lists_have_no_omitted_notice(self):
+        context = ai_analysis.build_context(
+            "services: {}", "docker-compose file", _results(), _compose()
+        )
+        self.assertNotIn("not listed", context)
 
     def test_most_severe_findings_are_listed_first(self):
         findings = [
@@ -188,7 +265,15 @@ class TestPromptVersioning(unittest.TestCase):
     change."""
 
     def test_prompt_version_is_set(self):
-        self.assertGreaterEqual(ai_analysis.PROMPT_VERSION, 2)
+        # v3: KEV known-exploited marker added to the vulnerability context.
+        self.assertGreaterEqual(ai_analysis.PROMPT_VERSION, 3)
+
+    def test_kev_marker_reaches_the_prompt(self):
+        results = _results()
+        results["json_data"][0]["KEV"] = True
+        results["json_data"][0]["KEVDueDate"] = "2021-12-24"
+        context = ai_analysis.build_context("FROM node:18", "Dockerfile", results)
+        self.assertIn("kev=known_exploited kev_due=2021-12-24", context)
 
     def test_system_prompt_covers_the_four_required_behaviours(self):
         prompt = ai_analysis.SYSTEM_PROMPT.upper()

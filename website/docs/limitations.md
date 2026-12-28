@@ -14,8 +14,9 @@ A finding means the vulnerable version is present in the image. It does not
 mean the vulnerable code path is reachable, or that your application calls it.
 DockSec says so in its coverage notes on every run.
 
-EPSS narrows the list to what is being exploited *somewhere*. It does not tell
-you whether it is exploitable *in your image*.
+EPSS estimates future exploitation likelihood across scored CVEs.
+It does not confirm current exploitation, rule out exploitation for
+low-scoring CVEs, or establish exploitability in your image.
 
 ## Chains cover Compose only
 
@@ -64,6 +65,12 @@ client, which by construction cannot catch a malformed real response.
 Hadolint reports `error` / `warning` / `info` / `style`. DockSec maps those to
 HIGH / MEDIUM / LOW / LOW. That is a deliberate, conservative convention, not a
 measurement, and reasonable people would map it differently.
+
+## SBOM check reads CycloneDX only
+
+`--sbom-check` does not read SPDX. It reports the minimum elements an SBOM is
+missing. It does not fill them in, and it cannot tell whether a value that is
+present is correct. See [SBOM check](./sbom-check).
 
 ## The score is exposure, not a grade
 

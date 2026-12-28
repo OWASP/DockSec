@@ -69,26 +69,25 @@ class ComposeScanner:
         if not self.data or 'services' not in self.data:
             return self.findings
 
-        
         services = self.data.get('services', {})
         if not isinstance(services, dict):
             return self.findings
 
         self.extended_services = []
         plain_service_count = 0
-        all_plain_default_network = True
+        any_service_has_networks = False
 
         for service_name, service_config in services.items():
             if not isinstance(service_config, dict):
                 continue
 
             service_line = self._get_line(service_config)
+            if 'networks' in service_config:
+                any_service_has_networks = True
 
             is_extended = 'extends' in service_config
             if not is_extended:
                 plain_service_count += 1
-                if 'networks' in service_config:
-                    all_plain_default_network = False
             else:
                 extends = service_config.get('extends')
                 note = {"service": service_name}
@@ -117,23 +116,25 @@ class ComposeScanner:
             self._check_plaintext_secret_env(service_name, service_config, service_line)
             self._check_port_bound_all_interfaces(service_name, service_config, service_line)
             self._check_disabled_security_opt(service_name, service_config, service_line)
-            if not is_extended:
+            if not is_extended or 'user' in service_config:
                 self._check_no_non_root_user(service_name, service_config, service_line)
 
             # MEDIUM checks
             self._check_env_file_secret_risk(service_name, service_config, service_line)
             if not is_extended or 'image' in service_config:
                 self._check_latest_or_untagged_image(service_name, service_config, service_line)
-            if not is_extended:
+            if not is_extended or any(k in service_config for k in ('deploy', 'mem_limit', 'cpus')):
                 self._check_no_resource_limits(service_name, service_config, service_line)
+            if not is_extended or 'read_only' in service_config:
                 self._check_writable_root_fs(service_name, service_config, service_line)
 
             # LOW checks
-            if not is_extended:
+            if not is_extended or 'security_opt' in service_config:
                 self._check_no_new_privileges(service_name, service_config, service_line)
+            if not is_extended or 'healthcheck' in service_config:
                 self._check_missing_healthcheck(service_name, service_config, service_line)
 
-        if all_plain_default_network and plain_service_count > 0:
+        if not any_service_has_networks and plain_service_count > 0:
             self._add_finding(
                 "compose-no-network-segmentation", Severity.LOW, "No Network Segmentation",
                 "All services sit on the default network with no segmentation.",
@@ -142,6 +143,7 @@ class ComposeScanner:
             )
 
         return self.findings
+
 
     def _check_socket_mount(self, service: str, config: dict, default_line: int):
         volumes = config.get('volumes', [])
