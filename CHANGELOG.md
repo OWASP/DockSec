@@ -9,7 +9,7 @@ All notable changes to DockSec are documented in this file.
 - **`--fix` no longer converts an `ADD` that `COPY` cannot replace.** `ADD ${APP_URL} /app.jar`
   became `COPY`, which cannot download, so the build failed. `ADD rootfs.txz /` was copied
   instead of unpacked. Sources with a variable, `git://` and `ssh://` sources, more archive
-  names, and options that only `ADD` has are now left alone.
+  names, and options that only `ADD` has are now left alone. (#454)
 - **`compose-plaintext-secret-env` and exploit chains now detect literal passwords in connection URLs** such as `DATABASE_URL: postgres://user:hunter2@db/app` and `REDIS_URL: redis://:hunter2@cache:6379`, reusing the URL credential pattern from `docksec/redact.py`. Variables without a literal default (`${VAR}`, `$VAR`, `${VAR:?error}`) and passwordless URLs remain unflagged, and passwords are never included in findings. (#435, #438)
 - **Exploit chains match a password in a connection URL to the service it opens.** With
   `DATABASE_URL: postgres://app:hunter2@db/app` on `worker`, the chain named `worker` instead of
