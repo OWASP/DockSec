@@ -341,6 +341,10 @@ class TestAcceptedOnlyOnce(unittest.TestCase):
             (["HIGH", "LOW"], ["LOW", "HIGH"], []),
             (["HIGH", "LOW"], ["HIGH", "HIGH"], ["HIGH"]),
             (["LOW", "HIGH"], ["MEDIUM", "CRITICAL"], ["CRITICAL"]),
+            (["HIGH"], ["UNKNOWN", "HIGH"], ["UNKNOWN"]),
+            (["HIGH", "LOW"], ["UNKNOWN", "LOW", "HIGH"], ["UNKNOWN"]),
+            (["HIGH", "LOW"], [None, "HIGH"], []),
+            (["LOW"], ["UNKNOWN", "HIGH"], ["HIGH"]),
         ]:
             with self.subTest(before=before, after=after):
                 found = self._new(

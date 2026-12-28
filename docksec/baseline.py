@@ -189,15 +189,15 @@ def new_findings(results: Dict, baseline_entries: List[str]) -> List[Dict]:
     vulnerabilities = results.get("json_data", [])
     ranks = [Severity.rank(vuln.get("Severity")) for vuln in vulnerabilities]
     known = set()
-    # The most severe first, so that a lesser finding does not use up the only
-    # entry that accepts a more severe one.
+    # The most severe first and unrated ones last, each with the lowest entry that
+    # accepts it, so that a finding never uses up an entry a more severe one needs.
     for index in sorted(range(len(vulnerabilities)), key=lambda i: -ranks[i]):
         vuln = vulnerabilities[index]
         if _version_2_fingerprint(vuln) in accepted:
             known.add(index)
             continue
         identity = fingerprint(vuln)
-        for severity in Severity.values():
+        for severity in reversed(Severity.values()):
             entry = f"{identity}|{severity}"
             if Severity.rank(severity) >= ranks[index] and accepted[entry] > 0:
                 known.add(index)
