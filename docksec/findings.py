@@ -122,15 +122,24 @@ def _finding(
 
 
 def dockerfile_has_instructions(dockerfile_path: str) -> bool:
-    """Return whether a Dockerfile has content beyond whitespace and comments."""
+    """Return whether a Dockerfile has any non-comment content."""
     try:
-        with open(dockerfile_path, "r", encoding="utf-8", errors="replace") as handle:
+        with open(
+            dockerfile_path,
+            "r",
+            encoding="utf-8",
+            errors="replace",
+        ) as handle:
             for raw_line in handle:
                 line = raw_line.strip()
                 if line and not line.startswith("#"):
                     return True
     except (OSError, UnicodeError) as exc:
-        logger.warning("Could not inspect Dockerfile %s: %s", dockerfile_path, exc)
+        logger.warning(
+            "Could not inspect Dockerfile %s: %s",
+            dockerfile_path,
+            exc,
+        )
         return True
     return False
 
@@ -142,7 +151,8 @@ def empty_dockerfile_finding(dockerfile_path: str) -> Dict:
         severity=Severity.HIGH.value,
         title="Dockerfile contains no instructions",
         description=(
-            "The Dockerfile is empty or contains only comments and whitespace, "
+            "The Dockerfile is empty or contains only "
+            "comments and whitespace, "
             "so there is no build configuration to scan."
         ),
         target=dockerfile_path,

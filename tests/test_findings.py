@@ -231,7 +231,8 @@ class TestEmptyDockerfile(unittest.TestCase):
             for name, content in (
                 ("empty", ""),
                 ("whitespace", " \n\t\n"),
-                ("comments", "# syntax=docker/dockerfile:1\n\n# no instructions\n"),
+                ("comments", "# syntax=docker/dockerfile:1\n"
+                 "\n# no instructions\n"),
             ):
                 path = Path(directory) / name
                 path.write_text(content)
@@ -249,7 +250,9 @@ class TestEmptyDockerfile(unittest.TestCase):
     def test_unreadable_dockerfile_is_left_for_scanners_to_report(self):
         from unittest.mock import patch
 
-        with patch("builtins.open", side_effect=PermissionError("read denied")):
+        with patch(
+            "builtins.open", side_effect=PermissionError("read denied")
+        ):
             self.assertTrue(dockerfile_has_instructions("Dockerfile"))
 
     def test_scan_reports_a_structured_finding_without_running_tools(self):
@@ -269,12 +272,16 @@ class TestEmptyDockerfile(unittest.TestCase):
             trivy.assert_not_called()
             self.assertEqual(errors, [])
             self.assertEqual(len(findings), 1)
-            self.assertEqual(findings[0]["VulnerabilityID"], "DOCKERFILE_EMPTY")
+            self.assertEqual(
+                findings[0]["VulnerabilityID"], "DOCKERFILE_EMPTY"
+            )
             self.assertEqual(findings[0]["Severity"], "HIGH")
 
     def test_empty_finding_uses_the_shared_finding_shape(self):
         finding = empty_dockerfile_finding("Dockerfile")
-        for key in ("VulnerabilityID", "Severity", "Title", "Target", "PkgName"):
+        for key in (
+            "VulnerabilityID", "Severity", "Title", "Target", "PkgName"
+        ):
             self.assertIn(key, finding)
 
 

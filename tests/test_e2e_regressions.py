@@ -191,7 +191,7 @@ class TestCoverageReportsScannerVersions(unittest.TestCase):
 
 
 class TestEmptyDockerfileCli(unittest.TestCase):
-    """An empty Dockerfile must reach score, report, and policy-gate outputs."""
+    """Empty Dockerfiles must reach score, reports, and the policy gate."""
 
     def test_empty_dockerfile_is_reported_scored_and_gated(self):
         import json
@@ -205,11 +205,13 @@ class TestEmptyDockerfileCli(unittest.TestCase):
                 [
                     sys.executable,
                     "-c",
-                    (
-                        "from docksec.docker_scanner import DockerSecurityScanner; "
-                        "DockerSecurityScanner._check_tools = lambda self: []; "
-                        "from docksec.cli import main; main()"
-                    ),
+                    "\n".join((
+                        "from docksec import docker_scanner",
+                        "docker_scanner.DockerSecurityScanner._check_tools = "
+                        "lambda _: []",
+                        "from docksec.cli import main",
+                        "main()",
+                    )),
                     str(dockerfile),
                     "--offline",
                     "--no-config",
