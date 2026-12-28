@@ -659,10 +659,15 @@ def test_plaintext_secret_env_detects_url_passwords(tmp_path, env_block, expecte
     [
         ("    healthcheck:\n      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost:3000/\"]\n", False),
         ("    healthcheck:\n      test: \"curl -f http://localhost:3000/\"\n", False),
+        ("    healthcheck:\n      disable: \"false\"\n      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost:3000/\"]\n", False),
         ("    healthcheck:\n      disable: true\n", True),
+        ("    healthcheck:\n      disable: \"true\"\n      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost:3000/\"]\n", True),
         ("    healthcheck:\n      interval: 10s\n", True),
         ("    healthcheck:\n      test: [\"NONE\"]\n", True),
         ("    healthcheck:\n      test: \"NONE\"\n", True),
+        ("    healthcheck:\n      test: [\"CMD\"]\n", True),
+        ("    healthcheck:\n      test: [\"CMD-SHELL\"]\n", True),
+        ("    healthcheck:\n      test: [null]\n", True),
         ("", True),
     ],
 )
@@ -796,3 +801,8 @@ def test_compose_mixed_services_and_cache_isolation(tmp_path, mocker):
         f["Target"] for f in cached_hit["json_data"] if f.get("VulnerabilityID") == "DS026"
     ]
     assert cached_targets == ["worker (Dockerfile)"]
+
+    standalone = DockerSecurityScanner(
+        str(tmp_path / "Dockerfile"), "shared-app:1.0", scan_only=True, offline=True
+    ).run_full_scan()
+    assert any(f.get("VulnerabilityID") == "DS026" for f in standalone["json_data"])

@@ -424,18 +424,33 @@ class ComposeScanner:
         return [str(path) for path in paths if path]
 
 
+def _is_healthcheck_disabled(disable: object) -> bool:
+    """Interpret Compose healthcheck.disable booleans and string literals."""
+    if isinstance(disable, bool):
+        return disable
+    if isinstance(disable, str):
+        return disable.strip().lower() in {"true", "yes", "1", "on"}
+    return bool(disable)
+
+
 def _service_defines_healthcheck(config: dict) -> bool:
     """Return True when a compose service configures an active healthcheck."""
     hc = config.get('healthcheck')
-    if not isinstance(hc, dict) or not hc or hc.get('disable'):
+    if not isinstance(hc, dict) or not hc or _is_healthcheck_disabled(hc.get('disable')):
         return False
     test = hc.get('test')
-    if not test:
-        return False
     if isinstance(test, str):
-        return test.strip().upper() != 'NONE'
-    if isinstance(test, list):
-        return str(test[0]).strip().upper() != 'NONE'
+        stripped = test.strip()
+        return bool(stripped) and stripped.upper() != 'NONE'
+    if isinstance(test, (list, tuple)):
+        if not test:
+            return False
+        first = '' if test[0] is None else str(test[0]).strip().upper()
+        if not first or first == 'NONE':
+            return False
+        if first in {'CMD', 'CMD-SHELL'}:
+            return any(item is not None and str(item).strip() for item in test[1:])
+        return True
     return False
 
 
