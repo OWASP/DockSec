@@ -246,6 +246,12 @@ class TestEmptyDockerfile(unittest.TestCase):
             path.write_text("# comment\nFROM alpine:3.20\n")
             self.assertTrue(dockerfile_has_instructions(str(path)))
 
+    def test_unreadable_dockerfile_is_left_for_scanners_to_report(self):
+        from unittest.mock import patch
+
+        with patch("builtins.open", side_effect=PermissionError("read denied")):
+            self.assertTrue(dockerfile_has_instructions("Dockerfile"))
+
     def test_scan_reports_a_structured_finding_without_running_tools(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path

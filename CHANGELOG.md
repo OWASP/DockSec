@@ -33,6 +33,13 @@ All notable changes to DockSec are documented in this file.
   have their own pages, with details on what they check, why they matter,
   examples of risky configurations, and how to fix them. (#314)
 
+### Changed
+
+- **Empty Dockerfiles no longer receive a perfect security score.** Files with
+  only whitespace or comments now produce a HIGH `DOCKERFILE_EMPTY` finding,
+  included in scoring and `--fail-on`. This changes scores for those inputs;
+  the scoring model is version 3.
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key

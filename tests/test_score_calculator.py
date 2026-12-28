@@ -277,11 +277,11 @@ class TestScoreVersion(unittest.TestCase):
 
         self.assertEqual(payload["scan_info"]["score_version"], SCORE_VERSION)
 
-    def test_score_version_is_at_least_two(self):
-        """Guards against the constant being reverted alongside the model."""
+    def test_score_version_is_three(self):
+        """Empty Dockerfile scoring changes the score for unchanged input."""
         from docksec.score_calculator import SCORE_VERSION
 
-        self.assertGreaterEqual(SCORE_VERSION, 2)
+        self.assertEqual(SCORE_VERSION, 3)
 
 
 class TestSecretFileIndirection(unittest.TestCase):
