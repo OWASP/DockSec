@@ -6,6 +6,13 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **An image scan no longer passes when Trivy fails to return its findings.**
+  DockSec runs Trivy twice per image and only looked at whether the first run
+  worked. When the second one timed out, exited with an error or returned
+  unreadable output, the image was reported as clean. This is now a detection
+  gap, so `--incomplete-policy fail` exits with 3. Failed image scans are no
+  longer cached. (#493)
+
 - **`--baseline` no longer accepts more than what was saved.** After one
   dangerous capability, host mount, published port or plaintext secret of a
   service was in the baseline, every other one in that service passed
