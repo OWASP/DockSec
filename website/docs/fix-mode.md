@@ -34,7 +34,8 @@ applied:
   which these images do not have. A numeric user such as `USER 65532:65532` works
   without that step, if it has access to the files the service needs
 - Choosing a base image version - a version bump can break a build
-- Converting an `ADD` that fetches a URL or unpacks an archive
+- Converting an `ADD` that fetches a URL or unpacks an archive, or whose source
+  contains a variable such as `${APP_URL}`, because the variable can hold either one
 - Adding a `HEALTHCHECK` (DS026) - only you know what "ready" means for your
   service, and a generic check would make the rule pass while checking nothing
   useful
