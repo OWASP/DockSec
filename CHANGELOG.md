@@ -11,6 +11,91 @@ All notable changes to DockSec are documented in this file.
   `DATABASE_URL: postgres://app:hunter2@db/app` on `worker`, the chain named `worker` instead of
   `db`. When `db` also published its port, the CRITICAL chain was missing. (#441)
 
+- **The exploit chains documentation page was corrected and completed.** The
+  page on the documentation site now lists all four chains, uses the two-service
+  lateral-movement example with the correct rule severities, and includes real
+  output from `examples/compose/docker-compose-insecure.yml`. The duplicate
+  `docs/exploit-chains.md` was removed. (#329)
+
+- **An unquoted YAML timestamp as a waiver expiration date crashed the
+  ignore-file loader.** The loader raised a TypeError when comparing it with
+  today's date. Such an entry is now skipped with the existing invalid-date
+  warning, and the other entries in the file are still loaded. (#349)
+
+- **The install hint for a missing Hadolint or Trivy named a script that does
+  not exist.** It told you to run `python setup_external_tools.py`, which failed
+  with `can't open file`. It now says `python -m docksec.setup_external_tools`.
+  The Hadolint hint also names the release asset for each architecture,
+  including `hadolint-Linux-arm64`, instead of only the x86_64 one, and asks you
+  to check the published `checksums.sha256` before putting the binary on `PATH`.
+  (#378)
+
+- **Stale links in the rule documentation now point to the right sections, and
+  the image signature rules have website pages.** Links in `docs/rules/` to the
+  configuration docs now go to `#disabling-rules` and `#waivers` on the
+  documentation site. `image-unexpected-signer` and `image-unsigned` are now
+  listed in the rules index and sidebar. (#382)
+
+- **`docksec Dockerfile --scan-only` no longer prints "No image provided for
+  scan-only mode".** The message read like a warning about a missing input,
+  although a Dockerfile-only scan is a supported mode that exits 0. The banner
+  already shows `Mode: Security Scan Only`. With `--verbose`, DockSec prints
+  `Scanning the Dockerfile only; pass -i/--image to scan an image too.` (#389)
+
+- **`compose-latest-or-untagged-image` now flags untagged images on a registry
+  with a port.** An image such as `registry:5000/app` was treated as tagged
+  because of the colon in the registry port, so no finding was reported. The
+  rule now looks for the tag only in the last path component, and images pinned
+  with a digest (`@​sha256:...`) are still not reported. (#401)
+
+- **Config discovery now stops at the repository root in Git worktrees and
+  submodules.** In those checkouts `.git` is a file, not a directory, so the
+  search for `.docksec.yml` walked past the root and could pick up an unrelated
+  config from a parent directory. Both a `.git` directory and a `.git` file now
+  end the upward search after the root itself is checked. (#418)
+
+- **`--fix` no longer adds a `RUN useradd` line to images that have no shell.**
+  When the last stage is built on `scratch` or a distroless image, the added
+  line made the Dockerfile fail to build. The file is now left unchanged and the
+  item is listed under **Needs review**, with a numeric `USER` such as `USER
+  65532:65532` as a suggestion. This also applies when the last stage builds on
+  an earlier stage, or when the image name comes from a build argument with a
+  default. Distroless images are recognised by "distroless" in the image name;
+  other images without a shell are not detected. A Dockerfile with a line that
+  holds only a backslash no longer crashes the base image lookup. (#420)
+
+- **The case studies, press page and landing-page demo no longer show scan
+  commands that DockSec rejects.** They combined `--image-only` and
+  `--scan-only`, which are incompatible. The commands now work when copied, and
+  the Dockerfile remediation steps are clearer. Historical scan results are
+  unchanged. (#374)
+
+- **Connection URLs whose password comes only from a variable are no longer
+  reported as plaintext secrets.** A value such as
+  `postgres://${DB_USER:-app}:${DB_PASSWORD}@​db/app` was flagged although it
+  holds no literal password. DockSec now resolves variables the way Compose does
+  when none is set, to their default or to nothing, so `${DB_PASSWORD:-hunter2}`
+  is still found. `compose-plaintext-secret-env` and the exploit chains give the
+  same result. (#439)
+
+- **The documentation and website no longer misdescribe EPSS scores and priority
+  tiers.** Earlier wording described EPSS probability and percentile
+  incorrectly. The README, the reading-output, limitations and about pages, the
+  case studies, the comparison page and the home page now explain the priority
+  thresholds and how a missing EPSS score is handled. The priority logic itself
+  is unchanged. (#379)
+
+- **A Compose port published on the IPv6 loopback address `[::1]` was reported
+  as exposed on all network interfaces.** The scanner compared the bracketed
+  address `[::1]` with `::1` and the two never matched. Such bindings are now
+  recognised as loopback and no longer produce a port finding. (#443)
+
+- **The AI analysis is now told when the compose service list or the Dockerfile
+  findings list was cut.** The context lists at most 20 compose services and 30
+  Dockerfile findings, and nothing said when some were left out, so a cut list
+  looked complete. It now adds a line saying how many were not listed, as the
+  CVE list already did. Complete lists get no extra line. (#448)
+
 ### Added
 
 - **`--verify-images` checks who signed your base images.** It verifies the cosign
@@ -69,6 +154,33 @@ All notable changes to DockSec are documented in this file.
   full result is under `sbom_check`. It reads CycloneDX only, and does not
   change the exit code. (#286)
 
+- **A new exploit chain, `chain-shared-volume-escalation`, detects escalation
+  through a shared volume.** It fires when an internet-facing service mounts a
+  volume writable and a service that is not exposed mounts the same named volume
+  or host path. The chain is HIGH when the second service runs as root and
+  mounts the volume writable, and CRITICAL when the second service is privileged
+  or mounts the Docker socket, even with a read-only mount. See the exploit
+  chains page for details and known limitations. (#331)
+
+- **`--export-vex FILE` writes the active ignore-file waivers as an OpenVEX
+  document.** Each CVE waiver becomes a `not_affected` statement for the image
+  or Dockerfile, with its reason as the impact statement and its expiry in the
+  status notes. Expired waivers are left out, and waivers whose id is not a CVE
+  are skipped with a warning. DockSec exits after writing the file, so no scan
+  runs. (#336)
+
+- **Added a case study of the Full Stack FastAPI Template to the website.** It
+  lists the build and scan commands, source commit, image digests and scanner
+  versions, so the scan can be reproduced. It reports 426 findings and a
+  security score of 35/100, and explains the findings and the limits of the
+  scan. (#334)
+
+- **The documentation site has a new case study of Umami, the first one for a
+  Compose stack.** It scans Umami v3.5.1 with its PostgreSQL database, the app's
+  Dockerfile and the published image. It shows an exploit chain from the public
+  app to the database and lists where DockSec got a result wrong, with the
+  commit, image digests and tool versions of the run. (#384)
+
 ### Removed
 
 - **The deprecated `--skip-ai-scoring` flag and its `skip_ai_scoring` config key
@@ -106,6 +218,12 @@ All notable changes to DockSec are documented in this file.
   from a source checkout, use `pip install .[ai]` instead of `pip install -r
   requirements.txt`. The CI guides now live on the documentation site, which
   also gains a GitHub Actions page with an example workflow. (#318)
+
+- **The README and website examples now pin the 2026.12.26 release.** The
+  container image tag, GitHub Action ref and pre-commit `rev` in the README, the
+  CI guides and the getting-started page, plus the version shown on the website,
+  moved up from 2026.12.25. Copy-pasted examples now use the latest release.
+  (#368)
 
 ### Fixed
 
