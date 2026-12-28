@@ -90,7 +90,7 @@ def test_commit_dockerfile_skips_when_identical(monkeypatch):
             return FakeResponse({"sha": "oldblobsha",
                                 "content": base64.b64encode(FIXED_DOCKERFILE.encode()).decode()})
         return FakeResponse({}, status=200)
-        
+
     monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
@@ -205,3 +205,63 @@ def test_accepts_push_context(monkeypatch):
     fp = FixPR()
     fp.check_context()
     assert fp.event_name == "push"
+
+def test_create_or_update_pr_creates_when_no_open_pr(monkeypatch):
+    calls = []
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.method, req.full_url, json.loads(req.data) if req.data else None))
+        if req.method == "GET":
+            return FakeResponse([])
+        if req.method == "POST":
+            return FakeResponse({"number": 42}, status=201)
+        raise AssertionError(f"unexpected call: {req.method} {req.full_url}")
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/widget")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    result = fp.create_or_update_pr("docksec: apply safe autofixes", "## Changes\n- DS001", "main")
+
+    gets = [c for c in calls if c[0] == "GET"]
+    assert "state=open" in gets[0][1]
+    assert "head=acme:docksec/fixes" in gets[0][1]
+
+    posts = [c for c in calls if c[0] == "POST"]
+    assert len(posts) == 1
+    payload = posts[0][2]
+    assert payload["title"] == "docksec: apply safe autofixes"
+    assert payload["head"] == "docksec/fixes"
+    assert payload["base"] == "main"
+    assert payload["body"] == "## Changes\n- DS001"
+    assert result == 42
+    assert [c for c in calls if c[0] == "PATCH"] == []
+
+def test_create_or_update_pr_updates_when_open_pr_exists(monkeypatch):
+    calls = []
+    def fake_urlopen(req, timeout=None):
+        calls.append((req.method, req.full_url, json.loads(req.data) if req.data else None))
+        if req.method == "GET":
+            return FakeResponse([{"number": 7}])
+        if req.method == "PATCH":
+            return FakeResponse({"number": 7}, status=200)
+        raise AssertionError(f"unexpected call: {req.method} {req.full_url}")
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/widget")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    body = "## Changes\n- DS001"
+    result = fp.create_or_update_pr("docksec: apply safe autofixes", body, "main")
+
+    posts = [c for c in calls if c[0] == "POST"]
+    assert posts == []
+
+    patches = [c for c in calls if c[0] == "PATCH"]
+    assert len(patches) == 1
+    assert patches[0][1].endswith("/pulls/7")
+    payload = patches[0][2]
+    assert set(payload.keys()) == {"body"}
+    assert payload["body"] == body
+    assert result == 7

@@ -153,3 +153,34 @@ class FixPR:
             {"message": message, "content": encoded, "branch": FIXES_BRANCH, "sha": body["sha"]})
 
             return True
+
+    def create_or_update_pr(self, title, body, base_branch):
+        """
+        Creates or updates PR in the ``docksec/fixes`` branch.
+
+        Args:
+            title: the title of the PR
+            body: the body of the PR
+            base_branch: the base branch of the PR
+
+        Returns:
+            int: The PR number
+        """
+        owner = self.repository.split("/")[0]
+
+        path = f"/repos/{self.repository}/pulls?state=open&head={owner}:{FIXES_BRANCH}"
+
+        status, resp = self._api("GET", path)
+
+        if resp == []:
+            status, resp = self._api("POST", f"/repos/{self.repository}/pulls",
+                    {"title": title, "head": FIXES_BRANCH, "base": base_branch, "body": body})
+
+
+            return resp["number"]
+        else:
+            pr_number = resp[0]["number"]
+            status, resp = self._api("PATCH", f"/repos/{self.repository}/pulls/{pr_number}",
+                            {"body": body})
+
+            return pr_number
