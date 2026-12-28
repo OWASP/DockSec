@@ -4,6 +4,10 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- **`compose-plaintext-secret-env` and exploit chains now detect literal passwords in connection URLs** such as `DATABASE_URL: postgres://user:hunter2@db/app` and `REDIS_URL: redis://:hunter2@cache:6379`, reusing the URL credential pattern from `docksec/redact.py`. Pure `${VAR}` placeholders and passwordless URLs remain unflagged, and passwords are never included in findings. (#435)
+
 ### Added
 
 - **`--verify-images` checks who signed your base images.** It verifies the cosign
@@ -73,6 +77,18 @@ All notable changes to DockSec are documented in this file.
 - **Added Docker Compose security rules to the website.** All 17 rules now
   have their own pages, with details on what they check, why they matter,
   examples of risky configurations, and how to fix them. (#314)
+
+- **The compose port rule now flags exposed AI and notebook services.**
+  Publishing Ollama API (11434), Jupyter (8888), TensorBoard (6006), Ray
+  dashboard (8265) or Gradio (7860) on all interfaces produces a
+  `compose-port-bound-all-interfaces` finding, and `SENSITIVE_SERVICE_PORTS`
+  names each service for chain output. These services are unauthenticated by
+  default, so a key such as `OPENAI_API_KEY` or `HF_TOKEN` beside them is not
+  treated as a credential for them and does not produce
+  `chain-exposed-credentialed-datastore`. Stacks that already publish one of
+  these ports on all interfaces get a new HIGH finding, so a `--fail-on HIGH`
+  gate may start failing; `score_version` is bumped to 3 for the same reason.
+  (#283)
 
 ### Removed
 
@@ -284,6 +300,11 @@ All notable changes to DockSec are documented in this file.
 - **Links and the demo GIF in the README were broken on the PyPI project page.**
   Relative links resolved against pypi.org, so all 9 now point at GitHub. The
   PyPI page shows the fix starting with the next release. (#326)
+
+- **Fix commands use the highest fixed version for Debian and Alpine packages.**
+  Versions such as `deb12u4` and `deb12u15`, or `r9` and `r10`, were compared as
+  text, so the command could name the older one and leave some of the findings it
+  listed unfixed. The numbers in them are now compared as numbers. (#410)
 
 ## 2026.12.26
 

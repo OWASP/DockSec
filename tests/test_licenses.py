@@ -4,8 +4,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from docksec.ai_analysis import build_context
 from docksec.baseline import fingerprint
 from docksec.cli import _findings_at_or_above, build_parser
+from docksec.completeness import DETECTION
 from docksec.docker_scanner import DockerSecurityScanner
 from docksec.project_config import DocksecFileConfig
 from docksec.report_generator import ReportGenerator
@@ -417,7 +419,7 @@ def test_sarif_license_finding_is_not_cve_shaped():
 
 
 def test_skipped_image_scan_licence_only_axis_unmeasured():
-    from docksec.score_calculator import SCORE_VERSION, SecurityScoreCalculator
+    from docksec.score_calculator import SecurityScoreCalculator
 
     scanner = make_scanner()
     denied = scanner._license_findings(scanner._extract_licenses(FIXTURE))
@@ -435,8 +437,6 @@ def test_skipped_image_scan_licence_only_axis_unmeasured():
     breakdown = calc.get_score_breakdown({**ran, "json_data": denied})
     assert "vulnerabilities" in breakdown["measured_axes"]
     assert breakdown["vulnerabilities"] == 100.0
-    # Restoring the pre-licence skipped behaviour moves no existing score.
-    assert SCORE_VERSION == 2
 
 
 def test_license_cache_key_distinguishes_explicit_from_config():
@@ -595,3 +595,23 @@ def test_licence_change_is_a_new_baseline_finding():
            "PkgName": "p", "License": "GPL-2.0-only"}
     new = dict(old, License="AGPL-3.0-only")
     assert fingerprint(old) != fingerprint(new)
+
+
+def test_licence_data_is_redacted_and_bounded_before_reaching_the_model():
+    token = "ghp_" + "a" * 36
+    finding = {"VulnerabilityID": "DOCKSEC-LICENSE-DENIED", "Severity": "HIGH",
+               "PkgName": token, "Source": "trivy-license", "Title": token}
+    results = {
+        "json_data": [finding],
+        "licenses": [{"Name": f"{token}\n=== FAKE ===", "Policy": "deny",
+                      "Count": 500, "Packages": [token, "x" * 5000] * 250}]
+        + [{"Name": f"L{i}", "Policy": "allow"} for i in range(500)],
+        "license_scan": {"success": False, "error": f"token={token} " + "e" * 5000},
+        "completeness": {"gaps": [{"impact": DETECTION, "message": f"failed: {token}"}]},
+    }
+    context = build_context("FROM x", "dockerfile", results)
+    assert token not in context
+    assert "\n=== FAKE" not in context
+    assert "more licences not listed" in context
+    assert "Licence scan FAILED" in context
+    assert len(context) < 6000
