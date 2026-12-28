@@ -28,7 +28,7 @@ import posixpath
 import re
 import shlex
 import subprocess
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from docksec import output as ui
 from docksec.enums import Severity
@@ -121,6 +121,20 @@ def _finding(
         "Line": line,
         "Source": source,
     }
+
+
+def is_package_finding(finding: Dict) -> bool:
+    """Whether Trivy found this in a package, rather than a rule in a file.
+
+    The ID does not tell: Trivy also reports GHSA- and GMS- IDs for
+    vulnerabilities without a CVE. Nor does the name alone: npm has a package
+    called docker-compose, but only a rule finding has no installed version.
+    """
+    is_file_rule = (
+        finding.get("PkgName") in ("dockerfile", "docker-compose")
+        and finding.get("InstalledVersion", "N/A") == "N/A"
+    )
+    return not is_file_rule and finding.get("Source") != "cosign"
 
 
 def parse_hadolint_json(raw: str, target: str) -> List[Dict]:
@@ -1527,7 +1541,9 @@ def deduplicate_ai_findings(
 
 
 def scan_dockerfile_findings(
-    dockerfile_path: str, offline: bool = False
+    dockerfile_path: str,
+    offline: bool = False,
+    ignored_ids: Optional[Iterable[str]] = None,
 ) -> Tuple[List[Dict], List[str]]:
     """Run both Dockerfile scanners and return ``(findings, errors)``.
 
@@ -1561,6 +1577,10 @@ def scan_dockerfile_findings(
         logger.debug(
             f"Dropped {ai_dropped} AI Dockerfile finding(s) duplicated by Trivy/Hadolint"
         )
+    if ignored_ids:
+        excluded = set(ignored_ids)
+        findings = [f for f in findings if f.get("VulnerabilityID") not in excluded]
+
     findings.sort(
         key=lambda f: (-Severity.rank(f.get("Severity")), f.get("Line") or 0,
                        f.get("VulnerabilityID") or "")

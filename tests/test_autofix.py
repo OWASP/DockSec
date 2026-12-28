@@ -4,13 +4,16 @@ A tool that edits someone's Dockerfile has to be conservative in a way that is
 verifiable, so most of what is asserted here is what --fix refuses to do.
 """
 
+import argparse
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from docksec import autofix
+from docksec.cli import _apply_autofix
 from docksec.remediation import build_plan
 
 
@@ -42,15 +45,6 @@ class TestAddUser(unittest.TestCase):
         self.assertLess(joined.index("USER appuser"), joined.index("CMD"))
         self.assertIsNotNone(description)
 
-    def test_explicit_root_is_replaced_not_appended(self):
-        """Adding a second USER line below `USER root` would work, but leaves a
-        confusing file."""
-        lines = ["FROM alpine\n", "USER root\n", "CMD [\"app\"]\n"]
-        result, _ = autofix._add_user(lines)
-        joined = "".join(result)
-        self.assertNotIn("USER root", joined)
-        self.assertEqual(joined.count("USER "), 1)
-
     def test_existing_non_root_user_is_left_alone(self):
         lines = ["FROM alpine\n", "USER node\n", "CMD [\"app\"]\n"]
         result, description = autofix._add_user(lines)
@@ -64,25 +58,312 @@ class TestAddUser(unittest.TestCase):
         self.assertIsNotNone(description)
 
 
-class TestAddHealthcheck(unittest.TestCase):
-    def test_healthcheck_is_inserted_before_cmd(self):
-        lines = ["FROM alpine\n", "CMD [\"app\"]\n"]
-        result, _ = autofix._add_healthcheck(lines)
-        joined = "".join(result)
-        self.assertIn("HEALTHCHECK", joined)
-        self.assertLess(joined.index("HEALTHCHECK"), joined.index("CMD ["))
+class TestExplicitRootUser(unittest.TestCase):
+    """Switching an explicit `USER root` to a user the image does not have
+    builds, but the container cannot start, so the line is left alone (#356)."""
+
+    def _fix(self, content, dry_run=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS002"]), dry_run=dry_run)
+            return result, Path(path).read_text()
+
+    def test_explicit_root_is_left_alone_and_listed_for_review(self):
+        for user in ("root", "0", "root:root", "0:0"):
+            for dry_run in (False, True):
+                with self.subTest(user=user, dry_run=dry_run):
+                    content = f"FROM alpine\nUSER {user}\nCMD [\"app\"]\n"
+                    result, after = self._fix(content, dry_run)
+                    self.assertEqual(result.applied, [])
+                    self.assertEqual(result.new_content, content)
+                    self.assertEqual(after, content)
+                    self.assertEqual([edit["rule"] for edit in result.skipped], ["DS002"])
+                    self.assertIn(f"line 2 sets 'USER {user}'", result.skipped[0]["reason"])
+
+    def test_root_after_a_non_root_user_is_listed_for_review(self):
+        content = "FROM alpine\nUSER node\nUSER root\nCMD [\"app\"]\n"
+        result, after = self._fix(content)
+        self.assertEqual(after, content)
+        self.assertIn("line 3", result.skipped[0]["reason"])
+
+    def test_non_root_runtime_user_needs_nothing(self):
+        for name, content in {
+            "root in an earlier stage": (
+                "FROM golang AS build\nUSER root\nRUN make\n"
+                "FROM alpine\nUSER node\nCMD [\"app\"]\n"
+            ),
+            "root for one step": "FROM alpine\nUSER root\nRUN make\nUSER node\nCMD [\"app\"]\n",
+        }.items():
+            with self.subTest(name):
+                result, after = self._fix(content)
+                self.assertEqual(after, content)
+                self.assertEqual(result.applied, [])
+                self.assertEqual(result.skipped, [])
+
+
+class TestFixCommand(unittest.TestCase):
+    """What --fix tells the user when `USER root` stays in place."""
+
+    def _run(self, content, rules):
+        output = MagicMock()
+
+        def scan(path, offline=False):
+            text = Path(path).read_text()
+            return [rule for rule, line in rules.items() if line in text], []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args = argparse.Namespace(
+                dockerfile=_write(tmp, content), dry_run=False, force=True, offline=True
+            )
+            findings = [
+                {"VulnerabilityID": rule, "PkgName": "dockerfile", "Severity": "HIGH",
+                 "Line": 1, "Target": args.dockerfile, "Title": rule}
+                for rule in rules
+            ]
+            results = {"json_data": findings, "dockerfile_findings": findings}
+            with patch("docksec.findings.scan_dockerfile_findings", side_effect=scan):
+                changed = _apply_autofix(output, args, results)
+        return changed, output
+
+    def test_root_user_alone_is_a_manual_item(self):
+        changed, output = self._run(
+            "FROM alpine\nUSER root\nCMD [\"app\"]\n", {"DS002": "USER root"}
+        )
+        self.assertIsNone(changed)
+        output.fix_diff.assert_not_called()
+        self.assertNotIn("already in place", output.info.call_args.args[0])
+        self.assertIn("line 2 sets 'USER root'", output.detail.call_args.args[0])
+
+    def test_rescan_still_counts_the_root_user(self):
+        changed, output = self._run(
+            "FROM alpine\nADD ./app /app\nUSER root\nCMD [\"/app\"]\n",
+            {"DS002": "USER root", "DL3020": "ADD "},
+        )
+        self.assertTrue(changed)
+        shown = output.fix_diff.call_args
+        self.assertEqual((shown.kwargs["before"], shown.kwargs["after"]), (2, 1))
+        self.assertEqual([edit["rule"] for edit in shown.args[1]], ["DL3020"])
+        self.assertEqual([edit["rule"] for edit in shown.args[2]], ["DS002"])
+
+
+class TestHealthcheckIsNotApplied(unittest.TestCase):
+    """DockSec cannot know what this service considers healthy. A generic
+    HEALTHCHECK would make DS026 pass while checking nothing useful, so the
+    rule stays a manual item instead (#360)."""
+
+    NO_HEALTHCHECK = "FROM alpine:3.20\nCMD [\"sleep\", \"infinity\"]\n"
+
+    def test_ds026_is_listed_for_review_not_applied(self):
+        applicable, needs_review = autofix.plan_edits(_plan(["DS026"]))
+        self.assertEqual(applicable, [])
+        self.assertEqual([edit["rule"] for edit in needs_review], ["DS026"])
+        self.assertIn("ready", needs_review[0]["reason"])
+
+    def test_fix_does_not_add_a_healthcheck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, self.NO_HEALTHCHECK)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS026"]))
+            self.assertEqual(result.applied, [])
+            self.assertFalse(result.changed)
+            self.assertEqual(Path(path).read_text(), self.NO_HEALTHCHECK)
+            self.assertIsNone(result.backup_path)
+            self.assertIn("DS026", [edit["rule"] for edit in result.skipped])
+
+    def test_dry_run_does_not_add_a_healthcheck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, self.NO_HEALTHCHECK)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS026"]), dry_run=True)
+            self.assertEqual(result.applied, [])
+            self.assertNotIn("HEALTHCHECK", result.new_content)
+            self.assertEqual(result.diff(), "")
 
     def test_existing_healthcheck_is_left_alone(self):
-        lines = ["FROM alpine\n", "HEALTHCHECK CMD true\n", "CMD [\"app\"]\n"]
-        result, description = autofix._add_healthcheck(lines)
-        self.assertEqual(result, lines)
-        self.assertIsNone(description)
+        content = (
+            "FROM alpine:3.20\n"
+            "HEALTHCHECK CMD wget -qO- http://localhost:8080/health || exit 1\n"
+            "CMD [\"app\"]\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS002", "DS026"]))
+            self.assertEqual([edit["edit_kind"] for edit in result.applied], ["add_user"])
+            new_content = Path(path).read_text()
+            self.assertEqual(new_content.count("HEALTHCHECK"), 1)
+            self.assertIn("http://localhost:8080/health", new_content)
 
-    def test_inserted_healthcheck_tells_the_user_to_replace_it(self):
-        """DockSec cannot know what this service considers healthy, so the
-        placeholder must say so rather than look authoritative."""
-        result, _ = autofix._add_healthcheck(["FROM alpine\n", "CMD [\"app\"]\n"])
-        self.assertIn("replace this", "".join(result).lower())
+
+class TestWholeInstructions(unittest.TestCase):
+    """--fix used to look at single lines, so it could edit the wrong place (#406)."""
+
+    def _fix(self, content, rule="DS002"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan([rule]))
+            return result, Path(path).read_text()
+
+    def test_multi_line_healthcheck_is_not_split(self):
+        healthcheck = "HEALTHCHECK --interval=30s \\\n  CMD python -c \"print('ok')\"\n"
+        content = f"FROM python:3.12-slim\nCMD [\"python\", \"/app.py\"]\n{healthcheck}"
+        _, after = self._fix(content)
+        self.assertIn(healthcheck, after)
+        self.assertLess(after.index("USER appuser"), after.index("CMD [\"python\""))
+
+    def test_user_goes_into_the_last_stage(self):
+        for name, first_stage in {
+            "CMD in an earlier stage": "FROM node:22 AS dev\nCMD [\"npm\", \"start\"]\n",
+            "USER in an earlier stage": "FROM node:22 AS dev\nUSER node\n",
+            "USER root in an earlier stage": "FROM node:22 AS dev\nUSER root\n",
+        }.items():
+            with self.subTest(name):
+                result, after = self._fix(f"{first_stage}FROM nginx:1.27\nCOPY site /site\n")
+                self.assertTrue(after.startswith(first_stage + "FROM nginx:1.27\n"))
+                self.assertIn("USER appuser", after)
+                self.assertEqual(result.skipped, [])
+
+    def test_user_inherited_from_an_earlier_stage_counts(self):
+        """`FROM base` keeps the user of `base`, which may not be able to run useradd."""
+        stages = "FROM node:22 AS Base\nUSER {}\nFROM alpine AS other\nFROM base\nCMD [\"app\"]\n"
+        result, after = self._fix(stages.format("node"))
+        self.assertEqual(after, stages.format("node"))
+        self.assertEqual(result.skipped, [])
+
+        result, after = self._fix(stages.format("root"))
+        self.assertEqual(after, stages.format("root"))
+        self.assertIn("line 2 sets 'USER root'", result.skipped[0]["reason"])
+
+    def test_add_with_an_option_before_a_url_is_left_alone(self):
+        remote = "ADD --chmod=755 https://example.com/tool /usr/bin/tool\n"
+        _, after = self._fix(f"FROM alpine\nADD --chown=1:1 app.sh /app.sh\n{remote}", "DL3020")
+        self.assertEqual(after, f"FROM alpine\nCOPY --chown=1:1 app.sh /app.sh\n{remote}")
+
+    def test_add_with_a_url_on_the_next_line_is_left_alone(self):
+        content = "FROM alpine\nADD \\\n  https://example.com/tool /usr/bin/tool\n"
+        _, after = self._fix(content, "DL3020")
+        self.assertEqual(after, content)
+
+    def test_line_with_only_a_backslash_does_not_crash(self):
+        _, after = self._fix("FROM alpine\nCMD [\"app\"]\n\\\n")
+        self.assertLess(after.index("USER appuser"), after.index("CMD"))
+
+    def test_user_is_found_through_a_chain_of_stages(self):
+        """The last stage builds on b, and b on a. The stage between them does not count."""
+        content = (
+            "FROM alpine AS a\nUSER {}\nFROM a AS b\nRUN make\n"
+            "FROM debian AS other\nUSER {}\nFROM b\nCMD [\"app\"]\n"
+        )
+        _, after = self._fix(content.format("node", "root"))
+        self.assertEqual(after, content.format("node", "root"))
+
+        result, _ = self._fix(content.format("root", "node"))
+        self.assertIn("line 2 sets 'USER root'", result.skipped[0]["reason"])
+
+    def test_edits_land_on_the_right_line(self):
+        """Comments and blank lines inside an instruction and heredoc bodies are
+        not instructions, but they still count as lines of the file."""
+        before_target = {
+            "comment in a continued instruction": "RUN one \\\n  # CMD in a comment\n  && two\n",
+            "blank line in a continued instruction": "RUN one \\\n\n  && two\n",
+            "heredoc body": "RUN <<EOF\nADD ./x /x\nCMD z\nEOF\n",
+            "all of them": "RUN one \\\n  # note\n\n  && two\n\n# note\nCOPY <<A <<B /etc/\nCMD a\nA\nADD b /b\nB\n",
+        }
+        for name, text in before_target.items():
+            start = f"FROM alpine\n{text}"
+            with self.subTest(name, edit="add_user"):
+                _, after = self._fix(f"{start}CMD [\"app\"]\n")
+                user = (
+                    "# Added by docksec --fix: run as a non-root user\n"
+                    "RUN useradd --create-home --shell /bin/false appuser || "
+                    "adduser -D -s /bin/false appuser\nUSER appuser\n"
+                )
+                self.assertEqual(after, f"{start}{user}CMD [\"app\"]\n")
+            with self.subTest(name, edit="add_to_copy"):
+                result, after = self._fix(f"{start}ADD ./app /app\nCMD [\"app\"]\n", "DL3020")
+                self.assertEqual(after, f"{start}COPY ./app /app\nCMD [\"app\"]\n")
+                line = start.count("\n") + 1
+                self.assertEqual(
+                    result.applied[0]["description"], f"converted ADD to COPY on line(s) {line}"
+                )
+
+    def test_only_the_add_keyword_is_replaced(self):
+        for before, expected in {
+            "  add ./add /add\n": "  COPY ./add /add\n",
+            "# add the app\nADD --chown=add:add ./add /add\n":
+                "# add the app\nCOPY --chown=add:add ./add /add\n",
+            "\\\nADD ./app /app\n": "\\\nADD ./app /app\n",
+        }.items():
+            with self.subTest(before):
+                result, after = self._fix("FROM alpine\n" + before, "DL3020")
+                self.assertEqual(after, "FROM alpine\n" + expected)
+                self.assertEqual(bool(result.applied), before != expected)
+
+    def test_unclosed_heredoc_is_listed_for_review(self):
+        content = "FROM alpine\nRUN <<EOF\necho hi\n"
+        for rule in ("DS002", "DL3020"):
+            with self.subTest(rule):
+                result, after = self._fix(content, rule)
+                self.assertEqual(after, content)
+                self.assertIn("never closed", result.skipped[0]["reason"])
+
+
+class TestImageWithoutShell(unittest.TestCase):
+    """The user is created with a RUN line, which needs a shell in the image (#419)."""
+
+    END = "COPY --from=build /app /app\nENTRYPOINT [\"/app\"]\n"
+
+    def _fix(self, content):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS002"]))
+            return result, Path(path).read_text()
+
+    def test_image_without_a_shell_is_listed_for_review(self):
+        distroless = "gcr.io/distroless/static-debian12"
+        for name, (start, image) in {
+            "scratch": ("FROM scratch\n", "scratch"),
+            "distroless": (f"FROM {distroless}\n", distroless),
+            "distroless with a platform and a tag": (
+                f"FROM --platform=linux/amd64 {distroless}:nonroot AS final\n",
+                f"{distroless}:nonroot",
+            ),
+            "stage built on scratch": (
+                "FROM scratch AS base\nFROM alpine AS other\nFROM base\n", "scratch"
+            ),
+            "stage built on distroless": (
+                f"FROM {distroless} AS base\nFROM base AS next\nFROM next\n", distroless
+            ),
+            "distroless from a build argument": (
+                f"ARG BASE={distroless}\nFROM golang AS build\nFROM ${{BASE}}\n", distroless
+            ),
+        }.items():
+            with self.subTest(name):
+                content = start + self.END
+                result, after = self._fix(content)
+                self.assertEqual(after, content)
+                self.assertEqual(result.applied, [])
+                self.assertEqual([edit["rule"] for edit in result.skipped], ["DS002"])
+                self.assertIn(f"'{image}' has no shell", result.skipped[0]["reason"])
+
+    def test_only_the_image_of_the_last_stage_counts(self):
+        for name, start in {
+            "scratch in an earlier stage": "FROM scratch AS files\nFROM alpine\n",
+            "distroless in an earlier stage": (
+                "FROM gcr.io/distroless/static-debian12 AS files\nFROM alpine\n"
+            ),
+            "stage chosen by a build argument": (
+                "ARG BASE=base\nFROM alpine AS base\nFROM ${BASE}\n"
+            ),
+            "build argument without a default": "ARG BASE\nFROM ${BASE}\n",
+        }.items():
+            with self.subTest(name):
+                result, after = self._fix(start + self.END)
+                self.assertIn("USER appuser\nENTRYPOINT", after)
+                self.assertEqual(result.skipped, [])
+
+    def test_existing_user_needs_nothing(self):
+        content = "FROM scratch\nUSER 65532:65532\n" + self.END
+        result, after = self._fix(content)
+        self.assertEqual(after, content)
+        self.assertEqual(result.skipped, [])
 
 
 class TestAptNoRecommends(unittest.TestCase):
@@ -183,7 +464,7 @@ class TestApplyToDockerfile(unittest.TestCase):
             self.assertEqual(Path(result.backup_path).read_text(), self.CONTENT)
 
     def test_applying_twice_is_a_no_op(self):
-        """Re-running must not stack duplicate USER or HEALTHCHECK lines."""
+        """Re-running must not stack duplicate USER lines."""
         with tempfile.TemporaryDirectory() as tmp:
             path = _write(tmp, self.CONTENT)
             autofix.apply_to_dockerfile(path, _plan(["DS002", "DS026"]))
@@ -204,7 +485,7 @@ class TestApplyToDockerfile(unittest.TestCase):
     def test_diff_is_a_readable_unified_diff(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = _write(tmp, self.CONTENT)
-            result = autofix.apply_to_dockerfile(path, _plan(["DS002"]), dry_run=True)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS029"]), dry_run=True)
             diff = result.diff("Dockerfile")
             self.assertIn("--- a/Dockerfile", diff)
             self.assertIn("+++ b/Dockerfile", diff)

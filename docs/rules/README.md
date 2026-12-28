@@ -6,8 +6,8 @@ Every Docker Compose, Dockerfile AI, and image signature rule DockSec applies, w
 reasonably keep the pattern it flags.
 
 Each rule ID is stable and can be used to suppress a finding, either permanently with
-[`rules.disabled`](../../README.md#disabling-rules) or per-finding with an auditable
-[waiver](../../README.md#ignoring-findings-waivers).
+[`rules.disabled`](https://owasp.github.io/DockSec/docs/configuration#disabling-rules) or per-finding with an auditable
+[waiver](https://owasp.github.io/DockSec/docs/configuration#waivers).
 
 Several of these rules also combine into [exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains) - cases where two
 findings that look minor individually form one exploitable path.
@@ -31,7 +31,7 @@ findings that look minor individually form one exploitable path.
 | [`compose-plaintext-secret-env`](compose-plaintext-secret-env.md) | HIGH | An `environment` entry whose key names a credential carries a literal value. |
 | [`compose-port-bound-all-interfaces`](compose-port-bound-all-interfaces.md) | HIGH | A database, cache, broker, or admin port is published with no host IP, so it binds 0.0.0.0. |
 | [`compose-privileged`](compose-privileged.md) | CRITICAL | A service sets `privileged: true`. |
-| [`compose-sensitive-host-mount`](compose-sensitive-host-mount.md) | CRITICAL | A service bind-mounts `/`, `/etc`, `/root`, `/var/run`, `/proc`, or `/sys`. |
+| [`compose-sensitive-host-mount`](compose-sensitive-host-mount.md) | CRITICAL | A service bind-mounts `/`, `/etc`, `/root`, `/run`, `/var/run`, `/proc`, or `/sys`. |
 | [`compose-writable-root-fs`](compose-writable-root-fs.md) | LOW | A service does not set `read_only: true`. |
 
 ## Dockerfile AI model serving rules

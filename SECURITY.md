@@ -2,13 +2,11 @@
 
 ## Supported Versions
 
-We release patches for security vulnerabilities in the following versions:
+DockSec uses calendar versioning (YYYY.MM.DD).
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 0.0.19  | :white_check_mark: |
-| 0.0.18  | :white_check_mark: |
-| < 0.0.18| :x:                |
+Only the latest released version receives security fixes.
+Users running older versions should upgrade to the latest
+release to receive security updates.
 
 ## Reporting a Vulnerability
 

@@ -38,7 +38,7 @@ follows the same shape.
 ## Where DockSec is the better choice
 
 - **The finding list has outgrown your ability to triage it.** Grype will tell
-  you about 2,200 findings; it will not tell you which nine to fix today.
+  you about 2,200 findings; it will not tell you which CVEs DockSec ranked in its Fix Now tier.
 - **You scan Compose stacks** rather than individual images.
 - **You want the Dockerfile analysed too**, not just the built image.
 - **You want to know what the scan could not check.**

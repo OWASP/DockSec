@@ -19,10 +19,11 @@ the shape of the result is what these studies are about.
 
 | Study | Image | Findings | The point |
 | --- | --- | --- | --- |
-| [1](/docs/case-studies/node-18) | `node:18` | 2,200 | Triage: 9 CVEs deserve attention today, not 2,200 |
+| [1](/docs/case-studies/node-18) | `node:18` | 2,200 | Triage: 9 distinct CVEs in the Fix Now tier |
 | [2](/docs/case-studies/python-slim) | `python:3.12-slim` | 44 | A well-maintained image with nothing you can fix |
 | [3](/docs/case-studies/nginx-alpine) | `nginx:1.31.6-alpine` | 0 | What a clean result looks like, and what it does not prove |
 | [4](/docs/case-studies/fastapi-template) | Full Stack FastAPI Template | 426 | Dockerfile findings need deployment context |
+| [5](/docs/case-studies/umami) | Umami with PostgreSQL (compose) | 86 | Two services form a chain that neither shows on its own |
 
 ## Why these examples
 
@@ -36,3 +37,4 @@ different response:
   what the scan did *not* check.
 
 - **Deployment context** (FastAPI template) - interpreting Dockerfile findings alongside application configuration.
+- **A stack** (Umami) - what a compose scan adds, and where its advice needs a second look.
