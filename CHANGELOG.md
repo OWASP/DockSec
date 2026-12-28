@@ -109,6 +109,13 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The configuration score reads the final `USER` and the real base images.**
+  A Dockerfile that used `USER root` to install packages and then `USER app` lost
+  25 points as if it ran as root, while `USER 0:0`, or a `USER` only in a build
+  stage, lost none. `FROM scratch` and `FROM` an earlier stage no longer count as
+  an untagged image, and an untagged image with `AS name` now does. Scores can
+  change, so `score_version` is now 4. (#429)
+
 - **The default OpenAI model is now `gpt-6-luna`, replacing `gpt-4o`.** OpenAI
   shuts down `gpt-4o` on 14 January 2027. DockSec keeps any model you chose
   yourself with `--model`, `LLM_MODEL` or `.docksec.yml`, so change it if that is
