@@ -24,6 +24,13 @@ Exploit chain detection reasons over a Docker Compose topology. It does not
 cover Kubernetes manifests, Helm charts, or chains spanning a Dockerfile and a
 Compose file. A single-service Compose file has no cross-service chain to find.
 
+## Included Compose files are not scanned
+
+`--compose` reads only the file you give it. Files pulled in by a top-level
+`include:` are not scanned; they are reported as a detection gap that names
+them. The default policy only warns, so add `--incomplete-policy fail` to exit
+`3` in CI.
+
 ## Offline mode has a precondition
 
 `--offline` uses the Trivy database already on disk and skips the update. There

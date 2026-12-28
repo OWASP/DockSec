@@ -21,13 +21,20 @@ Security Score  28.6 / 100   POOR
 
 The score is deterministic and versioned (`score_version` in `--json`). The
 same inputs always produce the same number, because a score that drifts between
-identical runs cannot be defended in a CI gate or a compliance review.
+identical runs cannot be defended in a CI gate or a compliance review. Priority
+tiers are not a scoring input: EPSS and KEV annotation change the fix order
+below, never the score, so whether the KEV feed was reachable or served from
+cache cannot move the number.
 
 Read it as **exposure**, not as a grade on your work.
 
 ## Priority
 
-The EPSS tiers help determine which findings to prioritise.
+The priority tiers help determine which findings to prioritise.
+A CVE in CISA's KEV catalog of known-exploited vulnerabilities is always
+`Fix Now`, whatever its severity or EPSS score, and is marked `KEV` with
+its CISA due date in the fix plan and reports. For other findings, DockSec
+combines severity with EPSS.
 
 According to the [FIRST EPSS FAQ](https://www.first.org/epss/faq),
 the probability estimates the chance of observing exploitation activity
@@ -46,13 +53,15 @@ Priority
 
 | Tier | Meaning |
 | --- | --- |
-| `Fix Now` | CRITICAL or HIGH severity, EPSS percentile at least 0.90 |
-| `Fix Soon` | CRITICAL or HIGH severity, EPSS percentile below 0.90 |
-| `Monitor` | Other severities or unrated, EPSS percentile at least 0.90 |
-| `Low Priority` | Other severities or unrated, EPSS percentile below 0.90 |
+| `Fix Now` | Marked KEV, **or** CRITICAL or HIGH severity with EPSS percentile at least 0.90 |
+| `Fix Soon` | Not marked KEV; CRITICAL or HIGH severity, EPSS percentile below 0.90 |
+| `Monitor` | Not marked KEV; other severities or unrated, EPSS percentile at least 0.90 |
+| `Low Priority` | Not marked KEV; other severities or unrated, EPSS percentile below 0.90 |
 
-A finding with no EPSS data is left untiered rather than assigned an optimistic
-one - missing data is not evidence of low risk.
+Unless marked KEV, a finding with no EPSS data is left untiered rather than
+assigned an optimistic tier - missing data is not evidence of low risk.
+`--no-kev` turns the KEV lookup off; `--offline` uses the cached KEV feed
+only, and if no cached copy exists the gap is recorded in Coverage.
 
 ## Unrated findings
 
@@ -64,12 +73,14 @@ are.
 
 | Unrated finding | Default | With `UNKNOWN` in `--severity` |
 | --- | --- | --- |
-| EPSS percentile at least 0.90 | Listed as `Monitor` | Listed as `Monitor` |
-| EPSS percentile below 0.90 | Counted | Listed as `Low Priority` |
-| No EPSS score | Counted | Listed without a tier |
+| Marked KEV (any EPSS score or no score) | Listed as `Fix Now` | Listed as `Fix Now` |
+| Not marked KEV; EPSS percentile at least 0.90 | Listed as `Monitor` | Listed as `Monitor` |
+| Not marked KEV; EPSS percentile below 0.90 | Counted | Listed as `Low Priority` |
+| Not marked KEV; no EPSS score | Counted | Listed without a tier |
 
-With `--no-epss` or `--offline` there are no EPSS scores, so by default every
-unrated finding is only counted. To list them all:
+With `--no-epss` or `--offline` there are no EPSS scores, so by default
+unrated findings are only counted unless marked KEV. KEV is independent
+of EPSS, and offline runs can still use a cached KEV catalog. To list them all:
 
 ```bash
 docksec --image-only -i myapp:latest --severity CRITICAL,HIGH,UNKNOWN
@@ -93,6 +104,14 @@ them there.
 Fix commands
   > apt-get install --only-upgrade -y openssl=3.5.7-1~deb13u2
       Fix Now  CRITICAL - 3.5.1 -> 3.5.7  (CVE-2025-15467, +6)
+```
+
+In a `--compose` run each command names the image it is for, because two
+images can need different versions of the same package:
+
+```text
+  > apk add --no-cache busybox=1.36.1-r31  (alpine:3.20.0)
+  > apk add --no-cache busybox=1.37.0-r24  (alpine:3.22.0)
 ```
 
 The block ends with an explicit completion claim:

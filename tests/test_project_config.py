@@ -207,6 +207,26 @@ class TestDiscovery:
         (repo / ".git").mkdir()
         assert find_config_file(str(repo)) is None
 
+    def test_stops_at_git_file_boundary(self, tmp_path):
+        """Worktrees and submodules have a .git file rather than a directory."""
+        write(tmp_path / ".docksec.yml", "severity: LOW\n")
+        worktree = tmp_path / "worktree"
+        nested = worktree / "services" / "api"
+        nested.mkdir(parents=True)
+        (worktree / ".git").write_text("gitdir: ../.git/worktrees/wt\n", encoding="utf-8")
+        assert find_config_file(str(worktree)) is None
+        assert find_config_file(str(nested)) is None
+
+    def test_finds_root_config_when_git_is_a_file(self, tmp_path):
+        write(tmp_path / ".docksec.yml", "severity: LOW\n")
+        worktree = tmp_path / "worktree"
+        nested = worktree / "services" / "api"
+        nested.mkdir(parents=True)
+        (worktree / ".git").write_text("gitdir: ../.git/worktrees/wt\n", encoding="utf-8")
+        root_config = write(worktree / ".docksec.yml", "severity: HIGH\n")
+        assert find_config_file(str(worktree)) == root_config
+        assert find_config_file(str(nested)) == root_config
+
     def test_nearest_config_wins(self, tmp_path):
         (tmp_path / ".git").mkdir()
         write(tmp_path / ".docksec.yml", "severity: LOW\n")
