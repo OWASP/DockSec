@@ -37,13 +37,26 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
+          pip install -r qa/requirements.txt
 
       - name: Install the pinned scanners
         run: |
           python -m docksec.setup_external_tools
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      - name: Find the latest release to compare against
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          tag=$(gh release view -R "$REPO" --json tagName -q .tagName)
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
       - name: Run the end-to-end suite
+        env:
+          DOCKSEC_QA_REQUIRE_SCHEMAS: '1'
+          DOCKSEC_QA_COMPARE_WITH: docksec==${{ steps.previous.outputs.version }}
         run: python qa/run_qa.py --out qa-results
 
       - name: Show the summary
