@@ -289,8 +289,9 @@ def find_config_file(start_dir: str | None = None) -> str | None:
             if os.path.isfile(candidate):
                 return candidate
 
-        # Stop after checking the repository root itself.
-        if os.path.isdir(os.path.join(current, ".git")):
+        # Stop after checking the repository root itself (.git may be a directory
+        # or a file in Git worktrees and submodules).
+        if os.path.exists(os.path.join(current, ".git")):
             return None
 
         parent = os.path.dirname(current)

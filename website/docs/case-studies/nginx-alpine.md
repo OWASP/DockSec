@@ -6,8 +6,10 @@ sidebar_position: 3
 **Zero findings. Here is what that does and does not mean.**
 
 ```bash
-docksec -i nginx:1.31.6-alpine --image-only --scan-only
+docksec -i nginx:1.31.6-alpine --image-only
 ```
+
+Historical results captured on 2026-09-20 using DockSec 2026.9.21 and Trivy 0.74.0. Current scan results may differ.
 
 ## Result
 

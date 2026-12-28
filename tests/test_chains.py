@@ -80,6 +80,71 @@ class TestExposedCredentialedDatastore(unittest.TestCase):
         self.assertTrue(found)
 
 
+class TestUnauthenticatedAIServices(unittest.TestCase):
+    """AI and notebook services have no login to steal.
+
+    A credential-named environment variable next to them is usually a
+    third-party API key (OPENAI_API_KEY, HF_TOKEN), not a credential for the
+    service, so an exposed AI service must not become
+    chain-exposed-credentialed-datastore.
+    """
+
+    AI_PORTS = {
+        6006: "TensorBoard", 7860: "Gradio", 8265: "Ray dashboard",
+        8888: "Jupyter", 11434: "Ollama API",
+    }
+
+    def test_exposed_ai_service_with_third_party_key_is_not_a_credentialed_datastore(self):
+        for port, name in self.AI_PORTS.items():
+            with self.subTest(service=name):
+                found = chains.detect(_stack({
+                    "ai": {
+                        "image": "ai:1.0",
+                        "ports": [f"{port}:{port}"],
+                        "environment": {
+                            "OPENAI_API_KEY": "sk-live-123",
+                            "HF_TOKEN": "hf_123",
+                        },
+                    }
+                }))
+                self.assertEqual(
+                    [c["chain_id"] for c in found], [],
+                    msg=f"{name} ({port}) has no login for the key to authenticate to",
+                )
+
+    def test_credentialed_datastore_still_fires_chain_1(self):
+        found = chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": ["5432:5432"],
+                "environment": {"POSTGRES_PASSWORD": "hunter2"},
+            }
+        }))
+        self.assertEqual(
+            [c["chain_id"] for c in found],
+            ["chain-exposed-credentialed-datastore"],
+        )
+
+    def test_exposed_ai_service_is_still_a_lateral_target(self):
+        """Listing the ports must not skip chain 3 for these services: an
+        internet-facing service can still reach them on the shared network."""
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"]},
+            "gradio": {
+                "image": "gradio:1.0",
+                "ports": ["7860:7860"],
+                "environment": {"OPENAI_API_KEY": "sk-live-123"},
+            },
+        }))
+        lateral = [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"]
+        self.assertEqual(len(lateral), 1)
+        self.assertEqual(sorted(lateral[0]["services"]), ["gradio", "web"])
+
+    def test_ai_ports_are_in_both_port_maps(self):
+        self.assertTrue(set(self.AI_PORTS) <= set(chains.SENSITIVE_SERVICE_PORTS))
+        self.assertEqual(set(self.AI_PORTS), chains.UNAUTHENTICATED_SERVICE_PORTS)
+
+
 class TestExposedEscapePath(unittest.TestCase):
     """An exposed service that can already escape the container."""
 
@@ -283,6 +348,11 @@ class TestExposedHostMount(unittest.TestCase):
                 "ports": ["80:80"],
                 "volumes": ["/var/run/docker.sock:/var/run/docker.sock"],
             },
+            "run_sock_web": {
+                "image": "nginx",
+                "ports": ["82:80"],
+                "volumes": ["/run/docker.sock:/var/run/docker.sock"],
+            },
             "priv_web": {
                 "image": "nginx",
                 "ports": ["81:80"],
@@ -294,7 +364,23 @@ class TestExposedHostMount(unittest.TestCase):
             [c for c in found if c["chain_id"] == "chain-exposed-host-mount"], []
         )
         escape = [c for c in found if c["chain_id"] == "chain-exposed-escape-path"]
-        self.assertEqual(len(escape), 2)
+        self.assertEqual(len(escape), 3)
+
+    def test_run_is_treated_like_var_run(self):
+        """/var/run links to /run, but only /var/run was listed (#423)."""
+        for path in ("/run", "/var/run", "/run/containerd", "/var/run/containerd"):
+            with self.subTest(path=path):
+                found = chains.detect(_stack({
+                    "web": {
+                        "image": "nginx",
+                        "ports": ["80:80"],
+                        "volumes": [f"{path}:/host"],
+                    }
+                }))
+                self.assertEqual(
+                    [c["chain_id"] for c in found], ["chain-exposed-host-mount"]
+                )
+                self.assertIn(path, found[0]["title"])
 
     def test_multiple_sensitive_mounts_emit_single_chain_for_service(self):
         found = chains.detect(_stack({
@@ -514,6 +600,13 @@ class TestEdgeCases(unittest.TestCase):
             with self.subTest(data=data):
                 self.assertEqual(chains.detect(data), [])
 
+    def test_malformed_service_names_do_not_crash(self):
+        chains.detect(_stack({
+            "a": {"image": "x", "container_name": ["db"]},
+            "b": {"image": "x", "networks": {"n": {"aliases": 5}, "m": None}},
+            "c": {"image": "x", "environment": {"DATABASE_URL": "postgres://u:p@db/x"}},
+        }))
+
     def test_non_dict_service_config_is_skipped(self):
         self.assertEqual(chains.detect(_stack({"web": "nope"})), [])
 
@@ -633,3 +726,97 @@ class TestRuleDocumentation(unittest.TestCase):
         for rule_id in self._rule_ids():
             with self.subTest(rule=rule_id):
                 self.assertIn(rule_id, index)
+
+
+class TestPlaintextUrlCredentials(unittest.TestCase):
+    """Issue #435: exploit chains must recognize literal passwords in connection URLs."""
+
+    def test_detects_url_passwords_in_dict_and_list_env(self):
+        for env in (
+            {"DATABASE_URL": "postgres://user:hunter2@db/app"},
+            ["DATABASE_URL=postgres://user:hunter2@db/app"],
+            {"REDIS_URL": "redis://:hunter2@db:6379"},
+        ):
+            with self.subTest(env=env):
+                found = chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"]},
+                    "db": {"image": "postgres:16", "environment": env},
+                }))
+                lateral = [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"]
+                self.assertEqual(len(lateral), 1)
+                self.assertNotIn("hunter2", str(lateral[0]))
+
+    def test_ignores_placeholder_and_passwordless_urls(self):
+        for url in (
+            "postgres://user:${DB_PASSWORD}@db/app",
+            "postgres://db/app",
+            "postgres://user:@db/app",
+        ):
+            with self.subTest(url=url):
+                found = chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"]},
+                    "db": {"image": "postgres:16", "environment": {"DATABASE_URL": url}},
+                }))
+                lateral = [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"]
+                self.assertEqual(lateral, [])
+
+    URL = "postgres://app:hunter2@db/app"
+
+    def _chains(self, **services):
+        found = chains.detect(_stack(services))
+        return [(c["chain_id"], c["services"]) for c in found]
+
+    def test_url_credential_belongs_to_the_service_it_opens(self):
+        self.assertEqual(self._chains(
+            web={"image": "nginx", "ports": ["80:80"]},
+            worker={"image": "worker:1", "environment": {"DATABASE_URL": self.URL}},
+            db={"image": "postgres:16"},
+        ), [("chain-lateral-to-datastore", ["web", "db"])])
+
+    def test_exposed_service_that_holds_the_url_reaches_the_datastore(self):
+        self.assertEqual(self._chains(
+            web={"image": "web:1", "ports": ["80:80"], "environment": {"DATABASE_URL": self.URL}},
+            db={"image": "postgres:16"},
+        ), [("chain-lateral-to-datastore", ["web", "db"])])
+
+    def test_public_datastore_with_its_password_in_another_service_is_critical(self):
+        found = chains.detect(_stack({
+            "app": {"image": "app:1", "environment": {"DATABASE_URL": self.URL}},
+            "db": {"image": "postgres:16", "ports": ["5432:5432"]},
+        }))
+        self.assertEqual(
+            [(c["chain_id"], c["severity"], c["services"]) for c in found],
+            [("chain-exposed-credentialed-datastore", "CRITICAL", ["db"])],
+        )
+        self.assertIn("DATABASE_URL of 'app'", found[0]["narrative"])
+        self.assertNotIn("hunter2", str(found[0]))
+
+    def test_url_to_a_host_outside_the_stack_is_not_a_chain(self):
+        self.assertEqual(self._chains(
+            web={"image": "nginx", "ports": ["80:80"]},
+            worker={"image": "worker:1", "environment": {
+                "DATABASE_URL": "postgres://app:hunter2@db.example.com/app",
+            }},
+        ), [])
+
+    def test_credential_named_key_with_an_outside_url_stays_with_its_owner(self):
+        self.assertEqual(self._chains(
+            web={"image": "nginx", "ports": ["80:80"]},
+            worker={"image": "worker:1", "environment": {
+                "DB_PASSWORD": "postgres://app:hunter2@db.example.com/app",
+            }},
+        ), [("chain-lateral-to-datastore", ["web", "worker"])])
+
+    def test_url_host_is_matched_by_container_name_alias_and_in_a_host_list(self):
+        for url, db in (
+            ("postgres://app:hunter2@main-db:5432/app", {"container_name": "main-db"}),
+            ("postgres://app:hunter2@pg/app", {"networks": {"default": {"aliases": ["pg"]}}}),
+            ("mongodb://app:hunter2@other:27017,db:27017/app", {}),
+            ("postgres://app:hunter2@${DB_HOST:-db}/app", {}),
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self._chains(
+                    web={"image": "nginx", "ports": ["80:80"]},
+                    worker={"image": "worker:1", "environment": {"DATABASE_URL": url}},
+                    db={"image": "postgres:16", **db},
+                ), [("chain-lateral-to-datastore", ["web", "db"])])

@@ -51,6 +51,21 @@ class TestFixedVersionSelection(unittest.TestCase):
             "1.5.2-6+deb12u2",
         )
 
+    def test_digits_next_to_letters_compare_numerically(self):
+        """String comparison would rank deb12u9 above deb12u10, and r9 above r10."""
+        for lower, higher in (
+            ("7.88.1-10+deb12u4", "7.88.1-10+deb12u15"),
+            ("3.0.11-1~deb12u9", "3.0.11-1~deb12u10"),
+            ("1:9.2p1-2+deb12u9", "1:9.2p1-2+deb12u10"),
+            ("1.36.1-r9", "1.36.1-r10"),
+            ("2.0.0-beta.9", "2.0.0-beta.10"),
+            ("2.0.0b9", "2.0.0b10"),
+            ("1.2.3-4.el9", "1.2.3-4.1.el9"),
+        ):
+            with self.subTest(higher=higher):
+                self.assertEqual(_best_fixed_version(f"{lower}, {higher}"), higher)
+                self.assertEqual(_best_fixed_version(f"{higher}, {lower}"), higher)
+
 
 class TestUpgradeCommands(unittest.TestCase):
     def test_commands_are_runnable_per_ecosystem(self):
@@ -70,6 +85,32 @@ class TestUpgradeCommands(unittest.TestCase):
         self.assertIn("1.1.1w", command)
 
 
+class TestPackageManagerHint(unittest.TestCase):
+    def test_the_detected_os_decides_and_not_the_image_name(self):
+        cases = {
+            "payment-adapter:1.4 (alpine 3.22.8)": "apk add --no-cache",
+            "web (payment-adapter:1.4 (alpine 3.22.8))": "apk add --no-cache",
+            "debian-mirror:2 (alpine 3.22.8)": "apk add --no-cache",
+            "captcha:1 (redhat 9.4)": "yum update -y",
+            "amazonlinux:2023 (amazon 2023.5 (Amazon Linux))": "yum update -y",
+            "python:3.12-slim (debian 12.4)": "apt-get install",
+            # No command is known for this family, so none is guessed.
+            "node-tools:1 (opensuse-leap 15.6)": "upgrade ",
+            "adapter/package-lock.json": "npm install",
+            "alpine-ski/requirements.txt": "pip install",
+            "adapter (Node.js)": "npm install",
+            "adapter (app/requirements.txt)": "pip install",
+        }
+        for target, command in cases.items():
+            with self.subTest(target=target):
+                plan = build_plan([{
+                    "VulnerabilityID": "CVE-1", "Severity": "HIGH", "PkgName": "busybox",
+                    "InstalledVersion": "1.37.0-r12", "FixedVersion": "1.37.0-r13",
+                    "Target": target,
+                }])
+                self.assertTrue(plan.package_upgrades[0]["command"].startswith(command))
+
+
 class TestFixPlan(unittest.TestCase):
     def test_one_command_per_package_not_per_cve(self):
         """Eight CVEs against tar produced eight `npm install tar@...` lines."""
@@ -83,6 +124,19 @@ class TestFixPlan(unittest.TestCase):
         # One upgrade must satisfy every finding against the package.
         self.assertEqual(plan.package_upgrades[0]["fixed"], "7.5.21")
         self.assertEqual(plan.package_upgrades[0]["finding_count"], 3)
+
+    def test_command_uses_the_highest_distro_revision(self):
+        """deb12u4 was kept although another finding needs deb12u15."""
+        target = "python:3.12-slim (debian 12.4)"
+        findings = [
+            _vuln("curl", "7.88.1-10+deb12u1", "7.88.1-10+deb12u4", vuln_id="CVE-1", target=target),
+            _vuln("curl", "7.88.1-10+deb12u1", "7.88.1-10+deb12u15", vuln_id="CVE-2", target=target),
+        ]
+        for order in (findings, findings[::-1]):
+            command = build_plan(order).package_upgrades[0]["command"]
+            self.assertEqual(
+                command, "apt-get install --only-upgrade -y curl=7.88.1-10+deb12u15"
+            )
 
     def test_compose_images_keep_their_own_fix_commands(self):
         """Two images with BusyBox on different Alpine releases were folded into
@@ -233,6 +287,17 @@ class TestCompleteness(unittest.TestCase):
         self.assertTrue(record.has_remediation_gap)
         self.assertFalse(record.has_detection_gap)
 
+    def test_unfixable_count_includes_packages_without_a_cve_but_no_rules(self):
+        record = completeness_mod.build({
+            "json_data": [
+                {"VulnerabilityID": "GHSA-5mrr-rgp6-x4gr", "PkgName": "marsdb", "FixedVersion": None},
+                {"VulnerabilityID": "DS002", "PkgName": "dockerfile", "FixedVersion": None},
+                {"VulnerabilityID": "compose-privileged", "PkgName": "docker-compose", "FixedVersion": None},
+            ],
+            "image_scan": {"skipped": False, "success": True},
+        })
+        self.assertIn("1 finding(s) have no fixed version", " ".join(record.messages()))
+
     def test_unrated_findings_are_a_remediation_gap_not_a_detection_gap(self):
         """They were found; only the rating is missing. A detection gap would
         fail --incomplete-policy fail on images like python:3.12-slim."""
@@ -250,6 +315,23 @@ class TestCompleteness(unittest.TestCase):
             epss_enabled=True, epss_annotated=0, epss_candidates=5,
         )
         self.assertTrue(record.has_remediation_gap)
+
+    def test_kev_failure_is_a_remediation_gap(self):
+        record = completeness_mod.build(
+            {"json_data": [], "image_scan": {"skipped": False, "success": True}},
+            kev_enabled=True, kev_available=False, kev_candidates=5,
+        )
+        self.assertTrue(record.has_remediation_gap)
+        self.assertIn(
+            "KEV_UNAVAILABLE", [gap["code"] for gap in record.gaps]
+        )
+
+    def test_disabled_kev_is_not_a_gap(self):
+        record = completeness_mod.build(
+            {"json_data": [], "image_scan": {"skipped": False, "success": True}},
+            kev_enabled=False, kev_available=False, kev_candidates=5,
+        )
+        self.assertFalse(record.has_remediation_gap)
 
     def test_disabled_epss_is_not_a_gap(self):
         """Opting out is a choice, not a shortfall."""
