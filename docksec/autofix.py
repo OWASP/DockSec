@@ -24,7 +24,14 @@ import shutil
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
-from docksec.provenance import DockerfileError, _instructions, find_base_images
+from docksec.provenance import (
+    DockerfileError,
+    _final_stages,
+    _instructions,
+    _stages,
+    final_user as _final_user,
+    find_base_images,
+)
 from docksec.utils import get_custom_logger
 
 logger = get_custom_logger(__name__)
@@ -114,51 +121,6 @@ def working_tree_is_dirty(path: str) -> Optional[bool]:
         return bool(status.stdout.strip())
     except (subprocess.SubprocessError, OSError, FileNotFoundError):
         return None
-
-
-def _stages(lines: List[str]) -> List[List[Tuple[int, List[str]]]]:
-    """The build stages, each a list of ``(line index, words)`` per instruction.
-
-    Works on whole instructions: the ``CMD`` on the second line of a HEALTHCHECK
-    is not a CMD instruction. Raises DockerfileError when the file cannot be split.
-    """
-    stages: List[List[Tuple[int, List[str]]]] = [[]]
-    for number, instruction in _instructions("".join(lines)):
-        words = instruction.split()
-        if not words:  # a line with only the escape character
-            continue
-        if words[0].upper() == "FROM":
-            stages.append([])
-        stages[-1].append((number - 1, words))
-    return stages
-
-
-def _final_stages(lines: List[str]) -> List[List[Tuple[int, List[str]]]]:
-    """The last stage, then the stage it builds on, and so on."""
-    found = []
-    wanted = None  # the name of the stage to look at next; None for the last stage
-    for stage in reversed(_stages(lines)):
-        # FROM [--platform=...] image [AS name]
-        origin = [word.lower() for word in stage[0][1] if not word.startswith("--")] if stage else []
-        name = origin[3] if len(origin) > 3 else ""
-        if wanted is not None and name != wanted:
-            continue
-        found.append(stage)
-        wanted = origin[1] if len(origin) > 1 else ""
-    return found
-
-
-def _final_user(lines: List[str]) -> Optional[Tuple[int, str]]:
-    """The USER the final image runs as, with its line index, or None.
-
-    A stage without a USER line keeps the user of the stage it builds on.
-    """
-    for stage in _final_stages(lines):
-        users = [(index, words[1]) for index, words in stage
-                 if words[0].upper() == "USER" and len(words) > 1]
-        if users:
-            return users[-1]
-    return None
 
 
 def _image_without_shell(lines: List[str]) -> Optional[str]:

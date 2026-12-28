@@ -8,9 +8,8 @@ compliance report both depend on that number.
 
 import re
 from typing import Dict
-from docksec.autofix import _final_user
 from docksec.enums import Severity
-from docksec.provenance import DockerfileError, find_base_images
+from docksec.provenance import DockerfileError, final_user, find_base_images
 from docksec.utils import get_custom_logger
 
 # Initialize logger
@@ -461,14 +460,19 @@ class SecurityScoreCalculator:
     def _runs_as_root(dockerfile_content: str) -> bool:
         """Whether the final image runs as root (no non-root USER, or root/0)."""
         try:
-            final_user = _final_user(dockerfile_content.splitlines(keepends=True))
+            resolved_user = final_user(dockerfile_content.splitlines(keepends=True))
         except DockerfileError:
-            has_user = bool(re.search(r'^\s*USER\s+\S+', dockerfile_content, re.MULTILINE | re.IGNORECASE))
-            explicit_root = bool(re.search(r'^\s*USER\s+(root|0)(?::\S+)?\s*$', dockerfile_content, re.MULTILINE | re.IGNORECASE))
-            return not has_user or explicit_root
-        if final_user is None:
+            users = re.findall(
+                r'^\s*USER\s+(\S+)',
+                dockerfile_content,
+                re.MULTILINE | re.IGNORECASE,
+            )
+            if not users:
+                return True
+            return users[-1].split(":", 1)[0].lower() in ("root", "0")
+        if resolved_user is None:
             return True
-        return final_user[1].split(":", 1)[0].lower() in ("root", "0")
+        return resolved_user[1].split(":", 1)[0].lower() in ("root", "0")
 
     @staticmethod
     def _base_image_tag_penalty(dockerfile_content: str) -> int:

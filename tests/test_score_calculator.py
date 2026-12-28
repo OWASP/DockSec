@@ -408,6 +408,30 @@ class TestDockerfileConfigurationChecks(unittest.TestCase):
 
         self.assertGreaterEqual(SCORE_VERSION, 4)
 
+    def test_fallback_branches_match_final_user_and_tag_penalties(self):
+        from unittest.mock import patch
+        from docksec.provenance import DockerfileError
+
+        with patch("docksec.score_calculator.final_user", side_effect=DockerfileError("bad")):
+            self.assertFalse(
+                self.calc._runs_as_root("FROM alpine:3.20\nUSER root\nUSER app\n")
+            )
+            self.assertTrue(
+                self.calc._runs_as_root("FROM alpine:3.20\nUSER app\nUSER 0:0\n")
+            )
+            self.assertTrue(self.calc._runs_as_root("FROM alpine:3.20\n"))
+
+        with patch("docksec.score_calculator.find_base_images", side_effect=DockerfileError("bad")):
+            self.assertEqual(
+                self.calc._base_image_tag_penalty("FROM alpine:latest\n"), 15
+            )
+            self.assertEqual(
+                self.calc._base_image_tag_penalty("FROM python\n"), 10
+            )
+            self.assertEqual(
+                self.calc._base_image_tag_penalty("FROM alpine:3.20\n"), 0
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
