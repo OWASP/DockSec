@@ -891,11 +891,25 @@ def main() -> None:
                     f"checked: {', '.join(unverified_images)}."
                 )
 
-            # --update-baseline: snapshot current findings and skip gating.
+            # --update-baseline: never replace a baseline with incomplete scan results.
             if args.update_baseline:
-                from docksec import baseline as baseline_mod
-                baseline_mod.save_baseline(args.baseline, results)
-                output.info(f"Baseline written to {args.baseline}")
+                completeness = results.get("completeness") or {}
+                baseline_update_blocked = bool(
+                    failed_services
+                    or unverified_images
+                    or completeness.get("has_detection_gap")
+                )
+
+                if baseline_update_blocked:
+                    scan_ok = False
+                    output.warn(
+                        "Baseline update skipped because the scan was incomplete. "
+                        "The existing baseline was preserved."
+                    )
+                else:
+                    from docksec import baseline as baseline_mod
+                    baseline_mod.save_baseline(args.baseline, results)
+                    output.info(f"Baseline written to {args.baseline}")
 
             # --fail-on gate: flag findings at or above the chosen threshold.
             # With --baseline (and not --update-baseline), only findings not
