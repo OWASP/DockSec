@@ -167,6 +167,7 @@ services:
       - "8080:80"
       - "6379"
       - "127.0.0.1:5432:5432"
+      - "[::1]:5432:5432"
 """
     p = tmp_path / "docker-compose.yml"
     p.write_text(compose_content)
