@@ -6,6 +6,12 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **Relative `ignore_file` and `baseline` paths in `.docksec.yml` are now read
+  from the folder of the config file.** Before, a scan run from a subfolder did
+  not find them, so waivers were skipped and `--update-baseline` wrote a second
+  file. With `--config` pointing at another folder, relative paths are now read
+  from that folder, not from the working directory. (#495)
+
 - **`--baseline` no longer accepts more than what was saved.** After one
   dangerous capability, host mount, published port or plaintext secret of a
   service was in the baseline, every other one in that service passed

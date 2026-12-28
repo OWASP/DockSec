@@ -49,6 +49,9 @@ repository.
 - `--config FILE` uses a specific file instead of searching.
 - `--no-config` ignores any config file, for reproducible CI runs.
 
+Relative `ignore_file` and `baseline` paths are read from the folder of the config
+file. Paths given as flags are read from the working directory.
+
 The config file in force is shown in the scan banner, so it is always clear
 which policy was applied.
 

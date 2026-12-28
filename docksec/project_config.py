@@ -339,6 +339,14 @@ def load_config_file(path: str) -> tuple[DocksecFileConfig, list[str]]:
     except ValidationError as exc:
         raise ConfigFileError(_format_validation_error(path, exc))
 
+    # A relative path in the file is relative to the file, not to the folder
+    # DockSec is run from. Flags stay relative to the working directory.
+    config_dir = os.path.dirname(os.path.abspath(path))
+    for name in ("ignore_file", "baseline"):
+        value = getattr(config, name)
+        if value:
+            setattr(config, name, os.path.join(config_dir, value))
+
     return config, warnings
 
 

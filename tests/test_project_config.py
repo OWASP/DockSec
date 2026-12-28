@@ -300,6 +300,21 @@ class TestMergeIntoArgs:
         os.chdir(tmp_path)
         return _load_project_config(args, output)
 
+    def test_relative_paths_are_read_from_the_config_folder(self, tmp_path):
+        from docksec import output
+        from docksec.cli import _load_project_config
+
+        (tmp_path / ".git").mkdir()
+        write(tmp_path / ".docksec.yml", "ignore_file: ignores.yml\nbaseline: base.json\n")
+        nested = tmp_path / "services" / "api"
+        nested.mkdir(parents=True)
+        os.chdir(nested)
+        args = self.blank_args()
+        _load_project_config(args, output)
+
+        assert os.path.realpath(args.ignore_file) == os.path.realpath(tmp_path / "ignores.yml")
+        assert os.path.realpath(args.baseline) == os.path.realpath(tmp_path / "base.json")
+
     def test_booleans_are_applied(self, tmp_path):
         args = self.blank_args()
         self.load(tmp_path, "offline: true\nno_cache: true\nno_redact: true\n", args)
