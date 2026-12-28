@@ -26,6 +26,13 @@ All notable changes to DockSec are documented in this file.
   gives the same findings on every machine. A bare `${VAR}` and the `:?` and
   `:+` forms are left as written, and `$$` becomes a literal `$`. (#497)
 
+### Added
+
+- **A new `chain-lateral-to-escape` exploit chain flags an internet-facing service that
+  shares a network with a privileged or Docker-socket-mounting service.** The second
+  service is not exposed itself, so `chain-exposed-escape-path` did not cover the pair.
+  It is always CRITICAL. (#293)
+
 ## 2026.12.29
 
 ### Fixed
