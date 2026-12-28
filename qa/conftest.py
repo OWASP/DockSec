@@ -75,12 +75,26 @@ def run(workspace: Path) -> Callable[..., Result]:
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _pull_qa_image(request):
-    """Pull the image the image cases scan once, because --offline forbids pulling it."""
-    wanted = any(item.get_closest_marker("needs_image") and not item.get_closest_marker("skip")
-                 for item in request.session.items)
-    if wanted:
-        subprocess.run(["docker", "pull", "-q", QA_IMAGE], capture_output=True, timeout=600)
+def _pull_images(request):
+    """Pull the images the cases scan once, because --offline forbids pulling them.
+
+    That is the image the image cases use, plus every image the compose examples
+    name: a compose scan scans each service's image, and fails with exit 3 when it
+    is not already on the machine.
+    """
+    if not docker_available():
+        return
+    images = set()
+    if any(item.get_closest_marker("needs_image") and not item.get_closest_marker("skip")
+           for item in request.session.items):
+        images.add(QA_IMAGE)
+    for compose in sorted((REPO / "examples/compose").glob("*.yml")):
+        for line in compose.read_text().splitlines():
+            stripped = line.strip()
+            if stripped.startswith("image:"):
+                images.add(stripped.split(":", 1)[1].strip().strip("'\""))
+    for image in sorted(images):
+        subprocess.run(["docker", "pull", "-q", image], capture_output=True, timeout=900)
 
 
 def _shim_dir(root: Path, link_tools: bool) -> str:
