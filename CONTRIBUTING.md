@@ -158,10 +158,7 @@ docksec -h
 pytest tests/
 
 # Check code style
-black --check .
-isort --check-only .
-flake8 .
-mypy .
+ruff check .
 ```
 
 ## Code Style Guidelines
@@ -178,23 +175,14 @@ To maintain project integrity and professional standards:
 
 ### Style Tools
 
-- **Black** for code formatting
-- **isort** for import sorting
-- **flake8** for linting
-- **mypy** for type checking
+- **Ruff** for linting and code quality checks
 
 ### Running Style Checks
 
+Run the following command to check the codebase:
+
 ```bash
-# Format code
-black .
-isort .
-
-# Check linting
-flake8 .
-
-# Type checking
-mypy .
+ruff check .
 ```
 
 ## Testing
@@ -245,6 +233,7 @@ DockSec/
 │   ├── compose_scanner.py    # Compose rules and per-service scans
 │   ├── chains.py             # Cross-service exploit chains (rule-based)
 │   ├── epss.py               # EPSS lookups and priority tiers
+│   ├── kev.py                # CISA KEV known-exploited signal
 │   ├── completeness.py       # What a scan could not determine
 │   ├── remediation.py        # Fix plan: upgrade commands and file edits
 │   ├── autofix.py            # --fix
