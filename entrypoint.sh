@@ -1,6 +1,15 @@
 #!/bin/bash
 set -e
 
+# Fix-PR mode: bypass the normal scan and run the fix-PR orchestrator instead.
+# The orchestrator reads the GITHUB_* context from the environment (mapped in action.yml)
+# and opens or updates a pull request with the safe autofix subset.
+
+if [ "${INPUT_OPEN_FIX_PR}" = "true" ]; then
+  python -m docksec.fix_pr
+  exit $?
+fi
+
 # Set environment variables from inputs.
 # Only export values that were actually provided: exporting an empty string is
 # not the same as leaving a variable unset. An empty LLM_PROVIDER fails

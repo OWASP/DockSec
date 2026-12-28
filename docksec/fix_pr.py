@@ -12,6 +12,7 @@ with stdlib urllib only -- no gh CLI, no token in argv or URLs.
 """
 
 import os
+import sys
 import json
 import base64
 from urllib.request import urlopen, Request
@@ -303,5 +304,9 @@ def _scan_dockerfile(dockerfile: str, severity: str) -> dict:
     scanner = DockerSecurityScanner(dockerfile, None, scan_only=True, offline=True)
     return scanner.run_full_scan(severity)
 
-
-
+if __name__ == "__main__":
+    try:
+        FixPR().run_fix_pr()
+    except FixPRContextError as e:
+        print(f"error: {e}")
+        sys.exit(2)

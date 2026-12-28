@@ -1,0 +1,22 @@
+name: DockSec fix-PR
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'     # every Monday 09:00 UTC
+  workflow_dispatch:         # manual trigger — this is how you'll test it
+
+permissions:
+  contents: write            # create the docksec/fixes branch + commit the Dockerfile
+  pull-requests: write       # open / update the PR
+
+jobs:
+  fix-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Run DockSec in fix-PR mode
+        uses: ./
+        with:
+          open_fix_pr: true
