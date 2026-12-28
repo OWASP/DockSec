@@ -1,23 +1,28 @@
 """Baseline/ratchet mode: compare a scan's findings against a stored baseline
 so --fail-on only gates on newly introduced findings.
 
-The baseline file is a JSON list of finding fingerprints. A fingerprint
-identifies a finding by VulnerabilityID + Target + PkgName, without the parts of
-Target that change on every build: the image tag and, for compose rules, the
-line number. The path of a Dockerfile is stored relative to the baseline file, so
-that a committed baseline works in every checkout.
+The baseline file is a JSON list of finding fingerprints, each with the severity
+the finding had. A fingerprint identifies a finding by VulnerabilityID + Target +
+PkgName, without the parts of Target that change on every build: the image tag
+and, for compose rules, the line number. A compose rule that can match several
+things in one service adds what it matched, such as the capability. The path of a
+Dockerfile is stored relative to the baseline file, so that a committed baseline
+works in every checkout.
 """
 
 import json
 import os
 import re
+from collections import Counter
 from typing import Dict, List
 
 from docksec import output as ui
 from docksec.enums import Severity
+from docksec.findings import is_package_finding
 
-# Version 1 files have no "version" key and hold the full Target.
-_FORMAT_VERSION = 2
+# Version 1 files have no "version" key and hold the full Target. Version 2 files
+# hold neither the severity nor what a compose rule matched.
+_FORMAT_VERSION = 3
 
 # What Trivy names the OS packages of an image, "myapp:42 (alpine 3.22.8)", or
 # "web (myapp:42 (alpine 3.22.8))" in a compose scan. The tag and digest are
@@ -43,16 +48,26 @@ def _fingerprint(vuln_id: str, target: str, pkg: str) -> str:
     return f"{vuln_id}|{target}|{pkg}"
 
 
-def fingerprint(vuln: Dict) -> str:
-    """Build a stable identity for a finding from its VulnerabilityID, Target,
-    and PkgName, so the same underlying issue matches across scans."""
-    base = _fingerprint(
+def _version_2_fingerprint(vuln: Dict) -> str:
+    return _fingerprint(
         str(vuln.get("VulnerabilityID") or "UNKNOWN"),
         str(vuln.get("Target") or ""),
         str(vuln.get("PkgName") or ""),
     )
+
+
+def fingerprint(vuln: Dict) -> str:
+    """Build a stable identity for a finding from its VulnerabilityID, Target,
+    PkgName, and Subject, so the same underlying issue matches across scans.
+    A licence finding also carries its licence name, so a licence change on
+    an accepted package counts as a new finding."""
+    identity = _version_2_fingerprint(vuln)
+    subject = vuln.get("Subject")
+    if subject:
+        place, _, pkg = identity.rpartition("|")
+        identity = f"{place}:{subject}|{pkg}"
     license_name = str(vuln.get("License") or "")
-    return f"{base}|{license_name}" if license_name else base
+    return f"{identity}|{license_name}" if license_name else identity
 
 
 def _upgrade(saved: str) -> str:
@@ -91,11 +106,11 @@ def _to_absolute(saved: str, folder: str) -> str:
 
 
 def load_baseline(path: str) -> List[str]:
-    """Load a baseline file's fingerprints. Returns [] if the file doesn't exist
-    and raises ValueError if it is not a baseline file.
+    """Load a baseline file's entries. Returns [] if the file doesn't exist and
+    raises ValueError if it is not a baseline file.
 
-    A version 1 file is brought to the current form, because those files are
-    committed to people's repositories.
+    An entry is a fingerprint and a severity. Older files are still read, because
+    they are committed to people's repositories. Their entries have no severity.
     """
     try:
         with open(path, "r") as f:
@@ -112,46 +127,84 @@ def load_baseline(path: str) -> List[str]:
             f"of strings. Save it again with --update-baseline."
         )
     version = data.get("version", 1)
-    if version not in (1, _FORMAT_VERSION):
+    if version not in (1, 2, _FORMAT_VERSION):
         raise ValueError(
             f"Baseline file {path} has version {version!r}, which this DockSec version "
             f"cannot read."
         )
+    folder = _folder(path)
     if version == _FORMAT_VERSION:
-        folder = _folder(path)
-        return [_to_absolute(entry, folder) for entry in saved]
-
-    upgraded = [_upgrade(entry) for entry in saved]
-    changed = sum(old != new for old, new in zip(saved, upgraded))
-    if changed:
+        entries = []
+        for entry in saved:
+            known, _, severity = entry.rpartition("|")
+            # Without its severity, an entry would accept every match, like an
+            # entry of an older file.
+            if not known or severity not in Severity.scored_levels():
+                raise ValueError(
+                    f"Baseline file {path} has an entry that does not end with a severity: "
+                    f"{entry!r}. Save it again with --update-baseline."
+                )
+            entries.append(f"{_to_absolute(known, folder)}|{severity}")
+        return entries
+    if saved:
         ui.info(
-            f"{path} was saved by an older DockSec version. {changed} of its entries "
-            f"are compared without their image tag or compose line number."
+            f"{path} was saved by an older DockSec version. With that file, a finding "
+            f"whose severity rises and a second match of the same rule in the same place do "
+            f"not count as new. Review the findings and save it again with --update-baseline."
         )
-    return upgraded
+    if version == 2:
+        return [_to_absolute(entry, folder) for entry in saved]
+    return [_upgrade(entry) for entry in saved]
 
 
 def save_baseline(path: str, results: Dict) -> None:
-    """Write the current scan's findings to the baseline file as fingerprints.
+    """Write the current scan's findings to the baseline file.
 
     Unrated findings are left out. --fail-on ignores them, and accepting one now
     would let it through once it gets a severity.
     """
-    vulnerabilities = results.get("json_data", [])
     folder = _folder(path)
-    fingerprints = sorted(
-        {
-            _to_relative(fingerprint(v), folder)
-            for v in vulnerabilities
-            if Severity.rank(v.get("Severity")) > 0
-        }
-    )
+    packages = set()
+    rules = []
+    for vuln in results.get("json_data", []):
+        if Severity.rank(vuln.get("Severity")) == 0:
+            continue
+        severity = str(vuln["Severity"]).strip().upper()
+        entry = f"{_to_relative(fingerprint(vuln), folder)}|{severity}"
+        if is_package_finding(vuln):
+            packages.add(entry)
+        else:
+            rules.append(entry)
+    fingerprints = sorted([*packages, *rules])
     with open(path, "w") as f:
         json.dump({"version": _FORMAT_VERSION, "fingerprints": fingerprints}, f, indent=2)
 
 
-def new_findings(results: Dict, baseline_fingerprints: List[str]) -> List[Dict]:
-    """Return the findings in results that are not present in the baseline."""
-    baseline_set = set(baseline_fingerprints)
+def new_findings(results: Dict, baseline_entries: List[str]) -> List[Dict]:
+    """Return the findings in results that the baseline does not accept.
+
+    An entry accepts a finding of the same or a lower severity. For a Dockerfile or
+    compose rule it accepts one finding, so a second match is new. For a package it
+    accepts every copy. An entry without a severity, from an older file, accepts
+    every finding with its fingerprint.
+    """
+    accepted = Counter(baseline_entries)
     vulnerabilities = results.get("json_data", [])
-    return [v for v in vulnerabilities if fingerprint(v) not in baseline_set]
+    ranks = [Severity.rank(vuln.get("Severity")) for vuln in vulnerabilities]
+    known = set()
+    # The most severe first and unrated ones last, each with the lowest entry that
+    # accepts it, so that a finding never uses up an entry a more severe one needs.
+    for index in sorted(range(len(vulnerabilities)), key=lambda i: -ranks[i]):
+        vuln = vulnerabilities[index]
+        if _version_2_fingerprint(vuln) in accepted:
+            known.add(index)
+            continue
+        identity = fingerprint(vuln)
+        for severity in reversed(Severity.values()):
+            entry = f"{identity}|{severity}"
+            if Severity.rank(severity) >= ranks[index] and accepted[entry] > 0:
+                known.add(index)
+                if not is_package_finding(vuln):
+                    accepted[entry] -= 1
+                break
+    return [vuln for index, vuln in enumerate(vulnerabilities) if index not in known]

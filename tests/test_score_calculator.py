@@ -203,6 +203,70 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         self.assertEqual(one, five)
 
 
+class TestDockerfileConfigurationAxis(unittest.TestCase):
+    """The root and base image checks must read the Dockerfile as Docker does."""
+
+    def _configuration(self, *lines):
+        content = "\n".join((*lines, "HEALTHCHECK CMD true", ""))
+        calc = SecurityScoreCalculator(skip_llm=True)
+        return calc._calculate_config_score(_results(), content)
+
+    def test_only_the_final_user_counts(self):
+        """`USER root` to install packages and `USER app` after it is the normal
+        way to write a safe image. It used to cost the same as running as root."""
+        base = "FROM alpine:3.20"
+        cases = {
+            ("USER root", "RUN apk add curl", "USER app"): 100.0,
+            ("USER 1000:0",): 100.0,
+            ("USER app", "FROM alpine:3.20 AS other", "FROM alpine:3.20"): 75.0,
+            ("USER app", "USER root"): 75.0,
+            ("USER 0:0",): 75.0,
+            ("USER root:root",): 75.0,
+            (): 75.0,
+        }
+        for lines, expected in cases.items():
+            with self.subTest(lines=lines):
+                self.assertEqual(self._configuration(base, *lines), expected)
+
+    def test_the_final_stage_keeps_the_user_of_the_stage_it_builds_on(self):
+        stages = ("FROM alpine:3.20 AS app", "USER {}", "FROM alpine:3.20 AS tool",
+                  "USER {}", "FROM app")
+        for app, tool, expected in (("app", "root", 100.0), ("root", "app", 75.0)):
+            with self.subTest(app=app, tool=tool):
+                lines = "\n".join(stages).format(app, tool)
+                self.assertEqual(self._configuration(lines), expected)
+
+    def test_a_dockerfile_that_cannot_be_split_counts_as_root(self):
+        """Docker cannot build it either. Its base images are not judged."""
+        for image in ("alpine:3.20", "alpine", "alpine:latest"):
+            with self.subTest(image=image):
+                self.assertEqual(
+                    self._configuration(f"FROM {image}", "USER app", "RUN <<EOF"), 75.0
+                )
+
+    def test_base_images_that_can_change(self):
+        digest = "@sha256:" + "0" * 64
+        cases = {
+            "FROM python": 90.0,
+            "FROM python AS base": 90.0,
+            "FROM --platform=linux/amd64 python": 90.0,
+            "FROM registry:5000/python": 90.0,
+            "FROM python:latest": 85.0,
+            "ARG TAG=latest\nFROM python:${TAG}": 85.0,
+            "FROM python AS base\nFROM node:latest": 85.0,
+            "FROM python:3.12": 100.0,
+            "FROM python:latest" + digest: 100.0,
+            "FROM python" + digest: 100.0,
+            "FROM scratch": 100.0,
+            "FROM python:3.12 AS base\nFROM base": 100.0,
+            "ARG IMAGE=python:3.12\nFROM $IMAGE": 100.0,
+            "ARG IMAGE\nFROM $IMAGE": 100.0,
+        }
+        for lines, expected in cases.items():
+            with self.subTest(lines=lines):
+                self.assertEqual(self._configuration(lines, "USER app"), expected)
+
+
 class TestBundledExamples(unittest.TestCase):
     """End-to-end regression on the examples shipped with the project.
 

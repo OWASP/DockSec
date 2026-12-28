@@ -774,3 +774,157 @@ def test_plaintext_secret_env_detects_url_passwords(tmp_path, env_block, expecte
     assert bool(findings) is expected_finding
     if expected_finding:
         assert "hunter2" not in str(findings[0])
+
+
+@pytest.mark.parametrize(
+    "hc_block, expect_ds026",
+    [
+        ("    healthcheck:\n      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost:3000/\"]\n", False),
+        ("    healthcheck:\n      test: \"curl -f http://localhost:3000/\"\n", False),
+        ("    healthcheck:\n      disable: \"false\"\n      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost:3000/\"]\n", False),
+        ("    healthcheck:\n      disable: true\n", True),
+        ("    healthcheck:\n      disable: \"true\"\n      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost:3000/\"]\n", True),
+        ("    healthcheck:\n      interval: 10s\n", True),
+        ("    healthcheck:\n      test: [\"NONE\"]\n", True),
+        ("    healthcheck:\n      test: \"NONE\"\n", True),
+        ("    healthcheck:\n      test: [\"CMD\"]\n", True),
+        ("    healthcheck:\n      test: [\"CMD-SHELL\"]\n", True),
+        ("    healthcheck:\n      test: [null]\n", True),
+        ("", True),
+    ],
+)
+def test_compose_healthcheck_suppresses_ds026(tmp_path, mocker, hc_block, expect_ds026):
+    """Compose-defined active healthchecks cover Dockerfile DS026 (#397)."""
+    from docksec.docker_scanner import DockerSecurityScanner
+
+    df = tmp_path / "Dockerfile"
+    df.write_text("FROM alpine:3.21\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f"services:\n  app:\n    build: .\n    image: app:1.0\n{hc_block}"
+    )
+
+    ds026 = {
+        "VulnerabilityID": "DS026",
+        "Severity": "LOW",
+        "Title": "No HEALTHCHECK defined",
+        "Description": "d",
+        "Remediation": "Add HEALTHCHECK",
+        "Target": "Dockerfile",
+        "PkgName": "dockerfile",
+        "InstalledVersion": "N/A",
+        "FixedVersion": None,
+        "Status": "affected",
+        "CVSS": "N/A",
+        "Line": 1,
+    }
+    import subprocess
+
+    mocker.patch.dict("os.environ", {"DOCKSEC_USE_CACHE": "false"})
+    mocker.patch("docksec.docker_scanner.subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+    mocker.patch("docksec.findings.run_hadolint", return_value=(True, [], None))
+    mocker.patch("docksec.findings.run_trivy_config", return_value=(True, [ds026], None))
+    mocker.patch.object(DockerSecurityScanner, "scan_image", return_value=(True, "ok"))
+    mocker.patch.object(DockerSecurityScanner, "scan_image_json", return_value=(True, []))
+    mocker.patch("docksec.docker_scanner.DockerSecurityScanner._check_tools", return_value=[])
+
+    results = ComposeOrchestrator(str(compose), scan_only=True, offline=True).run_full_scan()
+    ds026_hits = [f for f in results["json_data"] if f.get("VulnerabilityID") == "DS026"]
+    assert bool(ds026_hits) is expect_ds026
+
+
+def test_standalone_dockerfile_scan_still_reports_ds026(tmp_path, mocker):
+    """Standalone Dockerfile scans keep reporting DS026 (#397)."""
+    import subprocess
+    from docksec.docker_scanner import DockerSecurityScanner
+
+    df = tmp_path / "Dockerfile"
+    df.write_text("FROM alpine:3.21\n")
+    ds026 = {
+        "VulnerabilityID": "DS026",
+        "Severity": "LOW",
+        "Title": "No HEALTHCHECK defined",
+        "Description": "d",
+        "Remediation": "Add HEALTHCHECK",
+        "Target": "Dockerfile",
+        "PkgName": "dockerfile",
+        "InstalledVersion": "N/A",
+        "FixedVersion": None,
+        "Status": "affected",
+        "CVSS": "N/A",
+        "Line": 1,
+    }
+    mocker.patch.dict("os.environ", {"DOCKSEC_USE_CACHE": "false"})
+    mocker.patch("docksec.docker_scanner.subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+    mocker.patch("docksec.findings.run_hadolint", return_value=(True, [], None))
+    mocker.patch("docksec.findings.run_trivy_config", return_value=(True, [ds026], None))
+    mocker.patch.object(DockerSecurityScanner, "_check_tools", return_value=[])
+
+    results = DockerSecurityScanner(str(df), None, scan_only=True, offline=True).run_full_scan()
+    assert any(f.get("VulnerabilityID") == "DS026" for f in results["json_data"])
+
+
+def test_compose_mixed_services_and_cache_isolation(tmp_path, mocker):
+    """Mixed image-only and build+image services stay isolated, including cache keys (#397)."""
+    import subprocess
+    from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.21\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:15-alpine\n"
+        "  web:\n"
+        "    build: .\n"
+        "    image: shared-app:1.0\n"
+        "    healthcheck:\n"
+        "      test: [\"CMD\", \"curl\", \"-f\", \"http://localhost:3000/\"]\n"
+        "  worker:\n"
+        "    build: .\n"
+        "    image: shared-app:1.0\n"
+    )
+
+    ds026 = {
+        "VulnerabilityID": "DS026",
+        "Severity": "LOW",
+        "Title": "No HEALTHCHECK defined",
+        "Description": "d",
+        "Remediation": "Add HEALTHCHECK",
+        "Target": "Dockerfile",
+        "PkgName": "dockerfile",
+        "InstalledVersion": "N/A",
+        "FixedVersion": None,
+        "Status": "affected",
+        "CVSS": "N/A",
+        "Line": 1,
+    }
+    cache = ScanResultsCache(str(tmp_path / "cache"))
+    mocker.patch.dict("os.environ", {"DOCKSEC_USE_CACHE": "true"})
+    mocker.patch("docksec.docker_scanner.ScanResultsCache", return_value=cache)
+    mocker.patch(
+        "docksec.docker_scanner.subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, stdout="sha256:abc", stderr=""),
+    )
+    mocker.patch("docksec.findings.run_hadolint", return_value=(True, [], None))
+    mocker.patch("docksec.findings.run_trivy_config", return_value=(True, [ds026], None))
+    mocker.patch.object(DockerSecurityScanner, "scan_image", return_value=(True, "ok"))
+    mocker.patch.object(DockerSecurityScanner, "scan_image_json", return_value=(True, []))
+    mocker.patch.object(DockerSecurityScanner, "_check_tools", return_value=[])
+
+    results = ComposeOrchestrator(str(compose), scan_only=True, offline=True).run_full_scan()
+    ds026_targets = [
+        f["Target"] for f in results["json_data"] if f.get("VulnerabilityID") == "DS026"
+    ]
+    assert ds026_targets == ["worker (Dockerfile)"]
+
+    cached_hit = ComposeOrchestrator(str(compose), scan_only=True, offline=True).run_full_scan()
+    cached_targets = [
+        f["Target"] for f in cached_hit["json_data"] if f.get("VulnerabilityID") == "DS026"
+    ]
+    assert cached_targets == ["worker (Dockerfile)"]
+
+    standalone = DockerSecurityScanner(
+        str(tmp_path / "Dockerfile"), "shared-app:1.0", scan_only=True, offline=True
+    ).run_full_scan()
+    assert any(f.get("VulnerabilityID") == "DS026" for f in standalone["json_data"])

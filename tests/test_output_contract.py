@@ -212,6 +212,21 @@ class TestFindingShapeParity(unittest.TestCase):
         self.assertTrue(finding["Remediation"])
         self.assertEqual(finding["Source"], "trivy-license")
 
+    def test_subject_is_an_optional_compose_key(self):
+        """Only compose rules set Subject, as only Dockerfile rules set Line and
+        Source. The shared keys stay the same, and a finding without it works."""
+        from docksec.baseline import fingerprint
+        from docksec.compose_scanner import ComposeScanner
+
+        scanner = ComposeScanner("examples/compose/docker-compose-insecure.yml")
+        self.assertTrue(scanner.parse())
+        for finding in scanner.scan():
+            self.assertEqual(set(finding) - REQUIRED_FINDING_KEYS, {"Remediation", "Subject"})
+            del finding["Subject"]
+            self.assertTrue(fingerprint(finding))
+        for finding in _results()["json_data"]:
+            self.assertNotIn("Subject", finding)
+
     def test_baseline_fingerprint_works_across_finding_types(self):
         """Ratchet mode keys on a fingerprint built from three fields; a finding
         type missing any of them would silently never match its baseline."""

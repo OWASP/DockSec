@@ -1335,7 +1335,7 @@ class DockerSecurityScanner:
             ui.error(f"SBOM generation failed: {e}")
             return None
 
-    def run_full_scan(self, severity: str = "CRITICAL,HIGH") -> Dict:
+    def run_full_scan(self, severity: str = "CRITICAL,HIGH", ignored_dockerfile_ids=None) -> Dict:
         """
         Run all security scans and return results.
         
@@ -1356,6 +1356,8 @@ class DockerSecurityScanner:
         if self.image_name and self.use_cache:
             cache_id = self._cache_image_id()
             dockerfile_fp = self._dockerfile_fingerprint()
+            if ignored_dockerfile_ids:
+                dockerfile_fp = f"{dockerfile_fp or ''}:ignored={','.join(sorted(ignored_dockerfile_ids))}"
             cached = self.cache.get(cache_id, severity, extra=f"{dockerfile_fp}|{self._license_cache_extra()}")
             if cached and self._cached_licenses_replayable(cached.get('results', {})):
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
@@ -1389,7 +1391,9 @@ class DockerSecurityScanner:
             from docksec import findings as findings_mod
 
             dockerfile_findings, dockerfile_errors = findings_mod.scan_dockerfile_findings(
-                self.dockerfile_path, offline=getattr(self, 'offline', False)
+                self.dockerfile_path,
+                offline=getattr(self, 'offline', False),
+                ignored_ids=ignored_dockerfile_ids,
             )
             findings_mod.report(dockerfile_findings, dockerfile_errors)
 

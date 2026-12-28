@@ -24,7 +24,8 @@ import shutil
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
-from docksec.provenance import DockerfileError, _instructions, find_base_images
+from docksec.dockerfile import build_stages, final_stages, final_user
+from docksec.provenance import DockerfileError, find_base_images
 from docksec.utils import get_custom_logger
 
 logger = get_custom_logger(__name__)
@@ -116,54 +117,9 @@ def working_tree_is_dirty(path: str) -> Optional[bool]:
         return None
 
 
-def _stages(lines: List[str]) -> List[List[Tuple[int, List[str]]]]:
-    """The build stages, each a list of ``(line index, words)`` per instruction.
-
-    Works on whole instructions: the ``CMD`` on the second line of a HEALTHCHECK
-    is not a CMD instruction. Raises DockerfileError when the file cannot be split.
-    """
-    stages: List[List[Tuple[int, List[str]]]] = [[]]
-    for number, instruction in _instructions("".join(lines)):
-        words = instruction.split()
-        if not words:  # a line with only the escape character
-            continue
-        if words[0].upper() == "FROM":
-            stages.append([])
-        stages[-1].append((number - 1, words))
-    return stages
-
-
-def _final_stages(lines: List[str]) -> List[List[Tuple[int, List[str]]]]:
-    """The last stage, then the stage it builds on, and so on."""
-    found = []
-    wanted = None  # the name of the stage to look at next; None for the last stage
-    for stage in reversed(_stages(lines)):
-        # FROM [--platform=...] image [AS name]
-        origin = [word.lower() for word in stage[0][1] if not word.startswith("--")] if stage else []
-        name = origin[3] if len(origin) > 3 else ""
-        if wanted is not None and name != wanted:
-            continue
-        found.append(stage)
-        wanted = origin[1] if len(origin) > 1 else ""
-    return found
-
-
-def _final_user(lines: List[str]) -> Optional[Tuple[int, str]]:
-    """The USER the final image runs as, with its line index, or None.
-
-    A stage without a USER line keeps the user of the stage it builds on.
-    """
-    for stage in _final_stages(lines):
-        users = [(index, words[1]) for index, words in stage
-                 if words[0].upper() == "USER" and len(words) > 1]
-        if users:
-            return users[-1]
-    return None
-
-
 def _image_without_shell(lines: List[str]) -> Optional[str]:
     """The image the final stage starts from when a RUN line cannot work in it."""
-    first_stage = _final_stages(lines)[-1]
+    first_stage = final_stages(lines)[-1]
     if not first_stage or first_stage[0][1][0].upper() != "FROM":
         return None
     index, words = first_stage[0]
@@ -183,7 +139,7 @@ def _user_needs_review(lines: List[str]) -> Optional[str]:
     and write what the service needs, which the Dockerfile alone does not tell.
     Without a shell, the RUN line that creates the user breaks the build.
     """
-    found = _final_user(lines)
+    found = final_user(lines)
     if found:
         if found[1].split(":")[0].lower() not in ("root", "0"):
             return None
@@ -202,10 +158,10 @@ def _add_user(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     When that stage has no CMD or ENTRYPOINT the line is appended, which is
     still correct.
     """
-    if _final_user(lines):
+    if final_user(lines):
         return lines, None
 
-    commands = [index for index, words in _stages(lines)[-1]
+    commands = [index for index, words in build_stages(lines)[-1]
                 if words[0].upper() in ("CMD", "ENTRYPOINT")]
     insert_at = commands[-1] if commands else -1
     block = [
@@ -251,7 +207,7 @@ def _add_to_copy(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     silently change what the build produces.
     """
     new_lines, touched = list(lines), []
-    for index, words in (item for stage in _stages(lines) for item in stage):
+    for index, words in (item for stage in build_stages(lines) for item in stage):
         if words[0].upper() != "ADD":
             continue
         # Options such as --chmod come before the sources.

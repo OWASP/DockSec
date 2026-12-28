@@ -922,16 +922,24 @@ def main() -> None:
                     f"checked: {', '.join(unverified_images)}."
                 )
 
-            # --update-baseline: snapshot current findings and skip gating.
-            # A failed licence scan blocks the write: its denied-licence
-            # findings are missing, so the baseline would silently narrow
-            # and the next gated run would treat them as new. Other
-            # incomplete scans keep the pre-licence behaviour.
+            # --update-baseline: never replace a baseline with incomplete
+            # scan results. A failed licence scan blocks the write too: its
+            # denied-licence findings are missing, so the baseline would
+            # silently narrow and the next gated run would treat them as new.
             if args.update_baseline:
-                if license_failed:
-                    output.error(
-                        "Baseline not written: the licence scan failed, "
-                        "so its findings are incomplete."
+                completeness = results.get("completeness") or {}
+                baseline_update_blocked = bool(
+                    license_failed
+                    or failed_services
+                    or unverified_images
+                    or completeness.get("has_detection_gap")
+                )
+
+                if baseline_update_blocked:
+                    scan_ok = False
+                    output.warn(
+                        "Baseline update skipped because the scan was incomplete. "
+                        "The existing baseline was preserved."
                     )
                 else:
                     from docksec import baseline as baseline_mod
@@ -945,8 +953,7 @@ def main() -> None:
                 triggering = _findings_at_or_above(results, args.fail_on)
                 if args.baseline:
                     from docksec import baseline as baseline_mod
-                    new_ids = {baseline_mod.fingerprint(v) for v in baseline_mod.new_findings(results, baseline_fingerprints)}
-                    triggering = [v for v in triggering if baseline_mod.fingerprint(v) in new_ids]
+                    triggering = baseline_mod.new_findings({"json_data": triggering}, baseline_fingerprints)
                 if triggering:
                     gate_triggered = True
                     suffix = " (new since baseline)" if args.baseline else ""
