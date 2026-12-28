@@ -1057,6 +1057,7 @@ class TestBaselineGate(unittest.TestCase):
         argv = ['docksec', '--image-only', '-i', 'test:latest'] + (extra_argv or [])
         with patch('sys.argv', argv), \
              patch('docksec.epss._fetch_batch', return_value=None), \
+             patch('docksec.kev._fetch_feed', return_value=None), \
              patch('docksec.docker_scanner.DockerSecurityScanner') as cls:
             scanner = self.scanner = Mock()
             cls.return_value = scanner
