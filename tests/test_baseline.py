@@ -467,12 +467,28 @@ class TestProvenanceBaseline(unittest.TestCase):
 
     def test_bare_image_reference_keeps_different_repos_and_sha256_ids_apart(self):
         self.assertNotEqual(
-            _fingerprint("localhost:5000/api:1", "localhost:5000/api"),
-            _fingerprint("localhost:5000/web:1", "localhost:5000/web"),
+            baseline.fingerprint({
+                "VulnerabilityID": "image-unsigned",
+                "Target": "localhost:5000/api:1",
+                "PkgName": "localhost:5000/api",
+            }),
+            baseline.fingerprint({
+                "VulnerabilityID": "image-unsigned",
+                "Target": "localhost:5000/web:1",
+                "PkgName": "localhost:5000/web",
+            }),
         )
         self.assertNotEqual(
-            _fingerprint("sha256:ab12", "sha256:ab12"),
-            _fingerprint("sha256:cd34", "sha256:cd34"),
+            baseline.fingerprint({
+                "VulnerabilityID": "image-unsigned",
+                "Target": "sha256:ab12",
+                "PkgName": "sha256:ab12",
+            }),
+            baseline.fingerprint({
+                "VulnerabilityID": "image-unsigned",
+                "Target": "sha256:cd34",
+                "PkgName": "sha256:cd34",
+            }),
         )
 
     def test_verify_images_resolves_relative_dockerfile_path_for_baseline(self):
