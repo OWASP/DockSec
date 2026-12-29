@@ -40,6 +40,31 @@ class TestExposedCredentialedDatastore(unittest.TestCase):
         }))
         self.assertEqual(found, [])
 
+    def test_ipv6_loopback_binding_is_not_a_chain(self):
+        """[::1] is the IPv6 form of 127.0.0.1, so it is not reachable either."""
+        found = chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": ["[::1]:5432:5432"],
+                "environment": {"POSTGRES_PASSWORD": "hunter2"},
+            }
+        }))
+        self.assertEqual(found, [])
+
+    def test_ipv6_all_interfaces_binding_is_a_chain(self):
+        """[::] is the IPv6 form of 0.0.0.0, so the datastore is reachable."""
+        found = chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": ["[::]:5432:5432"],
+                "environment": {"POSTGRES_PASSWORD": "hunter2"},
+            }
+        }))
+        self.assertEqual(
+            [c["chain_id"] for c in found],
+            ["chain-exposed-credentialed-datastore"],
+        )
+
     def test_no_credential_is_not_this_chain(self):
         found = chains.detect(_stack({
             "db": {"image": "postgres:16", "ports": ["5432:5432"]}

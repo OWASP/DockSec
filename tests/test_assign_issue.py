@@ -5,6 +5,7 @@ rules that decide what the bots do with what they read.
 """
 
 import importlib.util
+import re
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -80,6 +81,17 @@ class StaleTests(unittest.TestCase):
     def test_a_comment_from_the_assignee_resets_the_clock(self):
         recent = T0 + timedelta(days=12)
         self.assertIsNone(assign.stale_action(T0, recent, False, T0 + timedelta(days=15)))
+
+
+class StaleWorkflowTests(unittest.TestCase):
+    """The stale workflow must not close issues the bot still offers."""
+
+    def test_claimable_labels_are_exempt_from_stale(self):
+        workflow = (SCRIPTS.parent / "workflows" / "stale.yml").read_text(encoding="utf-8")
+        match = re.search(r"^\s*exempt-issue-labels:(.*)$", workflow, re.MULTILINE)
+        self.assertIsNotNone(match, "stale.yml has no exempt-issue-labels line")
+        exempt = {label.strip() for label in match.group(1).split(",")}
+        self.assertEqual(assign.OPEN_LABELS - exempt, set())
 
 
 class PullRequestLinkTests(unittest.TestCase):
