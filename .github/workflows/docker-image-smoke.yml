@@ -58,6 +58,17 @@ jobs:
             docksec --version
           '
 
+      # fix-PR mode execs `python -m docksec.fix_pr`; with no GITHUB_* env its
+      # context guards must answer exit 2 -- proof of importability in the image.
+      - name: Assert the fix-PR module runs in the image
+        run: |
+          code=0
+          docker run --rm --entrypoint python docksec:smoke -m docksec.fix_pr || code=$?
+          if [ "$code" -ne 2 ]; then
+            echo "::error::python -m docksec.fix_pr exited $code; expected 2"
+            exit 1
+          fi
+
       # Regression guard: /github/workspace is where the Action mounts the
       # user's repository. The image used to install itself there, which both
       # shipped DockSec's own source to every user (including the gitignored

@@ -273,7 +273,7 @@ def test_create_or_update_pr_creates_when_no_open_pr(monkeypatch):
 
     gets = [c for c in calls if c[0] == "GET"]
     assert "state=open" in gets[0][1]
-    assert "head=acme:docksec/fixes" in gets[0][1]
+    assert "head=acme:docksec%2Ffixes" in gets[0][1]
 
     posts = [c for c in calls if c[0] == "POST"]
     assert len(posts) == 1
@@ -314,6 +314,24 @@ def test_create_or_update_pr_updates_when_open_pr_exists(monkeypatch):
     assert payload["title"] == "docksec: apply safe autofixes"
     assert payload["body"] == body
     assert result == 7
+
+def test_create_or_update_pr_error_shaped_body_creates(monkeypatch):
+    calls = []
+    def fake_urlopen(req, timeout=None):
+        calls.append(req.method)
+        if req.method == "GET":
+            return FakeResponse({})
+        if req.method == "POST":
+            return FakeResponse({"number": 9}, status=201)
+        raise AssertionError(f"unexpected call: {req.method}")
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", fake_urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/widget")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    assert fp.create_or_update_pr("t", "b", "main") == 9
+    assert calls == ["GET", "POST"]
 
 def test_render_pr_body_full_result(monkeypatch):
     result = FixResult()
@@ -480,9 +498,8 @@ def test_run_fix_pr_commit_false_still_opens_pr(monkeypatch):
 
     assert fp.run_fix_pr() == 0
     assert recorded["ensure"] == "abc123"
-    # Identical content must not suppress PR creation: the branch may hold
-    # the fix with no open PR (a prior run died after the commit, or the PR
-    # was closed), and create_or_update_pr creates one when none is open.
+    # A skipped commit (fixed text equals the reset base) must not suppress
+    # PR creation: create_or_update_pr still opens one when none is open.
     assert "pr" in recorded
 
 def test_run_fix_pr_rescan_none_body_says_not_compared(monkeypatch):

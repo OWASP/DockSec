@@ -41,16 +41,16 @@ jobs:
           github_token: ${{ github.token }}
 ```
 
-- The permissions allow it to create the branch, commit the Dockerfile, and open/update the PR; without them those API calls fail.
+- The permissions allow it to create the branch, commit the Dockerfile, and open/update the PR.
 
 
 ## Threat model
 
 - It refuses pull_request events: that trigger runs with write permissions against code from a pull request, possibly from an untrusted fork, where a malicious PR could abuse the token. Fix-PR runs only on trusted events - push, schedule, or manual dispatch - and only on the default branch, so fixes are computed from the tree the PR is based on.
 
-- It commits only the safe subset. Only the deterministic mechanical fixes - the same list as ``--fix``. No judgement calls, no model output. The diff is entirely predictable and reviewable.
+- It commits only the safe subset - the deterministic mechanical fixes, the same list as ``--fix``. No judgement calls, no model output; the diff is predictable and reviewable.
 
-- A human still merges. The action opens or updates the PR but never merges it. A person reviews the diff and runs the build.
+- A human still merges: a person reviews the diff and runs the build.
 
 - The token's scope comes from permissions. The action uses the workflow's GITHUB_TOKEN to create the branch, commit, and open the PR; those powers come from the permissions: block (contents: write, pull-requests: write). The token is repo-scoped and short-lived.
 
