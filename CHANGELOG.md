@@ -48,6 +48,11 @@ All notable changes to DockSec are documented in this file.
   suppressed unless the healthcheck is set to `disable: true`. Standalone
   Dockerfile scans are unchanged. (#399)
 
+- **`--fix` no longer converts an `ADD` that `COPY` cannot replace.** `ADD ${APP_URL} /app.jar`
+  became `COPY`, which cannot download, so the build failed. `ADD rootfs.txz /` was copied
+  instead of unpacked. Sources with a variable, `git://` and `ssh://` sources, more archive
+  names, and options that only `ADD` has are now left alone. (#454)
+
 - **`--update-baseline` no longer overwrites an existing baseline when the scan
   was incomplete.** Before, the baseline was saved even when Compose services
   failed to scan, images stayed unverified or detection gaps were reported,
