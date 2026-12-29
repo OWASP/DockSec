@@ -1,6 +1,6 @@
 import os
 import re
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 from pathlib import Path
 
 try:
@@ -14,13 +14,106 @@ from docksec.chains import (
     _parse_volume,
 )
 from docksec.enums import Severity
-from docksec.redact import has_url_password
+from docksec.redact import has_url_password, starts_with_variable
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
+from docksec.errors import CompromisedScannerError
 
 logger = get_custom_logger(__name__)
 
 RULE_DOC_BASE_URL = "https://github.com/OWASP/DockSec/blob/main/docs/rules"
+
+
+_VARIABLE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+
+def _closing_brace(text: str, start: int) -> Optional[int]:
+    """Index of the ``}`` that closes a ``${`` opened just before ``start``.
+
+    A nested ``${...}`` inside a default is counted, so the outer expression
+    ends at its own closing brace.
+    """
+    depth = 1
+    index = start
+    while index < len(text):
+        if text.startswith('${', index):
+            depth += 1
+            index += 2
+            continue
+        if text[index] == '}':
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _default_value(expression: str) -> Optional[str]:
+    """The default of an expression like ``VAR:-default``, or None.
+
+    Only the ``:-`` and ``-`` forms carry a default. A bare variable and the
+    ``:?`` / ``:+`` forms need a value DockSec does not have, so they return
+    None and the text is kept as written.
+    """
+    match = _VARIABLE_NAME.match(expression)
+    if not match:
+        return None
+    rest = expression[match.end():]
+    if rest.startswith(':-'):
+        default = rest[2:]
+    elif rest.startswith('-'):
+        default = rest[1:]
+    else:
+        return None
+    return _expand_defaults(default)
+
+
+def _expand_defaults(text: str) -> str:
+    """Use the defaults written in a Compose value.
+
+    ``${VAR:-default}`` and ``${VAR-default}`` become the default, nested ones
+    included. A variable without a default, and the ``:?`` / ``:+`` forms, are
+    left as written. So is ``$$``, a literal dollar sign in Compose: as a single
+    ``$`` it would read as the start of a variable.
+    """
+    if '$' not in text:
+        return text
+    parts: List[str] = []
+    index = 0
+    while index < len(text):
+        if text[index] == '$' and index + 1 < len(text):
+            following = text[index + 1]
+            if following == '$':
+                parts.append('$$')
+                index += 2
+                continue
+            if following == '{':
+                close = _closing_brace(text, index + 2)
+                if close is not None:
+                    default = _default_value(text[index + 2:close])
+                    if default is None:
+                        parts.append(text[index:close + 1])
+                    else:
+                        parts.append(default)
+                    index = close + 1
+                    continue
+        parts.append(text[index])
+        index += 1
+    return ''.join(parts)
+
+
+def expand_compose_defaults(text: str) -> str:
+    """Expand Compose variable defaults in the text of a Compose file.
+
+    Compose interpolates the file before parsing it as YAML, so expanding the
+    defaults at that point keeps a value's type as written: ``${RO:-true}``
+    becomes a boolean and ``${DB_PORT:-5432}`` a number, as a literal would.
+    DockSec has no environment to read and does not read .env or the shell, so
+    only a default written in the file is used: the same file gives the same
+    result on every machine. A variable without a default and the ``:?`` /
+    ``:+`` forms stay as written, and so does ``$$``, a literal dollar sign.
+    """
+    return _expand_defaults(text)
 
 
 class ComposeScanner:
@@ -34,8 +127,9 @@ class ComposeScanner:
         
     def parse(self) -> bool:
         try:
-            with open(self.compose_path, 'r') as f:
-                self.data = self.yaml.load(f)
+            with open(self.compose_path, 'r', encoding='utf-8') as f:
+                text = f.read()
+            self.data = self.yaml.load(expand_compose_defaults(text))
             if not isinstance(self.data, dict):
                 logger.error("Invalid compose file: not a dictionary")
                 return False
@@ -44,7 +138,7 @@ class ComposeScanner:
             logger.error(f"Failed to parse compose file: {e}")
             return False
 
-    def _add_finding(self, rule_id: str, severity: Severity, title: str, description: str, remediation: str, service: str, line: int):
+    def _add_finding(self, rule_id: str, severity: Severity, title: str, description: str, remediation: str, service: str, line: int, subject: str = ""):
         self.findings.append({
             "VulnerabilityID": rule_id,
             "Severity": severity.value,
@@ -62,6 +156,10 @@ class ComposeScanner:
             "Status": "affected",
             "CVSS": "N/A",
             "PrimaryURL": f"{RULE_DOC_BASE_URL}/{rule_id}.md",
+            # What the rule matched, when it can match several things in one
+            # service. Baselines tell those findings apart by it. Optional, like
+            # Line on Dockerfile findings: read it with .get().
+            "Subject": subject,
         })
 
     def _get_line(self, node: Any, default: int = 0) -> int:
@@ -174,12 +272,13 @@ class ComposeScanner:
             return
         dangerous = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'ALL'}
         for cap in cap_add:
-            if str(cap).upper().removeprefix('CAP_') in dangerous:
+            name = str(cap).upper().removeprefix('CAP_')
+            if name in dangerous:
                 self._add_finding(
                     "compose-dangerous-capabilities", Severity.CRITICAL, "Dangerous Capabilities",
                     f"cap_add includes {cap}.",
                     "Drop to least privilege.",
-                    service, self._get_line(cap_add, default_line)
+                    service, self._get_line(cap_add, default_line), name
                 )
 
     def _check_sensitive_host_mount(self, service: str, config: dict, default_line: int):
@@ -197,7 +296,7 @@ class ComposeScanner:
                     "compose-sensitive-host-mount", Severity.CRITICAL, "Sensitive Host Mount",
                     f"Bind mount of sensitive host directory: {path}.",
                     "Scope to a specific subpath and mount read-only where possible.",
-                    service, self._get_line(volumes, default_line)
+                    service, self._get_line(volumes, default_line), path
                 )
 
     def _check_plaintext_secret_env(self, service: str, config: dict, default_line: int):
@@ -207,22 +306,22 @@ class ComposeScanner:
             for item in env:
                 if isinstance(item, str) and '=' in item:
                     k, v = item.split('=', 1)
-                    if (self._is_secret_key(k) and v and not v.startswith('${')) or has_url_password(v):
+                    if (self._is_secret_key(k) and v and not starts_with_variable(v)) or has_url_password(v):
                         self._add_finding(
                             "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                             "A likely secret in an environment value.",
                             "Move to Docker secrets or an injected secret store; never commit.",
-                            service, self._get_line(env, default_line)
+                            service, self._get_line(env, default_line), str(k)
                         )
         elif isinstance(env, dict):
             for k, v in env.items():
                 val = "" if v is None else str(v)
-                if (self._is_secret_key(k) and val and not val.startswith('${')) or has_url_password(val):
+                if (self._is_secret_key(k) and val and not starts_with_variable(val)) or has_url_password(val):
                     self._add_finding(
                         "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                         "A likely secret in an environment value.",
                         "Move to Docker secrets or an injected secret store; never commit.",
-                        service, self._get_line(env, default_line)
+                        service, self._get_line(env, default_line), str(k)
                     )
 
     # Suffixes marking a variable that holds a *path to* a secret rather than
@@ -294,7 +393,7 @@ class ComposeScanner:
                     "compose-port-bound-all-interfaces", Severity.HIGH, "Sensitive Port Bound to All Interfaces",
                     f"Port {published} ({service_type}) is published with no host IP, binding 0.0.0.0.",
                     "Bind to 127.0.0.1, or use expose for internal-only traffic.",
-                    service, self._get_line(ports, default_line)
+                    service, self._get_line(ports, default_line), str(published)
                 )
 
     @staticmethod
@@ -317,7 +416,7 @@ class ComposeScanner:
                     "compose-disabled-security-opt", Severity.HIGH, "Disabled Security Options",
                     "security_opt sets apparmor:unconfined or seccomp:unconfined.",
                     "Keep default profiles unless there is a tested reason.",
-                    service, self._get_line(sec_opt, default_line)
+                    service, self._get_line(sec_opt, default_line), name
                 )
 
     def _check_no_non_root_user(self, service: str, config: dict, default_line: int):
@@ -345,7 +444,7 @@ class ComposeScanner:
             if 'resources' in config['deploy'] and isinstance(config['deploy']['resources'], dict):
                 if 'limits' in config['deploy']['resources']:
                     has_limits = True
-        if 'mem_limit' in config or 'cpu_limit' in config:
+        if 'mem_limit' in config or 'cpus' in config:
             has_limits = True
             
         if not has_limits:
@@ -622,6 +721,10 @@ class ComposeOrchestrator:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
                             f['Image'] = image_name
                         all_findings.extend(res['json_data'])
+            except CompromisedScannerError:
+                # A refused binary is not a failed service: it stops the run, so
+                # the CLI can exit 3 instead of reporting every service as failed.
+                raise
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
                 all_success = False

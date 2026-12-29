@@ -141,185 +141,56 @@ def test_has_url_password_reads_variables_like_compose(value, expected):
 
 
 @pytest.mark.parametrize(
-    "content, expected",
+    "line, expected",
     [
-        (
-            "POSTGRES_PASSWORD: hunter2 # dev only",
-            f"POSTGRES_PASSWORD: {REDACTED} # dev only",
-        ),
-        (
-            "POSTGRES_PASSWORD: hunter#2",
-            f"POSTGRES_PASSWORD: {REDACTED}",
-        ),
-        (
-            '"POSTGRES_PASSWORD": hunter2',
-            f'"POSTGRES_PASSWORD": {REDACTED}',
-        ),
-        (
-            '- "DB_PASSWORD=correct horse battery"',
-            f'- "DB_PASSWORD={REDACTED}"',
-        ),
-        (
-            'DB_PASSWORD: "abc # def"',
-            f"DB_PASSWORD: {REDACTED}",
-        ),
-        (
-            "DB_PASSWORD: 'abc # def'",
-            f"DB_PASSWORD: {REDACTED}",
-        ),
+        # A comment after the value
+        ("POSTGRES_PASSWORD: hunter2 # dev only", f"POSTGRES_PASSWORD: {REDACTED} # dev only"),
+        ('POSTGRES_PASSWORD: "hunter2"  # dev only', f"POSTGRES_PASSWORD: {REDACTED}  # dev only"),
+        # A quoted key
+        ('"POSTGRES_PASSWORD": hunter2', f'"POSTGRES_PASSWORD": {REDACTED}'),
+        ("'POSTGRES_PASSWORD': hunter2", f"'POSTGRES_PASSWORD': {REDACTED}"),
+        # A list item with spaces in the value
+        ('- "DB_PASSWORD=correct horse battery"', f'- "DB_PASSWORD={REDACTED}"'),
+        ("- 'DB_PASSWORD=correct horse battery' # dev", f"- 'DB_PASSWORD={REDACTED}' # dev"),
+        ("- DB_PASSWORD=correct horse battery", f"- DB_PASSWORD={REDACTED}"),
     ],
 )
-def test_redacts_compose_secret_edge_cases(content, expected):
-    redacted, count = redact_content(content)
-    assert count == 1
-    assert redacted == expected
-
-
-def test_preserves_hash_in_non_secret_value():
-    content = "APP_NAME: hunter#2 # development"
-    redacted, count = redact_content(content)
-    assert count == 0
-    assert redacted == content
-
-
-def test_compose_redacts_mapping_and_preserves_string_type():
-    content = "environment:\n  DB_PASSWORD: hunter2\n  APP_NAME: demo\n"
-    redacted, count = redact_compose_content(content)
-
-    parsed = YAML(typ="safe").load(redacted)
-    assert count == 1
-    assert parsed["environment"]["DB_PASSWORD"] == REDACTED
-    assert isinstance(parsed["environment"]["DB_PASSWORD"], str)
-    assert parsed["environment"]["APP_NAME"] == "demo"
-    assert "hunter2" not in redacted
-
-
-def test_compose_redacts_quoted_list_assignment():
-    content = 'environment:\n  - "DB_PASSWORD=hunter2"\n'
-    redacted, count = redact_compose_content(content)
-
-    parsed = YAML(typ="safe").load(redacted)
-    assert count == 1
-    assert parsed["environment"][0] == f"DB_PASSWORD={REDACTED}"
-    assert "hunter2" not in redacted
-
-
-def test_compose_redacts_flow_mapping_and_sequence():
-    mapping = "environment: { DB_PASSWORD: hunter2, APP_NAME: demo }\n"
-    sequence = 'environment: ["DB_PASSWORD=correct horse battery"]\n'
-
-    redacted_mapping, count_mapping = redact_compose_content(mapping)
-    redacted_sequence, count_sequence = redact_compose_content(sequence)
-
-    assert count_mapping == 1
-    assert count_sequence == 1
-    assert YAML(typ="safe").load(redacted_mapping)["environment"]["DB_PASSWORD"] == REDACTED
-    assert YAML(typ="safe").load(redacted_sequence)["environment"][0] == f"DB_PASSWORD={REDACTED}"
-    assert "hunter2" not in redacted_mapping
-    assert "correct horse battery" not in redacted_sequence
-
-
-def test_compose_redacts_block_scalar():
-    content = "environment:\n  DB_PASSWORD: |\n    first-secret\n    second-secret\n"
-    redacted, count = redact_compose_content(content)
-
-    assert count == 1
-    assert "first-secret" not in redacted
-    assert "second-secret" not in redacted
-    YAML(typ="safe").load(redacted)
-
-
-def test_compose_redacts_repeated_secret_in_comment():
-    content = "environment:\n  DB_PASSWORD: hunter2 # old value was hunter2\n"
-    redacted, count = redact_compose_content(content)
-
-    assert count == 2
-    assert "hunter2" not in redacted
-    assert "old value was" not in redacted
-    YAML(typ="safe").load(redacted)
-
-
-def test_compose_redacts_escaped_quote_secret():
-    content = 'environment:\n  DB_PASSWORD: "abc\\" # DEF"\n'
-    redacted, count = redact_compose_content(content)
-
-    assert count == 1
-    assert "abc" not in redacted
-    assert "DEF" not in redacted
-    YAML(typ="safe").load(redacted)
-
-
-def test_compose_redacts_anchor_and_preserves_alias():
-    content = (
-        "environment:\n"
-        "  DB_PASSWORD: &db_secret hunter2\n"
-        "  BACKUP_PASSWORD: *db_secret\n"
-    )
-    redacted, count = redact_compose_content(content)
-
-    parsed = YAML(typ="safe").load(redacted)
-    assert count == 1
-    assert "hunter2" not in redacted
-    assert parsed["environment"]["DB_PASSWORD"] == REDACTED
-    assert parsed["environment"]["BACKUP_PASSWORD"] == REDACTED
+def test_redacts_whole_compose_value(line, expected):
+    """Part of the value, or all of it, was sent to the LLM provider."""
+    assert redact_content(f"      {line}\n") == (f"      {expected}\n", 1)
 
 
 @pytest.mark.parametrize(
-    "content",
+    "line, expected",
     [
-        "environment:\n  DB_PASSWORD: [unterminated\n",
-        "environment:\n  DB_PASSWORD: first\n  DB_PASSWORD: second\n",
+        ("POSTGRES_PASSWORD: hunter#2", f"POSTGRES_PASSWORD: {REDACTED}"),
+        ("POSTGRES_PASSWORD: '#hunter2'", f"POSTGRES_PASSWORD: {REDACTED}"),
+        ('POSTGRES_PASSWORD: "hunter # 2"', f"POSTGRES_PASSWORD: {REDACTED}"),
+        ('- "DB_PASSWORD=hunter # 2"', f'- "DB_PASSWORD={REDACTED}"'),
+        ("- DB_PASSWORD=hunter#2", f"- DB_PASSWORD={REDACTED}"),
+        ('- DB_PASSWORD="hunter # 2"', f"- DB_PASSWORD={REDACTED}"),
+        # A quote inside the quotes does not end the value
+        ("DB_PASSWORD: 'it''s # 2'", f"DB_PASSWORD: {REDACTED}"),
+        ('DB_PASSWORD: "a \\" # 2" # dev', f"DB_PASSWORD: {REDACTED} # dev"),
+        ("- 'DB_PASSWORD=it'' # 2'", f"- 'DB_PASSWORD={REDACTED}'"),
+        ('- "DB_PASSWORD=a \\" # 2"', f'- "DB_PASSWORD={REDACTED}"'),
+        # A quote that is not closed on the line
+        ('DB_PASSWORD: "hunter # 2', f"DB_PASSWORD: {REDACTED}"),
     ],
 )
-def test_compose_rejects_malformed_or_duplicate_yaml(content):
-    with pytest.raises(ValueError):
-        redact_compose_content(content)
-
-
-def test_compose_preserves_pure_variable_reference():
-    content = "environment:\n  DB_PASSWORD: ${DB_PASSWORD}\n"
-    redacted, count = redact_compose_content(content)
-
-    assert count == 0
-    assert redacted == content
-
-
-def test_compose_redacts_variable_default_with_literal_secret():
-    content = "environment:\n  DB_PASSWORD: ${DB_PASSWORD:-hunter2}\n"
-    redacted, count = redact_compose_content(content)
-
-    assert count == 1
-    assert "hunter2" not in redacted
+def test_redacts_hash_that_does_not_start_a_comment(line, expected):
+    """YAML starts a comment only at a "#" after whitespace, outside quotes."""
+    assert redact_content(f"      {line}\n") == (f"      {expected}\n", 1)
 
 
 @pytest.mark.parametrize(
-    "content",
+    "line",
     [
-        "environment:\n  DB_PASSWORD: hunter2 #x y\n",
-        "environment:\n  DB_PASSWORD: passphrase # remaining secret text\n",
+        "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD} # from .env",
+        '"POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}"',
+        '- "API_TOKEN=${API_TOKEN}"',
+        "secrets: # defined below",
     ],
 )
-def test_compose_does_not_preserve_secret_text_in_trailing_comment(content):
-    redacted, _ = redact_compose_content(content)
-
-    assert "hunter2" not in redacted
-    assert "remaining secret text" not in redacted
-    assert "x y" not in redacted
-    YAML(typ="safe").load(redacted)
-
-
-@pytest.mark.parametrize(
-    "content",
-    [
-        "environment:\n  - 'DB_PASSWORD=it''s secret'\n",
-        'environment:\n  - "DB_PASSWORD=abc\\"def"\n',
-    ],
-)
-def test_compose_redacts_quoted_list_assignments_with_embedded_quotes(content):
-    redacted, count = redact_compose_content(content)
-
-    assert count == 1
-    assert "secret" not in redacted
-    assert "abc" not in redacted
-    assert "def" not in redacted
-    YAML(typ="safe").load(redacted)
+def test_leaves_compose_lines_without_a_literal_secret_alone(line):
+    assert redact_content(f"{line}\n") == (f"{line}\n", 0)

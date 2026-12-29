@@ -17,6 +17,7 @@ from typing import Dict, List, Optional
 
 from docksec.enums import Severity
 from docksec.epss import priority_rank
+from docksec.provenance import DockerfileError, find_base_images
 
 # Dockerfile rules with a deterministic edit. Maps a rule ID to a short
 # instruction and, where the change is mechanical enough to apply
@@ -212,7 +213,10 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
     # In a compose run each finding also names its image. Two images can carry
     # the same package on different releases, and a version one release fixes
     # may not exist on the other, so each image keeps its own command (#388).
-    # A single-image scan names no image and groups exactly as before.
+    # A single-image scan names no image.
+    #
+    # The package manager is part of the key too: Debian and npm both have a
+    # package called tar, and neither can install the other's version.
     by_package: Dict[tuple, Dict] = {}
     for finding in findings:
         fixed_raw = finding.get("FixedVersion")
@@ -221,12 +225,13 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
             continue
         fixed = _best_fixed_version(fixed_raw)
         image = finding.get("Image") or None
-        entry = by_package.setdefault((package, image), {
+        manager = _package_manager_hint(finding)
+        entry = by_package.setdefault((package, image, manager), {
             "package": package,
             "image": image,
             "installed": finding.get("InstalledVersion") or "current",
             "fixed": fixed,
-            "manager": _package_manager_hint(finding),
+            "manager": manager,
             "severity": finding.get("Severity"),
             "priority": finding.get("Priority"),
             "finding_count": 0,
@@ -277,6 +282,7 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
             -Severity.rank(e["severity"]),
             e["package"],
             e["image"] or "",
+            e["manager"] or "",
         )
     )
 
@@ -340,38 +346,41 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
 def _service_from_target(target) -> Optional[str]:
     """Extract the service name from a compose finding's target.
 
-    Compose findings encode location as ``file:service:line``.
+    Compose findings encode location as ``file:service:line``. Splitting from
+    the right preserves colons in Windows drive letters or directory names.
     """
     if not target:
         return None
-    parts = str(target).split(":")
-    return parts[1] if len(parts) >= 3 else None
+    parts = str(target).rsplit(":", 2)
+    return parts[1] if len(parts) == 3 else None
 
 
 def suggest_base_image_pin(dockerfile_path: str) -> Optional[str]:
     """Read the Dockerfile and suggest a concrete FROM replacement.
 
-    Only returns something when the base image genuinely uses a mutable tag, so
-    the suggestion is never speculative.
+    Checks the first external base image (matching the previous single-FROM
+    behavior; ``find_base_images`` already excludes ``scratch`` and references
+    to earlier stages). Digest-pinned images and images with explicit
+    non-``latest`` tags are skipped.
     """
     try:
         with open(dockerfile_path, "r", encoding="utf-8", errors="ignore") as handle:
             content = handle.read()
-    except OSError:
+        images = find_base_images(content)
+    except (OSError, DockerfileError):
         return None
 
-    match = re.search(
-        r"^\s*FROM\s+(?P<image>[^\s:@]+)(?::(?P<tag>[^\s@]+))?",
-        content, re.MULTILINE | re.IGNORECASE,
-    )
-    if not match:
+    if not images:
         return None
-
-    image = match.group("image")
-    tag = match.group("tag")
-    if tag and tag != "latest":
+    _, _, image = images[0]
+    if not image or "@" in image:
         return None
+    prefix, sep, name = image.rpartition("/")
+    repo, _, tag = name.partition(":")
+    if tag and tag.lower() != "latest":
+        return None
+    base = f"{prefix}{sep}{repo}"
     return (
-        f"FROM {image}:<explicit-version>   "
-        f"# replace '{image}{':' + tag if tag else ''}' with a pinned tag or digest"
+        f"FROM {base}:<explicit-version>   "
+        f"# replace '{image}' with a pinned tag or digest"
     )

@@ -2,6 +2,7 @@
 import unittest
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from unittest.mock import patch, Mock
@@ -1572,6 +1573,104 @@ class TestDockerfileOnlyNotice(unittest.TestCase):
     def test_verbose_adds_the_image_hint(self):
         notices = self._notices(["--verbose"])
         self.assertIn("Scanning the Dockerfile only", notices)
+
+
+class TestCompromisedTrivyExitsThree(unittest.TestCase):
+    """The CLI maps a refused scanner to exit 3 in every mode that builds one."""
+
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.dockerfile = os.path.join(self.test_dir, "Dockerfile")
+        with open(self.dockerfile, "w") as handle:
+            handle.write("FROM ubuntu:latest\n")
+        self.compose = os.path.join(self.test_dir, "docker-compose.yml")
+        with open(self.compose, "w") as handle:
+            handle.write("services:\n  web:\n    build: .\n")
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    @staticmethod
+    def _probe(command, **kwargs):
+        completed = Mock()
+        completed.stdout = "Version: 0.69.5\n" if command[0] == "trivy" else "Version: 9.9.9"
+        completed.stderr = ""
+        return completed
+
+    def _exit_code(self, argv):
+        from docksec.cli import main
+
+        with patch.object(sys, "argv", argv), patch("subprocess.run", side_effect=self._probe):
+            with self.assertRaises(SystemExit) as caught:
+                main()
+        return caught.exception.code
+
+    def test_dockerfile_scan_exits_three(self):
+        self.assertEqual(self._exit_code(["docksec", self.dockerfile, "--scan-only"]), 3)
+
+    def test_compose_scan_exits_three(self):
+        # The reason the check sits where it does: Compose builds one scanner per
+        # service inside a per-service try, which used to record a refusal as a
+        # failed service.
+        self.assertEqual(
+            self._exit_code(["docksec", "--compose", self.compose, "--scan-only"]), 3
+        )
+
+    def test_image_only_scan_exits_three(self):
+        # A different construction site in the same try: same exit code.
+        self.assertEqual(
+            self._exit_code(["docksec", "-i", "alpine:3.20", "--image-only"]), 3
+        )
+
+    def test_an_import_error_from_the_scanner_module_still_exits_three(self):
+        # The handler names a class imported at module level, so a failure to
+        # import the scanner reaches the existing ImportError path instead of
+        # raising NameError while handling it. A None entry makes the import fail.
+        from docksec.cli import main
+
+        with patch.dict(sys.modules, {"docksec.docker_scanner": None}), \
+             patch.object(sys, "argv", ["docksec", self.dockerfile, "--scan-only"]):
+            with self.assertRaises(SystemExit) as caught:
+                main()
+        self.assertEqual(caught.exception.code, 3)
+
+    def test_a_missing_trivy_exits_three_not_two(self):
+        # The docs claimed exit 2 here. The ValueError path sets scan_ok=False,
+        # which ends the run at exit 3, so pin the code that is actually used.
+        from docksec.cli import main
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[0] == "trivy":
+                raise FileNotFoundError(2, "No such file or directory", "trivy")
+            return subprocess.CompletedProcess(cmd, 0, stdout="2.12.0", stderr="")
+
+        # The message is what says "missing", so assert on it too: a NameError
+        # in the fixture would otherwise reach `except Exception` and pass.
+        import contextlib
+        import io
+
+        out = io.StringIO()
+        with patch("docksec.docker_scanner.subprocess.run", side_effect=fake_run), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+             patch.object(sys, "argv", ["docksec", self.dockerfile, "--scan-only"]):
+            with self.assertRaises(SystemExit) as caught:
+                main()
+        self.assertEqual(caught.exception.code, 3)
+        self.assertIn("Missing required tools", out.getvalue())
+
+    def test_the_message_names_the_release_and_the_advisory(self):
+        from docksec.cli import main
+
+        with patch.object(sys, "argv", ["docksec", self.dockerfile, "--scan-only"]), \
+             patch("subprocess.run", side_effect=self._probe), \
+             patch("docksec.output.error") as error:
+            with self.assertRaises(SystemExit):
+                main()
+        printed = " ".join(str(c.args[0]) for c in error.call_args_list)
+        self.assertIn("0.69.5", printed)
+        self.assertIn("GHSA-69fq-xp46-6x23", printed)
 
 
 if __name__ == '__main__':

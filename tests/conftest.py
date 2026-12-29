@@ -197,12 +197,18 @@ def _fail_if_blocked(nodeid: str, blocked: list[str]) -> None:
 
 @pytest.fixture(autouse=True)
 def _network_guard(request: Any, monkeypatch: Any) -> Iterator[None]:
-    """Block outbound sockets; keep test_epss.py on the real _fetch_batch."""
+    """Block outbound sockets; keep test_epss.py on the real _fetch_batch and
+    test_eol.py on the real _fetch_releases."""
     if request.node.get_closest_marker("network"):
         yield
         return
     if request.path.name != "test_epss.py":
         monkeypatch.setattr("docksec.epss._fetch_batch", lambda _cves: None)
+    if request.path.name != "test_eol.py":
+        # A CLI test with a Dockerfile runs the end-of-life check. Without a
+        # warm cache in the scanner's results directory it would call
+        # endoflife.date, so it gets a failed lookup instead.
+        monkeypatch.setattr("docksec.eol._fetch_releases", lambda _product: None)
     blocked = _install_net_guard(monkeypatch, request.node.nodeid)
     yield
     _fail_if_blocked(request.node.nodeid, blocked)

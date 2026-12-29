@@ -380,6 +380,62 @@ class TestAptNoRecommends(unittest.TestCase):
         self.assertIsNone(description)
         self.assertEqual(result[0].count("--no-install-recommends"), 1)
 
+    def test_non_run_lines_and_heredocs_are_left_alone(self):
+        cases = {
+            "comment": "FROM debian:12\n# apt-get install -y curl\n",
+            "env": 'FROM debian:12\nENV NOTE="run apt-get install -y curl"\n',
+            "label": 'FROM debian:12\nLABEL hint="apt-get install -y curl"\n',
+            "heredoc": (
+                "FROM debian:12\n"
+                "RUN cat <<EOF > /notes.txt\n"
+                "apt-get install -y curl\n"
+                "EOF\n"
+            ),
+        }
+        for name, content in cases.items():
+            with self.subTest(name):
+                lines = content.splitlines(keepends=True)
+                result, description = autofix._apt_no_recommends(lines)
+                self.assertEqual(result, lines)
+                self.assertIsNone(description)
+
+    def test_flag_on_continuation_line_is_not_duplicated(self):
+        lines = [
+            "FROM debian:12\n",
+            "RUN apt-get update && apt-get install \\\n",
+            "    --no-install-recommends \\\n",
+            "    -y curl\n",
+        ]
+        result, description = autofix._apt_no_recommends(lines)
+        self.assertEqual(result, lines)
+        self.assertIsNone(description)
+
+    def test_multiline_run_edits_command_not_comment(self):
+        lines = [
+            "FROM debian:12\n",
+            "RUN apt-get update && \\\n",
+            "    # consider --no-install-recommends later\n",
+            "    apt-get install -y curl\n",
+        ]
+        expected = [
+            "FROM debian:12\n",
+            "RUN apt-get update && \\\n",
+            "    # consider --no-install-recommends later\n",
+            "    apt-get install --no-install-recommends -y curl\n",
+        ]
+        result, description = autofix._apt_no_recommends(lines)
+        self.assertEqual(result, expected)
+        self.assertEqual(description, "added --no-install-recommends on line(s) 4")
+
+    def test_unclosed_heredoc_is_listed_for_review(self):
+        content = "FROM debian:12\nRUN <<EOF\napt-get install -y curl\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS029"]))
+            self.assertEqual(Path(path).read_text(), content)
+            self.assertEqual(result.applied, [])
+            self.assertIn("never closed", result.skipped[0]["reason"])
+
 
 class TestAddToCopy(unittest.TestCase):
     """ADD has behaviour COPY does not replicate, so only local paths convert."""
@@ -402,6 +458,60 @@ class TestAddToCopy(unittest.TestCase):
         result, description = autofix._add_to_copy(lines)
         self.assertEqual(result, lines)
         self.assertIsNone(description)
+
+    def _converts(self, line):
+        lines = [f"{line}\n"]
+        result, description = autofix._add_to_copy(lines)
+        self.assertEqual(description is not None, result != lines)
+        return result != lines
+
+    def test_variable_source_is_left_alone(self):
+        """The variable can hold a URL or an archive name, which COPY cannot handle."""
+        for line in (
+            "ADD ${APP_URL} /app.jar",
+            "ADD $ROOTFS /",
+            "ADD --chown=1:1 dist/$APP /app",
+            "ADD app.py ${EXTRA} /app/",
+            'ADD ["${APP_URL}", "/app.jar"]',
+            'ADD ["${APP_URL}","/app.jar"]',
+        ):
+            with self.subTest(line):
+                self.assertFalse(self._converts(line))
+
+    def test_every_remote_source_is_left_alone(self):
+        for line in (
+            "ADD HTTPS://example.com/tool /tool",
+            "ADD git://example.com/a.git /src",
+            "ADD ssh://git@example.com/a.git /src",
+            "ADD git@example.com:a/b.git /src",
+            "ADD deploy@example.com:a/b.git /src",
+            'ADD ["https://example.com/tool","/tool"]',
+        ):
+            with self.subTest(line):
+                self.assertFalse(self._converts(line))
+
+    def test_every_archive_name_is_left_alone(self):
+        for name in ("a.tar", "a.tar.zst", "a.tgz", "a.tbz2", "a.txz", "a.TXZ", "a.tzst", "a.gz", "a.tar*"):
+            for line in (f"ADD {name} /", f'ADD ["{name}","/"]', f'ADD "{name}" /'):
+                with self.subTest(line):
+                    self.assertFalse(self._converts(line))
+
+    def test_option_that_copy_does_not_have_is_left_alone(self):
+        for option in ("--unpack=true", "--unpack", "--checksum=sha256:0", "--keep-git-dir=true"):
+            with self.subTest(option):
+                self.assertFalse(self._converts(f"ADD {option} app /app"))
+
+    def test_only_the_sources_decide(self):
+        """A variable or an archive name in the destination does not matter."""
+        for line in (
+            "ADD app.py $HOME/",
+            "ADD --chown=$USER:$USER app.py /app/",
+            "ADD app.py /backup.tar",
+            'ADD ["app.py", "$HOME/"]',
+            'ADD ["my app.py","/app/"]',
+        ):
+            with self.subTest(line):
+                self.assertTrue(self._converts(line))
 
 
 class TestPlanFiltering(unittest.TestCase):

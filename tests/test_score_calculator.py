@@ -394,5 +394,49 @@ class TestSecretFileIndirection(unittest.TestCase):
                 self.assertTrue(self.scanner._is_secret_key(key))
 
 
+class TestExposedPortsConfigScore(unittest.TestCase):
+    """Multi-port EXPOSE lines must deduct for any sensitive port, not just the first."""
+
+    BASE_DOCKERFILE = (
+        "FROM python:3.12-slim\n"
+        "USER app\n"
+        "HEALTHCHECK CMD true\n"
+    )
+
+    def setUp(self):
+        from docksec.score_calculator import SecurityScoreCalculator
+        self.calc = SecurityScoreCalculator()
+
+    def test_sensitive_ports_detected_across_formats(self):
+        cases = [
+            ("single", "EXPOSE 5432\n", 90.0),
+            ("second-on-line", "EXPOSE 8080 5432\n", 90.0),
+            ("tcp-suffix", "EXPOSE 8080/tcp 22/tcp\n", 90.0),
+            ("udp-suffix", "EXPOSE 8080/udp 5432/udp\n", 90.0),
+            ("uppercase-protocol", "EXPOSE 8080/TCP 6379/UDP\n", 90.0),
+            ("line-continuation", "EXPOSE 8080 \\\n  5432/tcp\n", 90.0),
+            ("comment-only", "# EXPOSE 5432\n", 100.0),
+            ("inline-comment", "EXPOSE 8080 # 5432\n", 100.0),
+            ("safe-multi-port", "EXPOSE 8080 8443/tcp\n", 100.0),
+            ("range-covering-postgres", "EXPOSE 5400-5500\n", 90.0),
+            ("safe-range-with-proto", "EXPOSE 3000-3010/tcp\n", 100.0),
+            ("range-covering-ssh-with-proto", "EXPOSE 20-25/tcp\n", 90.0),
+            ("reversed-range-ignored", "EXPOSE 5500-5400\n", 100.0),
+            ("huge-range-overlap-no-oom", "EXPOSE 1-65535\n", 90.0),
+            ("huge-safe-range-no-oom", "EXPOSE 40000-65535\n", 100.0),
+            ("out-of-bounds-range-clamped", "EXPOSE 1-999999999\n", 90.0),
+        ]
+        for label, expose_block, expected in cases:
+            with self.subTest(label=label):
+                score = self.calc._calculate_config_score(
+                    {}, dockerfile_content=self.BASE_DOCKERFILE + expose_block
+                )
+                self.assertEqual(score, expected)
+
+    def test_score_version_bumped(self):
+        from docksec.score_calculator import SCORE_VERSION
+        self.assertGreaterEqual(SCORE_VERSION, 6)
+
+
 if __name__ == "__main__":
     unittest.main()

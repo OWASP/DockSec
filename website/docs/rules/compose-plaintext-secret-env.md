@@ -49,8 +49,10 @@ secrets:
     file: ./db_password.txt   # gitignored, or an external secret
 ```
 
-Interpolation (`POSTGRES_PASSWORD: ${DB_PASSWORD}`) also satisfies this rule, since the value then
-comes from the environment rather than the file.
+Interpolation (`POSTGRES_PASSWORD: ${DB_PASSWORD}` or `$DB_PASSWORD`) also satisfies this rule, since the value then
+comes from the environment rather than the file. A default written in the file
+(`POSTGRES_PASSWORD: ${DB_PASSWORD:-hunter2}`) does not: the default is committed, so it is
+reported.
 
 ## When you might keep it
 

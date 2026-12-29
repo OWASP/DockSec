@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from docksec import doctor
-from docksec.project_config import DocksecFileConfig
+from docksec.project_config import DocksecFileConfig, load_config_file
 
 ENV_VARIABLES = (
     "LLM_PROVIDER",
@@ -297,3 +297,16 @@ def test_cli_dispatches_doctor(monkeypatch):
     with pytest.raises(SystemExit) as exit_info:
         cli.main()
     assert exit_info.value.code == 1
+
+
+def test_ignore_file_from_config_is_found_from_a_subfolder(monkeypatch, tmp_path):
+    (tmp_path / ".docksec.yml").write_text("ignore_file: ignores.yml\n")
+    (tmp_path / "ignores.yml").write_text("ignores:\n  - id: CVE-2024-1111\n    reason: test\n")
+    nested = tmp_path / "services" / "api"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+
+    config, _ = load_config_file(str(tmp_path / ".docksec.yml"))
+    result = doctor.check_ignore_file(config)
+
+    assert result.status == doctor.OK, result

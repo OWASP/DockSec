@@ -49,6 +49,9 @@ repository.
 - `--config FILE` uses a specific file instead of searching.
 - `--no-config` ignores any config file, for reproducible CI runs.
 
+Relative `ignore_file` and `baseline` paths are read from the folder of the config
+file. Paths given as flags are read from the working directory.
+
 The config file in force is shown in the scan banner, so it is always clear
 which policy was applied.
 
@@ -221,3 +224,26 @@ ignores:
     justification: vulnerable_code_not_in_execute_path
     expires: 2027-01-31
 ```
+
+If no waiver qualifies, DockSec writes nothing, leaves an existing `FILE` as it
+is and exits 2, because an OpenVEX document needs at least one statement.
+
+## Scanner safety
+
+DockSec runs the Hadolint and Trivy binaries it finds, so it checks the release of
+Trivy before any scan:
+
+- **A compromised release is refused.** Trivy `0.69.4`, `0.69.5` and `0.69.6`
+  published compromised artifacts (GHSA-69fq-xp46-6x23). Nothing is scanned and
+  DockSec exits `3`, naming the release it read and the advisory.
+- **A version that cannot be read is refused too**, for the same reason. The
+  message says so; install a released Trivy binary.
+- **A missing binary is a different message, not a different code**: it reports
+  `Missing required tools: trivy` with install instructions and also exits `3`,
+  because nothing was scanned. The code says "cannot run"; the message says why.
+
+The check reads `trivy --version`, and accepts the forms real builds print: a
+`Version: X.Y.Z` line (indented, `v`-prefixed or not), or `trivy X.Y.Z`. The
+compromised set is compared on the `X.Y.Z` core, so a rebuilt or vendor-patched
+artifact of one of those releases is refused with whatever suffix it reports.
+There is no flag to skip the check.

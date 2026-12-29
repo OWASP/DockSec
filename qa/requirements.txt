@@ -1,0 +1,3 @@
+# What the end-to-end suite needs besides DockSec itself.
+pytest
+jsonschema

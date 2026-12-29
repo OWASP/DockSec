@@ -14,6 +14,7 @@ consistent data representation.
 
 import csv
 import json
+import math
 import os
 import re
 import warnings
@@ -22,6 +23,7 @@ from typing import Dict, List, Optional
 
 from docksec import output
 from docksec.config import RESULTS_DIR, TEMPLATES_DIR
+from docksec.enums import Severity
 from docksec.score_calculator import SCORE_VERSION
 from docksec.utils import get_custom_logger
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -35,6 +37,16 @@ from fpdf import FPDF  # noqa: E402
 
 # Initialize logger
 logger = get_custom_logger(__name__)
+
+# Version of the JSON output shape, shared by the JSON report and `--json`.
+# Bumped only for a breaking change: a key removed or renamed, a type or meaning
+# changed, or a documented value set changed. A new optional key is not
+# breaking. Independent of SCORE_VERSION, which tracks how scores are computed.
+# Each version has its own file in docs/output-schema/. For a breaking change,
+# add the next one and leave the old one, so its URL keeps describing old output.
+#
+#   1: first versioned shape
+SCHEMA_VERSION = 1
 
 
 class ReportGenerator:
@@ -107,6 +119,7 @@ class ReportGenerator:
 
         json_results = results.get("json_data", [])
         report_data = {
+            "schema_version": SCHEMA_VERSION,
             "scan_info": {
                 "image": self.image_name,
                 "dockerfile": results.get("dockerfile_path", "N/A"),
@@ -346,9 +359,16 @@ class ReportGenerator:
     @staticmethod
     def _sarif_security_severity(vuln: Dict) -> str:
         """The numeric score GitHub ranks by, falling back to severity."""
-        cvss = str(vuln.get("CVSS") or "").strip()
-        if cvss:
-            return cvss
+        raw = vuln.get("CVSS")
+        if raw is not None and not isinstance(raw, bool):
+            cvss = str(raw).strip()
+            if cvss:
+                try:
+                    parsed = float(cvss)
+                except ValueError:
+                    parsed = None
+                if parsed is not None and math.isfinite(parsed) and 0.0 <= parsed <= 10.0:
+                    return cvss
         severity = str(vuln.get("Severity") or "").upper()
         return ReportGenerator._SEVERITY_SCORES.get(severity, "")
 
@@ -731,7 +751,7 @@ class ReportGenerator:
 
             # Vulnerability summary
             pdf.add_section_header("Vulnerability Summary")
-            vulnerabilities = results.get("json_data", [])
+            vulnerabilities = self._most_urgent_first(results.get("json_data", []))
             unrated_note = self._unrated_note(results)
 
             pdf.set_font("helvetica", "", 10)
@@ -840,7 +860,7 @@ class ReportGenerator:
         logger.info(f"Generating HTML report: {output_file}")
 
         try:
-            vulnerabilities = results.get("json_data", [])
+            vulnerabilities = self._most_urgent_first(results.get("json_data", []))
             scan_mode = results.get("scan_mode", "full")
             severity_counts = self._count_by_severity(vulnerabilities)
 
@@ -898,7 +918,7 @@ class ReportGenerator:
         logger.info(f"Generating Markdown report: {output_file}")
 
         try:
-            vulnerabilities = results.get("json_data", [])
+            vulnerabilities = self._most_urgent_first(results.get("json_data", []))
             scan_mode = results.get("scan_mode", "full")
             severity_counts = self._count_by_severity(vulnerabilities)
 
@@ -938,24 +958,25 @@ class ReportGenerator:
                 lines.extend([f"> **Unrated:** {unrated_note}", ""])
 
             lines.extend(["## Vulnerabilities", ""])
+            waived = []
+            suppressed = results.get("suppressed_count")
+            if suppressed:
+                ignore_file = self._escape_markdown(
+                    str(results.get("ignore_file", ""))
+                )
+                waived = [
+                    "",
+                    f"> **Waived:** {suppressed} triaged finding(s) "
+                    f"suppressed via ignore file `{ignore_file}`",
+                ]
             if not vulnerabilities:
                 lines.append(f"{empty}.")
-                suppressed = results.get("suppressed_count")
-                if suppressed:
-                    ignore_file = self._escape_markdown(
-                        str(results.get("ignore_file", ""))
-                    )
-                    lines.extend(
-                        [
-                            "",
-                            f"> **Waived:** {suppressed} triaged finding(s) "
-                            f"suppressed via ignore file `{ignore_file}`",
-                        ]
-                    )
+                lines.extend(waived)
             else:
                 lines.append(
                     f"**Total vulnerabilities:** {len(vulnerabilities)}"
                 )
+                lines.extend(waived)
                 lines.append("")
                 lines.append(
                     "| ID | Severity | KEV | Package | Installed Version | "
@@ -1044,6 +1065,19 @@ class ReportGenerator:
         gaps = (results.get("completeness") or {}).get("gaps", [])
         return next((gap["message"] for gap in gaps
                      if gap["code"] == "NO_SEVERITY_RATING"), "")
+
+    @staticmethod
+    def _most_urgent_first(vulnerabilities: List[Dict]) -> List[Dict]:
+        """
+        Order findings for the reports that list only the first ones.
+
+        Known-exploited findings come first, then the most severe. Findings
+        that tie keep the scan order. The input list is not changed.
+        """
+        return sorted(
+            vulnerabilities,
+            key=lambda v: (not v.get("KEV"), -Severity.rank(v.get("Severity"))),
+        )
 
     def _count_by_severity(self, vulnerabilities: List[Dict]) -> Dict[str, int]:
         """
