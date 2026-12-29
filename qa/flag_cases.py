@@ -101,6 +101,7 @@ CASES: Dict[str, Case] = {
     "--no-epss": Case([INSECURE, "--scan-only", "--no-config", "--no-cache", "--no-epss",
                        "--no-kev"], (0,)),
     "--no-kev": Case([INSECURE, "--scan-only", "--no-config", "--no-cache", "--no-kev"], (0,)),
+    "--no-eol": Case([INSECURE, "--scan-only", "--no-config", "--no-cache", "--no-eol"], (0,)),
     "--incomplete-policy": Case(SCAN + ["--incomplete-policy", "fail"], (0, 3)),
     "--no-redact": Case(SCAN + ["--no-redact"], (0,)),
     "--no-cache": Case(SCAN, (0,)),
