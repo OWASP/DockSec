@@ -235,7 +235,7 @@ def test_append_falls_back_to_write_only_and_starts_new_line(tmp_path, monkeypat
     real_open = os.open
     attempts = []
 
-    def open_write_only(path_arg, flags, mode=0o777, *, dir_fd=None):
+    def open_write_only(path_arg, flags, mode=0o600, *, dir_fd=None):
         attempts.append(flags)
         if flags & os.O_ACCMODE == os.O_RDWR:
             raise PermissionError(errno.EACCES, "read access denied", str(path_arg))
@@ -316,7 +316,7 @@ def test_ensure_lock_failure_closes_descriptor_and_reraises(tmp_path, monkeypatc
     real_open, real_close = os.open, os.close
     opened, closed = [], []
 
-    def recording_open(path_arg, flags, mode=0o777, *, dir_fd=None):
+    def recording_open(path_arg, flags, mode=0o600, *, dir_fd=None):
         fd = real_open(path_arg, flags, mode, dir_fd=dir_fd)
         opened.append((str(path_arg), fd))
         return fd
@@ -346,7 +346,7 @@ def test_ensure_close_failure_reports_complete_and_close_failed(tmp_path, monkey
     real_open, real_close = os.open, os.close
     audit_fds = []
 
-    def recording_open(path_arg, flags, mode=0o777, *, dir_fd=None):
+    def recording_open(path_arg, flags, mode=0o600, *, dir_fd=None):
         fd = real_open(path_arg, flags, mode, dir_fd=dir_fd)
         if str(path_arg) == str(path):
             audit_fds.append(fd)
@@ -376,7 +376,7 @@ def test_append_succeeds_when_parent_directory_cannot_be_opened(tmp_path, monkey
     path = tmp_path / "audit.ndjson"
     real_open = os.open
 
-    def open_parent_denied(path_arg, flags, mode=0o777, *, dir_fd=None):
+    def open_parent_denied(path_arg, flags, mode=0o600, *, dir_fd=None):
         if str(path_arg) == str(tmp_path) and flags == os.O_RDONLY:
             raise PermissionError(errno.EACCES, "directory open denied")
         return real_open(path_arg, flags, mode, dir_fd=dir_fd)
