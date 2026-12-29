@@ -66,6 +66,11 @@ All notable changes to DockSec are documented in this file.
   kept in those cases, and gaps that only concern remediation still allow the
   update. (#426)
 
+- **The Markdown report now says how many findings were waived when others
+  remain.** The note was only written when no findings were left, so a report in
+  a pull request comment did not show that the ignore file had removed some. The
+  terminal output and the HTML report already did. (#508)
+
 ### Added
 
 - **The website now has a page for each Docker Compose rule and a rules index.**

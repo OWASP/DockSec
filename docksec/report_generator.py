@@ -949,24 +949,25 @@ class ReportGenerator:
                 lines.extend([f"> **Unrated:** {unrated_note}", ""])
 
             lines.extend(["## Vulnerabilities", ""])
+            waived = []
+            suppressed = results.get("suppressed_count")
+            if suppressed:
+                ignore_file = self._escape_markdown(
+                    str(results.get("ignore_file", ""))
+                )
+                waived = [
+                    "",
+                    f"> **Waived:** {suppressed} triaged finding(s) "
+                    f"suppressed via ignore file `{ignore_file}`",
+                ]
             if not vulnerabilities:
                 lines.append(f"{empty}.")
-                suppressed = results.get("suppressed_count")
-                if suppressed:
-                    ignore_file = self._escape_markdown(
-                        str(results.get("ignore_file", ""))
-                    )
-                    lines.extend(
-                        [
-                            "",
-                            f"> **Waived:** {suppressed} triaged finding(s) "
-                            f"suppressed via ignore file `{ignore_file}`",
-                        ]
-                    )
+                lines.extend(waived)
             else:
                 lines.append(
                     f"**Total vulnerabilities:** {len(vulnerabilities)}"
                 )
+                lines.extend(waived)
                 lines.append("")
                 lines.append(
                     "| ID | Severity | KEV | Package | Installed Version | "
