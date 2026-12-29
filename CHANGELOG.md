@@ -39,6 +39,12 @@ All notable changes to DockSec are documented in this file.
   ended with "Read-only file system: '/work/results'". Reports are written to
   `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
 
+- **The comparison pages match current tool versions.** Each page shows the date and
+  version it was checked against. Local edits, fix pull requests and verified
+  rebuilds are now separate rows, as are Compose rule checks and exploit chains,
+  and network use is described per tool. The privacy page and README now say what
+  a scan sends, including through Docker Scout and Trivy. (#312)
+
 - **Compose files that use `${VAR:-default}` or `${VAR-default}` are now scanned
   with the default value filled in.** DockSec read the text as written, so
   values that came from a default were missed, `image:
