@@ -36,6 +36,16 @@ from fpdf import FPDF  # noqa: E402
 # Initialize logger
 logger = get_custom_logger(__name__)
 
+# Version of the JSON output shape, shared by the JSON report and `--json`.
+# Bumped only for a breaking change: a key removed or renamed, a type or meaning
+# changed, or a documented value set changed. A new optional key is not
+# breaking. Independent of SCORE_VERSION, which tracks how scores are computed.
+# Each version has its own file in docs/output-schema/. For a breaking change,
+# add the next one and leave the old one, so its URL keeps describing old output.
+#
+#   1: first versioned shape
+SCHEMA_VERSION = 1
+
 
 class ReportGenerator:
     """
@@ -107,6 +117,7 @@ class ReportGenerator:
 
         json_results = results.get("json_data", [])
         report_data = {
+            "schema_version": SCHEMA_VERSION,
             "scan_info": {
                 "image": self.image_name,
                 "dockerfile": results.get("dockerfile_path", "N/A"),
@@ -368,6 +379,8 @@ class ReportGenerator:
         primary_url = vuln.get("PrimaryURL")
         if primary_url:
             rule["helpUri"] = primary_url
+        if vuln.get("KEV"):
+            rule["properties"]["tags"] = ["kev", "known-exploited"]
         return rule
 
     @staticmethod
@@ -408,6 +421,17 @@ class ReportGenerator:
         priority = vuln.get("Priority")
         if priority:
             properties["priority"] = priority
+        # KEV is confirmed exploitation, so it travels with the result as
+        # properties and a tag Code Scanning can filter on.
+        if vuln.get("KEV") is not None:
+            properties["kev"] = bool(vuln.get("KEV"))
+        if vuln.get("KEVDateAdded"):
+            properties["kevDateAdded"] = vuln["KEVDateAdded"]
+        if vuln.get("KEVDueDate"):
+            properties["kevDueDate"] = vuln["KEVDueDate"]
+        if vuln.get("KEV"):
+            properties["kevRansomware"] = bool(vuln.get("KEVRansomware"))
+            properties["tags"] = ["kev", "known-exploited"]
         if properties:
             result["properties"] = properties
 
@@ -467,6 +491,8 @@ class ReportGenerator:
                 "Status": "Status",
                 "Target": "Target",
                 "PrimaryURL": "URL",
+                "KEV": "KEV",
+                "KEVDueDate": "KEV Due Date",
             }
 
             with open(output_file, "w", newline="") as csvfile:
@@ -775,6 +801,20 @@ class ReportGenerator:
                                 new_y=YPos.NEXT,
                             )
 
+                        if vuln.get("KEV"):
+                            kev_line = "KEV: known exploited"
+                            if vuln.get("KEVDueDate"):
+                                kev_line += f", CISA due {vuln['KEVDueDate']}"
+                            if vuln.get("KEVRansomware"):
+                                kev_line += ", known ransomware use"
+                            pdf.multi_cell(
+                                0,
+                                4,
+                                kev_line,
+                                new_x=XPos.LMARGIN,
+                                new_y=YPos.NEXT,
+                            )
+
                         pdf.ln(2)
 
                     if len(vulnerabilities) > 20:
@@ -909,31 +949,32 @@ class ReportGenerator:
                 lines.extend([f"> **Unrated:** {unrated_note}", ""])
 
             lines.extend(["## Vulnerabilities", ""])
+            waived = []
+            suppressed = results.get("suppressed_count")
+            if suppressed:
+                ignore_file = self._escape_markdown(
+                    str(results.get("ignore_file", ""))
+                )
+                waived = [
+                    "",
+                    f"> **Waived:** {suppressed} triaged finding(s) "
+                    f"suppressed via ignore file `{ignore_file}`",
+                ]
             if not vulnerabilities:
                 lines.append(f"{empty}.")
-                suppressed = results.get("suppressed_count")
-                if suppressed:
-                    ignore_file = self._escape_markdown(
-                        str(results.get("ignore_file", ""))
-                    )
-                    lines.extend(
-                        [
-                            "",
-                            f"> **Waived:** {suppressed} triaged finding(s) "
-                            f"suppressed via ignore file `{ignore_file}`",
-                        ]
-                    )
+                lines.extend(waived)
             else:
                 lines.append(
                     f"**Total vulnerabilities:** {len(vulnerabilities)}"
                 )
+                lines.extend(waived)
                 lines.append("")
                 lines.append(
-                    "| ID | Severity | Package | Installed Version | "
+                    "| ID | Severity | KEV | Package | Installed Version | "
                     "Fixed Version | Title |"
                 )
                 lines.append(
-                    "|----|----------|---------|-------------------|"
+                    "|----|----------|-----|---------|-------------------|"
                     "---------------|-------|"
                 )
 
@@ -956,8 +997,14 @@ class ReportGenerator:
                     title = self._escape_markdown(str(vuln.get("Title") or "N/A"))
                     if len(title) > 80:
                         title = title[:80] + "..."
+                    if vuln.get("KEV"):
+                        kev_marker = "KEV"
+                        if vuln.get("KEVDueDate"):
+                            kev_marker += f" (due {vuln['KEVDueDate']})"
+                    else:
+                        kev_marker = "-"
                     lines.append(
-                        f"| {vuln_id} | {severity} | {pkg_name} | "
+                        f"| {vuln_id} | {severity} | {kev_marker} | {pkg_name} | "
                         f"{installed_version} | {fixed_version} | {title} |"
                     )
 

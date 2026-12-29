@@ -207,6 +207,26 @@ class TestDiscovery:
         (repo / ".git").mkdir()
         assert find_config_file(str(repo)) is None
 
+    def test_stops_at_git_file_boundary(self, tmp_path):
+        """Worktrees and submodules have a .git file rather than a directory."""
+        write(tmp_path / ".docksec.yml", "severity: LOW\n")
+        worktree = tmp_path / "worktree"
+        nested = worktree / "services" / "api"
+        nested.mkdir(parents=True)
+        (worktree / ".git").write_text("gitdir: ../.git/worktrees/wt\n", encoding="utf-8")
+        assert find_config_file(str(worktree)) is None
+        assert find_config_file(str(nested)) is None
+
+    def test_finds_root_config_when_git_is_a_file(self, tmp_path):
+        write(tmp_path / ".docksec.yml", "severity: LOW\n")
+        worktree = tmp_path / "worktree"
+        nested = worktree / "services" / "api"
+        nested.mkdir(parents=True)
+        (worktree / ".git").write_text("gitdir: ../.git/worktrees/wt\n", encoding="utf-8")
+        root_config = write(worktree / ".docksec.yml", "severity: HIGH\n")
+        assert find_config_file(str(worktree)) == root_config
+        assert find_config_file(str(nested)) == root_config
+
     def test_nearest_config_wins(self, tmp_path):
         (tmp_path / ".git").mkdir()
         write(tmp_path / ".docksec.yml", "severity: LOW\n")
@@ -279,6 +299,55 @@ class TestMergeIntoArgs:
         write(tmp_path / ".docksec.yml", text)
         os.chdir(tmp_path)
         return _load_project_config(args, output)
+
+    def test_relative_paths_are_read_from_the_config_folder(self, tmp_path):
+        from docksec import output
+        from docksec.cli import _load_project_config
+
+        (tmp_path / ".git").mkdir()
+        write(tmp_path / ".docksec.yml", "ignore_file: ignores.yml\nbaseline: base.json\n")
+        nested = tmp_path / "services" / "api"
+        nested.mkdir(parents=True)
+        os.chdir(nested)
+        args = self.blank_args()
+        _load_project_config(args, output)
+
+        assert os.path.realpath(args.ignore_file) == os.path.realpath(tmp_path / "ignores.yml")
+        assert os.path.realpath(args.baseline) == os.path.realpath(tmp_path / "base.json")
+
+    def test_absolute_and_home_paths_are_not_joined_to_the_config_folder(
+        self, tmp_path, monkeypatch
+    ):
+        home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        absolute = (tmp_path / "elsewhere" / "ignores.yml").as_posix()
+        args = self.blank_args()
+        self.load(tmp_path, f"ignore_file: '{absolute}'\nbaseline: ~/base.json\n", args)
+
+        assert os.path.normpath(args.ignore_file) == os.path.normpath(absolute)
+        assert os.path.normpath(args.baseline) == os.path.normpath(home / "base.json")
+
+    def test_explicit_config_elsewhere_is_the_base_for_its_paths(self, tmp_path):
+        from docksec import output
+        from docksec.cli import _load_project_config
+
+        shared = tmp_path / "shared"
+        project = tmp_path / "project"
+        shared.mkdir()
+        project.mkdir()
+        write(shared / "policy.yml", "ignore_file: ignores.yml\n")
+        os.chdir(project)
+        args = self.blank_args(config_file=os.path.join("..", "shared", "policy.yml"))
+        _load_project_config(args, output)
+
+        assert os.path.realpath(args.ignore_file) == os.path.realpath(shared / "ignores.yml")
+
+    def test_path_flags_stay_relative_to_the_working_directory(self, tmp_path):
+        args = self.blank_args(ignore_file="mine.yml", baseline="mine.json")
+        self.load(tmp_path, "ignore_file: theirs.yml\nbaseline: theirs.json\n", args)
+
+        assert (args.ignore_file, args.baseline) == ("mine.yml", "mine.json")
 
     def test_booleans_are_applied(self, tmp_path):
         args = self.blank_args()

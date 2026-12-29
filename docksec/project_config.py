@@ -289,8 +289,9 @@ def find_config_file(start_dir: str | None = None) -> str | None:
             if os.path.isfile(candidate):
                 return candidate
 
-        # Stop after checking the repository root itself.
-        if os.path.isdir(os.path.join(current, ".git")):
+        # Stop after checking the repository root itself (.git may be a directory
+        # or a file in Git worktrees and submodules).
+        if os.path.exists(os.path.join(current, ".git")):
             return None
 
         parent = os.path.dirname(current)
@@ -337,6 +338,16 @@ def load_config_file(path: str) -> tuple[DocksecFileConfig, list[str]]:
         config = DocksecFileConfig(**data)
     except ValidationError as exc:
         raise ConfigFileError(_format_validation_error(path, exc))
+
+    # A relative path in the file is relative to the file, not to the folder
+    # DockSec is run from. Flags stay relative to the working directory.
+    config_dir = os.path.dirname(os.path.abspath(path))
+    for name in ("ignore_file", "baseline"):
+        value = getattr(config, name)
+        if value:
+            # join() leaves an absolute value as it is; "~" has to be expanded
+            # first, or it would be taken as a folder name.
+            setattr(config, name, os.path.join(config_dir, os.path.expanduser(value)))
 
     return config, warnings
 

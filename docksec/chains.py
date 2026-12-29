@@ -21,22 +21,34 @@ import posixpath
 from typing import Dict, List, Optional, Tuple
 
 from docksec.enums import Severity
+from docksec.redact import url_password_hosts
 
 # Sensitive host paths that expose host credentials, configuration, or kernel
 # interfaces when bind-mounted into a container. "/" matches only the root mount
-# itself; the others also match subpaths (except /var/run/docker.sock, which is
+# itself; the others also match subpaths (except the Docker socket, which is
 # handled separately by chain-exposed-escape-path).
-SENSITIVE_HOST_PREFIXES = ("/etc", "/root", "/var/run", "/proc", "/sys")
+SENSITIVE_HOST_PREFIXES = ("/etc", "/root", "/run", "/var/run", "/proc", "/sys")
 
 # Ports whose exposure means the service speaks a protocol worth attacking
-# directly: databases, caches, brokers, admin interfaces.
+# directly: databases, caches, brokers, admin interfaces, and unauthenticated
+# AI and notebook services (Jupyter, Gradio, TensorBoard, Ray dashboard,
+# Ollama API).
 SENSITIVE_SERVICE_PORTS = {
     22: "SSH", 1433: "MSSQL", 1521: "Oracle", 2375: "Docker API",
     2376: "Docker API (TLS)", 2379: "etcd", 3306: "MySQL", 3389: "RDP",
-    5432: "PostgreSQL", 5984: "CouchDB", 6379: "Redis", 8086: "InfluxDB",
-    8500: "Consul", 9092: "Kafka", 9200: "Elasticsearch", 11211: "memcached",
-    15672: "RabbitMQ admin", 27017: "MongoDB",
+    5432: "PostgreSQL", 5984: "CouchDB", 6006: "TensorBoard",
+    6379: "Redis", 7860: "Gradio", 8086: "InfluxDB", 8265: "Ray dashboard",
+    8500: "Consul", 8888: "Jupyter", 9092: "Kafka", 9200: "Elasticsearch",
+    11211: "memcached", 11434: "Ollama API", 15672: "RabbitMQ admin",
+    27017: "MongoDB",
 }
+
+# Ports of services that have no login of their own: anyone who can reach
+# Jupyter, Gradio, TensorBoard, the Ray dashboard or Ollama can use it. A
+# credential-named environment variable next to one of them is usually a
+# third-party API key (OPENAI_API_KEY, HF_TOKEN), not a credential for the
+# service, so these ports are left out of the credential-based chains.
+UNAUTHENTICATED_SERVICE_PORTS = {6006, 7860, 8265, 8888, 11434}
 
 # Environment keys that name a credential rather than a path to one.
 CREDENTIAL_KEY_HINTS = ("password", "passwd", "secret", "token", "api_key",
@@ -58,7 +70,8 @@ def _parse_port(entry) -> tuple:
     parts = text.rsplit(":", 2)
     host_ip, published = None, None
     if len(parts) == 3:
-        host_ip, published = parts[0], parts[1]
+        # An IPv6 host IP is written in brackets here: "[::1]:5432:5432".
+        host_ip, published = parts[0].strip("[]"), parts[1]
     elif len(parts) == 2:
         published = parts[0]
     else:
@@ -81,13 +94,8 @@ def _service_networks(config: Dict) -> List[str]:
     return [str(networks)]
 
 
-def _plaintext_credentials(config: Dict) -> List[str]:
-    """Credential-named environment keys carrying a literal value.
-
-    ``${VAR}`` interpolation and ``*_FILE`` indirection are both excluded: the
-    first defers the value, the second points at a Docker secret, and flagging
-    either would penalize the recommended patterns.
-    """
+def _environment_pairs(config: Dict) -> List[Tuple[str, str]]:
+    """The environment of a service as (key, value), from either syntax."""
     env = config.get("environment")
     if not env:
         return []
@@ -101,17 +109,68 @@ def _plaintext_credentials(config: Dict) -> List[str]:
             if "=" in text:
                 key, value = text.split("=", 1)
                 pairs.append((key, value))
+    return pairs
 
+
+def _is_credential_key(key: str) -> bool:
+    """A key that names a credential, and not the path to one."""
+    lowered = key.lower()
+    if lowered.endswith(("_file", "_path", "_filepath")):
+        return False
+    return any(hint in lowered for hint in CREDENTIAL_KEY_HINTS)
+
+
+def _plaintext_credentials(config: Dict) -> List[str]:
+    """Credential-named environment keys carrying a literal value.
+
+    ``${VAR}`` interpolation and ``*_FILE`` indirection are both excluded: the
+    first defers the value, the second points at a Docker secret, and flagging
+    either would penalize the recommended patterns. A URL with a password is
+    left to ``_url_credentials``, because it can belong to another service.
+    """
     found = []
-    for key, value in pairs:
-        lowered = key.lower()
-        if lowered.endswith(("_file", "_path", "_filepath")):
+    for key, value in _environment_pairs(config):
+        if not _is_credential_key(key) or not value or value.startswith("${"):
             continue
-        if not any(hint in lowered for hint in CREDENTIAL_KEY_HINTS):
-            continue
-        if not value or value.startswith("${"):
-            continue
-        found.append(key)
+        if not url_password_hosts(value):
+            found.append(key)
+    return found
+
+
+def _service_hosts(name: str, config: Dict) -> set:
+    """The names other services can reach this one by."""
+    hosts = [name, config.get("container_name")]
+    networks = config.get("networks")
+    if isinstance(networks, dict):
+        for network in networks.values():
+            aliases = network.get("aliases") if isinstance(network, dict) else None
+            if isinstance(aliases, list):
+                hosts.extend(aliases)
+    return {str(host).lower() for host in hosts if host}
+
+
+def _url_credentials(services: Dict) -> Dict[str, List[str]]:
+    """Credentials in connection URLs, by the service they open.
+
+    ``DATABASE_URL`` is set on the application but opens the database, so it
+    counts for the service its host names, not for the one that sets it. When no
+    service has that host, only a key that names a credential counts, for its owner.
+    """
+    services = {n: c for n, c in services.items() if isinstance(c, dict)}
+    by_host: Dict[str, set] = {}
+    for name, config in services.items():
+        for host in _service_hosts(name, config):
+            by_host.setdefault(host, set()).add(name)
+
+    found: Dict[str, List[str]] = {name: [] for name in services}
+    for owner, config in services.items():
+        for key, value in _environment_pairs(config):
+            hosts = url_password_hosts(value)
+            opened = set().union(*(by_host.get(host, set()) for host in hosts))
+            if hosts and not opened and _is_credential_key(key):
+                opened = {owner}
+            for name in opened:
+                found[name].append(key if owner == name else f"{key} of '{owner}'")
     return found
 
 
@@ -168,9 +227,9 @@ def _normalize_posix_path(path: str) -> str:
 def _is_sensitive_host_path(source: str) -> bool:
     """Return True for sensitive host paths, excluding the Docker socket."""
     normalized = _normalize_posix_path(source)
-    # Docker socket mounts fall under /var/run, but chain-exposed-escape-path
-    # already covers them on internet-facing services.
-    if normalized == "/var/run/docker.sock" or normalized.startswith("/var/run/docker.sock/"):
+    # Docker socket mounts fall under /run or /var/run, but
+    # chain-exposed-escape-path already covers them on internet-facing services.
+    if (normalized.removeprefix("/var") + "/").startswith("/run/docker.sock/"):
         return False
     if normalized == "/":
         return True
@@ -239,6 +298,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
         return []
 
     # Build a view of each service once; the rules below are queries over it.
+    url_credentials = _url_credentials(services)
     view: Dict[str, Dict] = {}
     for name, config in services.items():
         if not isinstance(config, dict):
@@ -258,12 +318,12 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
         view[name] = {
             "config": config,
             "networks": set(_service_networks(config)),
-            "credentials": _plaintext_credentials(config),
+            "credentials": _plaintext_credentials(config) + url_credentials[name],
             "sensitive_ports": exposed_sensitive,
             "internet_facing": _is_internet_facing(config),
             "privileged": bool(config.get("privileged")),
             "socket_mounted": any(
-                "/var/run/docker.sock" in str(v) for v in volume_list
+                "/run/docker.sock" in str(v) for v in volume_list
             ),
             "sensitive_host_mounts": _sensitive_host_mounts(config),
             "root_user": _is_root_user(config),
@@ -274,8 +334,14 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
 
     for name, data in view.items():
         # Chain 1: a credentialed datastore reachable from outside the host.
+        # An unauthenticated service (Jupyter, Gradio, ...) is skipped: a key
+        # in its environment is a third-party API key, not a login for it.
         for port in data["sensitive_ports"]:
-            if port["public"] and data["credentials"]:
+            if (
+                port["public"]
+                and data["credentials"]
+                and port["port"] not in UNAUTHENTICATED_SERVICE_PORTS
+            ):
                 chains.append(_chain(
                     "chain-exposed-credentialed-datastore",
                     f"{port['service_type']} on '{name}' is reachable from any host "
@@ -394,7 +460,12 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             if not shared:
                 continue
             # Already covered by chain 1 when the datastore is itself public.
-            if any(p["public"] for p in target["sensitive_ports"]):
+            # An unauthenticated service is never covered by chain 1, so its
+            # ports must not hide it as a lateral target either.
+            if any(
+                p["public"] and p["port"] not in UNAUTHENTICATED_SERVICE_PORTS
+                for p in target["sensitive_ports"]
+            ):
                 continue
             network_note = (
                 "the default network, which every service joins when none is "

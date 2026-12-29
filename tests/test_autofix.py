@@ -192,6 +192,180 @@ class TestHealthcheckIsNotApplied(unittest.TestCase):
             self.assertIn("http://localhost:8080/health", new_content)
 
 
+class TestWholeInstructions(unittest.TestCase):
+    """--fix used to look at single lines, so it could edit the wrong place (#406)."""
+
+    def _fix(self, content, rule="DS002"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan([rule]))
+            return result, Path(path).read_text()
+
+    def test_multi_line_healthcheck_is_not_split(self):
+        healthcheck = "HEALTHCHECK --interval=30s \\\n  CMD python -c \"print('ok')\"\n"
+        content = f"FROM python:3.12-slim\nCMD [\"python\", \"/app.py\"]\n{healthcheck}"
+        _, after = self._fix(content)
+        self.assertIn(healthcheck, after)
+        self.assertLess(after.index("USER appuser"), after.index("CMD [\"python\""))
+
+    def test_user_goes_into_the_last_stage(self):
+        for name, first_stage in {
+            "CMD in an earlier stage": "FROM node:22 AS dev\nCMD [\"npm\", \"start\"]\n",
+            "USER in an earlier stage": "FROM node:22 AS dev\nUSER node\n",
+            "USER root in an earlier stage": "FROM node:22 AS dev\nUSER root\n",
+        }.items():
+            with self.subTest(name):
+                result, after = self._fix(f"{first_stage}FROM nginx:1.27\nCOPY site /site\n")
+                self.assertTrue(after.startswith(first_stage + "FROM nginx:1.27\n"))
+                self.assertIn("USER appuser", after)
+                self.assertEqual(result.skipped, [])
+
+    def test_user_inherited_from_an_earlier_stage_counts(self):
+        """`FROM base` keeps the user of `base`, which may not be able to run useradd."""
+        stages = "FROM node:22 AS Base\nUSER {}\nFROM alpine AS other\nFROM base\nCMD [\"app\"]\n"
+        result, after = self._fix(stages.format("node"))
+        self.assertEqual(after, stages.format("node"))
+        self.assertEqual(result.skipped, [])
+
+        result, after = self._fix(stages.format("root"))
+        self.assertEqual(after, stages.format("root"))
+        self.assertIn("line 2 sets 'USER root'", result.skipped[0]["reason"])
+
+    def test_add_with_an_option_before_a_url_is_left_alone(self):
+        remote = "ADD --chmod=755 https://example.com/tool /usr/bin/tool\n"
+        _, after = self._fix(f"FROM alpine\nADD --chown=1:1 app.sh /app.sh\n{remote}", "DL3020")
+        self.assertEqual(after, f"FROM alpine\nCOPY --chown=1:1 app.sh /app.sh\n{remote}")
+
+    def test_add_with_a_url_on_the_next_line_is_left_alone(self):
+        content = "FROM alpine\nADD \\\n  https://example.com/tool /usr/bin/tool\n"
+        _, after = self._fix(content, "DL3020")
+        self.assertEqual(after, content)
+
+    def test_line_with_only_a_backslash_does_not_crash(self):
+        _, after = self._fix("FROM alpine\nCMD [\"app\"]\n\\\n")
+        self.assertLess(after.index("USER appuser"), after.index("CMD"))
+
+    def test_user_is_found_through_a_chain_of_stages(self):
+        """The last stage builds on b, and b on a. The stage between them does not count."""
+        content = (
+            "FROM alpine AS a\nUSER {}\nFROM a AS b\nRUN make\n"
+            "FROM debian AS other\nUSER {}\nFROM b\nCMD [\"app\"]\n"
+        )
+        _, after = self._fix(content.format("node", "root"))
+        self.assertEqual(after, content.format("node", "root"))
+
+        result, _ = self._fix(content.format("root", "node"))
+        self.assertIn("line 2 sets 'USER root'", result.skipped[0]["reason"])
+
+    def test_edits_land_on_the_right_line(self):
+        """Comments and blank lines inside an instruction and heredoc bodies are
+        not instructions, but they still count as lines of the file."""
+        before_target = {
+            "comment in a continued instruction": "RUN one \\\n  # CMD in a comment\n  && two\n",
+            "blank line in a continued instruction": "RUN one \\\n\n  && two\n",
+            "heredoc body": "RUN <<EOF\nADD ./x /x\nCMD z\nEOF\n",
+            "all of them": "RUN one \\\n  # note\n\n  && two\n\n# note\nCOPY <<A <<B /etc/\nCMD a\nA\nADD b /b\nB\n",
+        }
+        for name, text in before_target.items():
+            start = f"FROM alpine\n{text}"
+            with self.subTest(name, edit="add_user"):
+                _, after = self._fix(f"{start}CMD [\"app\"]\n")
+                user = (
+                    "# Added by docksec --fix: run as a non-root user\n"
+                    "RUN useradd --create-home --shell /bin/false appuser || "
+                    "adduser -D -s /bin/false appuser\nUSER appuser\n"
+                )
+                self.assertEqual(after, f"{start}{user}CMD [\"app\"]\n")
+            with self.subTest(name, edit="add_to_copy"):
+                result, after = self._fix(f"{start}ADD ./app /app\nCMD [\"app\"]\n", "DL3020")
+                self.assertEqual(after, f"{start}COPY ./app /app\nCMD [\"app\"]\n")
+                line = start.count("\n") + 1
+                self.assertEqual(
+                    result.applied[0]["description"], f"converted ADD to COPY on line(s) {line}"
+                )
+
+    def test_only_the_add_keyword_is_replaced(self):
+        for before, expected in {
+            "  add ./add /add\n": "  COPY ./add /add\n",
+            "# add the app\nADD --chown=add:add ./add /add\n":
+                "# add the app\nCOPY --chown=add:add ./add /add\n",
+            "\\\nADD ./app /app\n": "\\\nADD ./app /app\n",
+        }.items():
+            with self.subTest(before):
+                result, after = self._fix("FROM alpine\n" + before, "DL3020")
+                self.assertEqual(after, "FROM alpine\n" + expected)
+                self.assertEqual(bool(result.applied), before != expected)
+
+    def test_unclosed_heredoc_is_listed_for_review(self):
+        content = "FROM alpine\nRUN <<EOF\necho hi\n"
+        for rule in ("DS002", "DL3020"):
+            with self.subTest(rule):
+                result, after = self._fix(content, rule)
+                self.assertEqual(after, content)
+                self.assertIn("never closed", result.skipped[0]["reason"])
+
+
+class TestImageWithoutShell(unittest.TestCase):
+    """The user is created with a RUN line, which needs a shell in the image (#419)."""
+
+    END = "COPY --from=build /app /app\nENTRYPOINT [\"/app\"]\n"
+
+    def _fix(self, content):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS002"]))
+            return result, Path(path).read_text()
+
+    def test_image_without_a_shell_is_listed_for_review(self):
+        distroless = "gcr.io/distroless/static-debian12"
+        for name, (start, image) in {
+            "scratch": ("FROM scratch\n", "scratch"),
+            "distroless": (f"FROM {distroless}\n", distroless),
+            "distroless with a platform and a tag": (
+                f"FROM --platform=linux/amd64 {distroless}:nonroot AS final\n",
+                f"{distroless}:nonroot",
+            ),
+            "stage built on scratch": (
+                "FROM scratch AS base\nFROM alpine AS other\nFROM base\n", "scratch"
+            ),
+            "stage built on distroless": (
+                f"FROM {distroless} AS base\nFROM base AS next\nFROM next\n", distroless
+            ),
+            "distroless from a build argument": (
+                f"ARG BASE={distroless}\nFROM golang AS build\nFROM ${{BASE}}\n", distroless
+            ),
+        }.items():
+            with self.subTest(name):
+                content = start + self.END
+                result, after = self._fix(content)
+                self.assertEqual(after, content)
+                self.assertEqual(result.applied, [])
+                self.assertEqual([edit["rule"] for edit in result.skipped], ["DS002"])
+                self.assertIn(f"'{image}' has no shell", result.skipped[0]["reason"])
+
+    def test_only_the_image_of_the_last_stage_counts(self):
+        for name, start in {
+            "scratch in an earlier stage": "FROM scratch AS files\nFROM alpine\n",
+            "distroless in an earlier stage": (
+                "FROM gcr.io/distroless/static-debian12 AS files\nFROM alpine\n"
+            ),
+            "stage chosen by a build argument": (
+                "ARG BASE=base\nFROM alpine AS base\nFROM ${BASE}\n"
+            ),
+            "build argument without a default": "ARG BASE\nFROM ${BASE}\n",
+        }.items():
+            with self.subTest(name):
+                result, after = self._fix(start + self.END)
+                self.assertIn("USER appuser\nENTRYPOINT", after)
+                self.assertEqual(result.skipped, [])
+
+    def test_existing_user_needs_nothing(self):
+        content = "FROM scratch\nUSER 65532:65532\n" + self.END
+        result, after = self._fix(content)
+        self.assertEqual(after, content)
+        self.assertEqual(result.skipped, [])
+
+
 class TestAptNoRecommends(unittest.TestCase):
     def test_flag_is_added(self):
         lines = ["RUN apt-get update && apt-get install -y curl\n"]
@@ -228,6 +402,60 @@ class TestAddToCopy(unittest.TestCase):
         result, description = autofix._add_to_copy(lines)
         self.assertEqual(result, lines)
         self.assertIsNone(description)
+
+    def _converts(self, line):
+        lines = [f"{line}\n"]
+        result, description = autofix._add_to_copy(lines)
+        self.assertEqual(description is not None, result != lines)
+        return result != lines
+
+    def test_variable_source_is_left_alone(self):
+        """The variable can hold a URL or an archive name, which COPY cannot handle."""
+        for line in (
+            "ADD ${APP_URL} /app.jar",
+            "ADD $ROOTFS /",
+            "ADD --chown=1:1 dist/$APP /app",
+            "ADD app.py ${EXTRA} /app/",
+            'ADD ["${APP_URL}", "/app.jar"]',
+            'ADD ["${APP_URL}","/app.jar"]',
+        ):
+            with self.subTest(line):
+                self.assertFalse(self._converts(line))
+
+    def test_every_remote_source_is_left_alone(self):
+        for line in (
+            "ADD HTTPS://example.com/tool /tool",
+            "ADD git://example.com/a.git /src",
+            "ADD ssh://git@example.com/a.git /src",
+            "ADD git@example.com:a/b.git /src",
+            "ADD deploy@example.com:a/b.git /src",
+            'ADD ["https://example.com/tool","/tool"]',
+        ):
+            with self.subTest(line):
+                self.assertFalse(self._converts(line))
+
+    def test_every_archive_name_is_left_alone(self):
+        for name in ("a.tar", "a.tar.zst", "a.tgz", "a.tbz2", "a.txz", "a.TXZ", "a.tzst", "a.gz", "a.tar*"):
+            for line in (f"ADD {name} /", f'ADD ["{name}","/"]', f'ADD "{name}" /'):
+                with self.subTest(line):
+                    self.assertFalse(self._converts(line))
+
+    def test_option_that_copy_does_not_have_is_left_alone(self):
+        for option in ("--unpack=true", "--unpack", "--checksum=sha256:0", "--keep-git-dir=true"):
+            with self.subTest(option):
+                self.assertFalse(self._converts(f"ADD {option} app /app"))
+
+    def test_only_the_sources_decide(self):
+        """A variable or an archive name in the destination does not matter."""
+        for line in (
+            "ADD app.py $HOME/",
+            "ADD --chown=$USER:$USER app.py /app/",
+            "ADD app.py /backup.tar",
+            'ADD ["app.py", "$HOME/"]',
+            'ADD ["my app.py","/app/"]',
+        ):
+            with self.subTest(line):
+                self.assertTrue(self._converts(line))
 
 
 class TestPlanFiltering(unittest.TestCase):

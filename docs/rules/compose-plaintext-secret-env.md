@@ -4,7 +4,9 @@
 
 ## What it catches
 
-An `environment` entry whose key names a credential carries a literal value.
+An `environment` entry whose key names a credential carries a literal value, or an
+`environment` value embeds a literal password in a connection URL (such as
+`DATABASE_URL: postgres://user:hunter2@db/app` or `REDIS_URL: redis://:hunter2@cache:6379`).
 
 ## Example
 
@@ -44,7 +46,9 @@ secrets:
 ```
 
 Interpolation (`POSTGRES_PASSWORD: ${DB_PASSWORD}`) also satisfies this rule, since the value then
-comes from the environment rather than the file.
+comes from the environment rather than the file. A default written in the file
+(`POSTGRES_PASSWORD: ${DB_PASSWORD:-hunter2}`) does not: the default is committed, so it is
+reported.
 
 ## When you might keep it
 

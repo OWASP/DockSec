@@ -2,12 +2,19 @@
 
 import json
 import sys
+from pathlib import Path
+
+import jsonschema
+import pytest
 
 from docksec import vex
 from docksec.ignore import load_ignore_file
 
 
 VALID_STATUSES = {"not_affected", "affected", "fixed", "under_investigation"}
+
+# Copy of openvex_json_schema.json from https://github.com/openvex/spec (CC0)
+OPENVEX_SCHEMA = Path(__file__).parent / "data" / "openvex_json_schema.json"
 
 
 def write_ignore(tmp_path, text):
@@ -133,6 +140,37 @@ def test_cli_export_vex_writes_the_document(monkeypatch, tmp_path):
     assert_valid_openvex(document)
     assert [s["vulnerability"]["name"] for s in document["statements"]] == ["CVE-2024-5555"]
     assert document["statements"][0]["justification"] == "vulnerable_code_not_in_execute_path"
+    schema = json.loads(OPENVEX_SCHEMA.read_text(encoding="utf-8"))
+    jsonschema.validate(document, schema)
+
+
+@pytest.mark.parametrize("waivers", [
+    "ignores:\n  - id: CVE-2024-5555\n    reason: accepted risk\n",
+    "ignores:\n  - id: compose-missing-healthcheck\n    reason: platform handles it\n",
+    "ignores: []\n",
+])
+@pytest.mark.parametrize("existing", [None, "previous export"])
+def test_cli_export_vex_without_a_statement_writes_nothing(monkeypatch, tmp_path, capsys, waivers, existing):
+    ignore_file = write_ignore(tmp_path, waivers)
+    output_file = tmp_path / "waivers.vex.json"
+    if existing:
+        output_file.write_text(existing, encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [
+        "docksec", "--export-vex", str(output_file),
+        "--ignore-file", str(ignore_file), "-i", "nginx:1.27",
+    ])
+
+    from docksec.cli import main
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert "Nothing to export" in captured.out + captured.err
+    if existing:
+        assert output_file.read_text(encoding="utf-8") == existing
+    else:
+        assert not output_file.exists()
 
 
 def test_cli_export_vex_honours_the_config_ignore_file(monkeypatch, tmp_path):

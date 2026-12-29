@@ -36,7 +36,7 @@ of findings; a team either ignores that output or spends a sprint on it, and
 both are the wrong call.
 
 DockSec sits one layer above detection. It runs Trivy and Hadolint, then ranks
-what they find by real exploitation likelihood, reasons across the services in
+what they find using predicted exploitation likelihood, reasons across the services in
 a Compose stack, and emits commands you can paste. The reasoning behind that
 positioning is in [why DockSec](./why-docksec), and the limits are in
 [what it does not do](./limitations).

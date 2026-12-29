@@ -36,6 +36,30 @@ class TestWebsiteStructure(unittest.TestCase):
         ]
         self.assertEqual(missing, [], f"sidebar references missing docs: {missing}")
 
+    def test_no_incompatible_image_scan_flags(self):
+        """Published commands must not combine mutually exclusive scan modes."""
+        paths = sorted(WEBSITE_DOCS.rglob("*.md"))
+        paths += sorted(WEBSITE_DOCS.rglob("*.mdx"))
+        paths += [
+            ROOT / "README.md",
+            WEBSITE / "src" / "components" / "transcripts.ts",
+        ]
+
+        offenders = []
+
+        for path in paths:
+            text = re.sub(r"\\\r?\n[ \t]*", " ", path.read_text())
+
+            for number, line in enumerate(text.splitlines(), start=1):
+                if "--image-only" in line and "--scan-only" in line:
+                    offenders.append(f"{path.relative_to(ROOT)}:{number}")
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Incompatible scan flags in published commands: {offenders}",
+        )
+
     def test_every_doc_has_front_matter(self):
         """Without a title, Docusaurus infers one from the filename."""
         for path in WEBSITE_DOCS.rglob("*.md"):
