@@ -358,9 +358,10 @@ def _service_from_target(target) -> Optional[str]:
 def suggest_base_image_pin(dockerfile_path: str) -> Optional[str]:
     """Read the Dockerfile and suggest a concrete FROM replacement.
 
-    Only returns something when a base image genuinely uses a mutable tag, so
-    the suggestion is never speculative. Digest-pinned images and images with
-    explicit non-``latest`` tags are skipped.
+    Checks the first external base image (matching the previous single-FROM
+    behavior; ``find_base_images`` already excludes ``scratch`` and references
+    to earlier stages). Digest-pinned images and images with explicit
+    non-``latest`` tags are skipped.
     """
     try:
         with open(dockerfile_path, "r", encoding="utf-8", errors="ignore") as handle:
@@ -369,16 +370,17 @@ def suggest_base_image_pin(dockerfile_path: str) -> Optional[str]:
     except (OSError, DockerfileError):
         return None
 
-    for _, _, image in images:
-        if not image or "@" in image:
-            continue
-        prefix, sep, name = image.rpartition("/")
-        repo, _, tag = name.partition(":")
-        if tag and tag.lower() != "latest":
-            continue
-        base = f"{prefix}{sep}{repo}"
-        return (
-            f"FROM {base}:<explicit-version>   "
-            f"# replace '{image}' with a pinned tag or digest"
-        )
-    return None
+    if not images:
+        return None
+    _, _, image = images[0]
+    if not image or "@" in image:
+        return None
+    prefix, sep, name = image.rpartition("/")
+    repo, _, tag = name.partition(":")
+    if tag and tag.lower() != "latest":
+        return None
+    base = f"{prefix}{sep}{repo}"
+    return (
+        f"FROM {base}:<explicit-version>   "
+        f"# replace '{image}' with a pinned tag or digest"
+    )

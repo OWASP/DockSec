@@ -456,7 +456,7 @@ class TestSuggestBaseImagePin(unittest.TestCase):
             "ARG BASE=python\nFROM --platform=$BUILDPLATFORM ${BASE}:latest\n": (
                 "FROM python:<explicit-version>"
             ),
-            "FROM alpine:3.20 AS build\nFROM python:latest\n": "FROM python:<explicit-version>",
+            "FROM python:latest AS build\nFROM alpine:3.20\n": "FROM python:<explicit-version>",
         }
         for content, expected in cases.items():
             with self.subTest(content=content):
@@ -471,6 +471,7 @@ class TestSuggestBaseImagePin(unittest.TestCase):
             "FROM python@sha256:0123456789abcdef\n",
             "FROM python:latest@sha256:0123456789abcdef\n",
             "FROM localhost:5000/app:1.0\n",
+            "FROM alpine:3.20 AS build\nFROM python:latest\n",
             "FROM scratch\n",
         )
         for content in cases:
