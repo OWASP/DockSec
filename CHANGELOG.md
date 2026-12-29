@@ -6,6 +6,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **SARIF output no longer reports `"security-severity": "N/A"` for Compose
+  rules.** A CVSS value that is not a number from 0 to 10 now falls back to the
+  score for the finding's severity. (#541)
+
 - **The AI pass now knows which Compose service a finding belongs to.** Package
   vulnerabilities and Dockerfile findings were sent to the model without their
   service, and Dockerfile line numbers without their file. Only the file name is

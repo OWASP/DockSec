@@ -358,8 +358,12 @@ class ReportGenerator:
     def _sarif_security_severity(vuln: Dict) -> str:
         """The numeric score GitHub ranks by, falling back to severity."""
         cvss = str(vuln.get("CVSS") or "").strip()
-        if cvss:
-            return cvss
+        try:
+            # NaN and infinity also fail this range check.
+            if 0.0 <= float(cvss) <= 10.0:
+                return cvss
+        except ValueError:
+            pass  # e.g. "N/A" on Compose findings
         severity = str(vuln.get("Severity") or "").upper()
         return ReportGenerator._SEVERITY_SCORES.get(severity, "")
 
