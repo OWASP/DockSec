@@ -21,6 +21,10 @@ output_dir: ./security-reports
 rules:
   disabled:
     - compose-missing-healthcheck
+
+licenses:
+  deny: [AGPL-3.0-only, AGPL-3.0-or-later]
+  warn: [GPL-3.0-only]
 ```
 
 Every setting is optional; anything you leave out falls back to the environment
@@ -73,6 +77,9 @@ which policy was applied.
 | `verify_images` | `--verify-images` | Verify who signed the base images |
 | `trust_policy` | - | [Expected signers](#verifying-base-images); turns `verify_images` on |
 | `rules.disabled` | - | Rule IDs to switch off entirely |
+| `licenses.enabled` | `--licenses` | Run Trivy's licence scanner for image scans |
+| `licenses.deny` | - | Exact SPDX identifiers that become findings |
+| `licenses.warn` | - | Exact SPDX identifiers reported only |
 
 An invalid config file - an unknown key, a bad severity - is a hard error that
 exits `2` rather than a warning, so a broken policy file can never cause a scan
@@ -92,6 +99,58 @@ before scoring, reports, `--json`, and the `--fail-on` gate. Use it for checks
 that do not apply to your environment. For individual findings your team has
 triaged and accepted, prefer the [waiver file](#waivers), whose entries carry a
 reason and an expiry date and so stay auditable.
+
+### Licence policy
+
+Licence scanning is opt-in: pass `--licenses`, set `licenses.enabled: true`, or
+list a deny/warn policy. `licenses.enabled: false` switches off
+config-enabled scanning (a committed deny/warn list alone then does nothing),
+but an explicit `--licenses` flag overrides it - CLI flags win over
+`.docksec.yml` here as everywhere else - and still applies the committed
+deny/warn lists, with the explicit-run semantics below (no image exits `3`,
+separate cache key). Denied licences become `DOCKSEC-LICENSE-DENIED`
+findings at HIGH severity and take part in `--fail-on`; warned licences appear
+in the licence summary only. Identifiers are SPDX identifiers matched exactly,
+including case and `-only` / `-or-later` suffixes, so list each variant your
+policy covers. Compound SPDX expressions are evaluated once, classifying each
+component against both lists: `A AND B` takes the worse outcome (both licences
+apply, so `MIT AND AGPL-3.0-only` denies when AGPL is denied), `A OR B` takes
+the better outcome (the recipient may choose, so `AGPL-3.0-only OR MIT` allows
+and `AGPL-3.0-only OR GPL-3.0-only` warns when AGPL is denied and GPL is
+warned), and `A WITH exception` keeps licence `A`'s outcome because the
+exception modifies `A` rather than adding a licence. An expression that does
+not parse falls back to its worst component, so a denied identifier in
+malformed scanner output still gates. The summary is included in JSON,
+Markdown and HTML reports and in `--json` output. The default scan is
+unchanged when licence scanning is off.
+
+Denied findings are a compliance signal, not vulnerabilities: they do not
+move the security score, so enabling the policy or changing the deny list
+never changes the score for the same image. They still gate via `--fail-on`
+and appear in reports and SARIF (tagged `license`/`policy`, with no
+CVSS-equivalent security severity). Licence findings also do not make a
+skipped image scan measured: with no image vulnerability scan, the
+vulnerability score axis stays unmeasured rather than reading as clean.
+
+Denied findings honour `--severity` like every other finding: they are HIGH, so
+`--severity CRITICAL` keeps them out of the findings (the licence summary still
+reports them). `--fail-on` widens the scan severity to cover its threshold, so
+`--severity CRITICAL --fail-on HIGH` still includes and gates on them.
+
+A baseline identifies a denied licence by target, package and licence name. If
+the licence on an accepted package changes, it counts as a new finding.
+
+Licences come from image packages, so a run with no image cannot enforce the
+policy. A policy enabled only in `.docksec.yml` is skipped with a note on
+Dockerfile-only runs (including Dockerfile-only compose services) and the run
+still succeeds. The deny list does not gate such a run, even with `--fail-on`
+or `--incomplete-policy fail`. Passing `--licenses` explicitly with no image is a failure and
+exits `3`, because the requested check could not run. A licence scan that
+fails is reported separately from the vulnerability scan (`license_scan` in
+`--json`, a `LICENSE_SCAN_FAILED` completeness gap) and also exits `3`; it does
+not mark the image vulnerability scan as failed. The scan cache keys
+explicit `--licenses` separately from a config-enabled policy, and a skipped
+or failed licence outcome is never cached or replayed from the cache.
 
 ## Verifying base images
 

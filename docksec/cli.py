@@ -215,6 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--output-dir', dest='output_dir', metavar='DIR', help='Directory to write reports to (default: ~/.docksec/results or DOCKSEC_RESULTS_DIR)')
     parser.add_argument('--json', dest='json_stdout', action='store_true', help='Print scan results as JSON to stdout (no report files unless --format is also given)')
     parser.add_argument('--sarif', dest='sarif', action='store_true', help='Write a SARIF 2.1.0 report for GitHub Code Scanning and other SARIF-compatible tools')
+    parser.add_argument('--licenses', dest='licenses', action='store_true', default=None, help='Report image package licences with Trivy and apply the licenses deny/warn policy from .docksec.yml; overrides licenses.enabled: false in .docksec.yml (requires an image; a policy enabled only in .docksec.yml is skipped with a note when no image is scanned)')
     parser.add_argument('--sbom', dest='sbom', action='store_true', help='Write an SBOM of the scanned image for supply-chain tooling (requires an image; see --sbom-format)')
     parser.add_argument('--sbom-format', dest='sbom_format',
                         choices=['cyclonedx', 'spdx'],
@@ -300,6 +301,17 @@ def main() -> None:
     # and the file wins over the built-in default. Applied before anything reads
     # the resolved settings below.
     file_config, config_path = _load_project_config(args, output)
+    # Precedence: an explicit --licenses flag wins over the config file,
+    # including licenses.enabled: false (CLI > .docksec.yml, as everywhere
+    # else). The deny/warn lists still come from the config either way, and
+    # licenses_explicit keeps the explicit semantics downstream: no image
+    # exits 3 and the cache key records the explicit origin. Without the
+    # flag, licenses.enabled: false keeps licence scanning off even when a
+    # deny/warn policy is committed.
+    licenses_enabled = bool(args.licenses) or file_config.licenses.is_enabled
+    licenses_explicit = bool(args.licenses)
+    license_deny = file_config.licenses.deny
+    license_warn = file_config.licenses.warn
     disabled_rules = [rule.strip() for rule in file_config.rules.disabled if rule.strip()]
 
     # --export-vex turns the ignore-file waivers into an OpenVEX document and
@@ -660,13 +672,17 @@ def main() -> None:
                 orchestrator = ComposeOrchestrator(
                     args.compose,
                     scan_only=not run_ai,
-                    offline=args.offline
+                    offline=args.offline,
+                    licenses_enabled=licenses_enabled,
+                    license_deny=license_deny,
+                    license_warn=license_warn,
+                    licenses_explicit=licenses_explicit,
                 )
                 output.info(f"Scanning Compose file: {args.compose}")
                 results = orchestrator.run_full_scan(scan_severity)
 
                 # We need a scanner instance just for scoring and reporting
-                scanner = DockerSecurityScanner(None, None, results_dir=output_dir, scan_only=not run_ai, offline=args.offline)
+                scanner = DockerSecurityScanner(None, None, results_dir=output_dir, scan_only=not run_ai, offline=args.offline, licenses_enabled=licenses_enabled, license_deny=license_deny, license_warn=license_warn, licenses_explicit=licenses_explicit)
                 scanner.image_name = "Multiple Services"
                 scanner.dockerfile_path = args.compose
             else:
@@ -677,7 +693,11 @@ def main() -> None:
                     args.image,
                     results_dir=output_dir,
                     scan_only=not run_ai,
-                    offline=args.offline
+                    offline=args.offline,
+                    licenses_enabled=licenses_enabled,
+                    license_deny=license_deny,
+                    license_warn=license_warn,
+                    licenses_explicit=licenses_explicit,
                 )
 
                 # Run appropriate scan based on mode
@@ -888,7 +908,8 @@ def main() -> None:
             # images. Exit 3 (tool/runtime error) rather than 1, since this is a
             # scan that did not complete, not a policy violation.
             failed_services = _failed_service_names(results.get("failed_services"))
-            scan_ok = not failed_services
+            license_failed = (results.get("license_scan") or {}).get("success") is False
+            scan_ok = not failed_services and not license_failed
 
             # The same goes for a signature check that was asked for and gave no
             # answer: a trust policy that could not be applied must not pass.
@@ -909,7 +930,17 @@ def main() -> None:
 
             # --fix runs last, after the user has seen what was found: the
             # changes only make sense in the context of the findings above.
-            if args.fix:
+            if args.fix and license_failed:
+                # Only a licence failure skips --fix: the findings set is
+                # missing the denied-licence results the policy should
+                # have produced. Other incomplete scans (failed services,
+                # --incomplete-policy fail) keep the pre-licence behaviour
+                # and still run --fix.
+                output.warn(
+                    "--fix skipped: the licence scan failed, so the "
+                    "findings are incomplete."
+                )
+            elif args.fix:
                 fix_applied = _apply_autofix(output, args, results)
                 if fix_applied is False:
                     scan_ok = False
@@ -931,11 +962,15 @@ def main() -> None:
                     f"checked: {', '.join(unverified_images)}."
                 )
 
-            # --update-baseline: never replace a baseline with incomplete scan results.
+            # --update-baseline: never replace a baseline with incomplete
+            # scan results. A failed licence scan blocks the write too: its
+            # denied-licence findings are missing, so the baseline would
+            # silently narrow and the next gated run would treat them as new.
             if args.update_baseline:
                 completeness = results.get("completeness") or {}
                 baseline_update_blocked = bool(
-                    failed_services
+                    license_failed
+                    or failed_services
                     or unverified_images
                     or completeness.get("has_detection_gap")
                 )
@@ -1247,6 +1282,10 @@ def _print_json_results(results, scanner, report_paths):
     payload["priority_counts"] = epss_mod.counts_by_priority(vulnerabilities)
     if results.get("exploit_chains"):
         payload["exploit_chains"] = results["exploit_chains"]
+    if "licenses" in results:
+        payload["licenses"] = results["licenses"]
+    if results.get("license_scan"):
+        payload["scan_info"]["license_scan"] = results["license_scan"]
     if "image_signatures" in results:
         payload["image_signatures"] = results["image_signatures"]
     if results.get("suppressed_count"):
@@ -1370,6 +1409,21 @@ def _quick_take_lines(results, counts, run_ai):
     exposed = ai_findings.get("exposed_credentials") or []
     if exposed:
         lines.append(f"{len(exposed)} likely exposed credential(s) flagged by AI analysis")
+
+    licenses = results.get("licenses") or []
+    denied = [item for item in licenses if item.get("Policy") == "deny"]
+    warned = [item for item in licenses if item.get("Policy") == "warn"]
+    if licenses:
+        lines.append(
+            f"{len(licenses)} licence(s) reported"
+            f" ({len(denied)} denied, {len(warned)} warned)"
+        )
+    license_scan = results.get("license_scan") or {}
+    if license_scan.get("skipped"):
+        lines.append(
+            "Licence scan skipped: no image was scanned "
+            "(config licence policy applies to image scans)"
+        )
 
     suppressed = results.get("suppressed_count")
     if suppressed:

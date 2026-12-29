@@ -1,3 +1,4 @@
+import copy
 import os
 import re
 from typing import Dict, List, Any, Optional
@@ -580,10 +581,14 @@ def _image_is_latest_or_untagged(image: str) -> bool:
 
 
 class ComposeOrchestrator:
-    def __init__(self, compose_path: str, scan_only: bool = False, offline: bool = False):
+    def __init__(self, compose_path: str, scan_only: bool = False, offline: bool = False, licenses_enabled: bool = False, license_deny=None, license_warn=None, licenses_explicit: bool = False):
         self.compose_path = compose_path
         self.scan_only = scan_only
         self.offline = offline
+        self.licenses_enabled = licenses_enabled
+        self.licenses_explicit = licenses_explicit
+        self.license_deny = license_deny
+        self.license_warn = license_warn
         self.scanner = ComposeScanner(compose_path)
         
     def run_full_scan(self, severity: str = "CRITICAL,HIGH") -> Dict:
@@ -597,22 +602,56 @@ class ComposeOrchestrator:
                 'dockerfile_path': self.compose_path,
                 'scan_mode': 'compose',
                 'failed_services': [],
-                'total_services': 0
+                'total_services': 0,
+                **({'licenses': [], 'license_scan': {
+                    'success': False, 'skipped': False,
+                    'skipped_services': [],
+                    'error': 'compose file could not be parsed; licence policy was not enforced',
+                    'note': None,
+                }} if self.licenses_enabled else {}),
             }
             
         compose_findings = self.scanner.scan()
         all_findings = list(compose_findings)
+        all_licenses = []
+        license_failures = []
+        license_notes = []
+        license_skipped_services = []
         
         services = self.scanner.get_services()
+        if self.licenses_enabled and not services:
+            if self.licenses_explicit:
+                license_failures.append("no services with an image were scanned (--licenses requires an image)")
+            else:
+                license_notes.append("skipped: no services with an image were scanned")
         
         dockerfile_outputs = []
         image_outputs = []
         all_success = True
         failed_services = []
+
+        def add_failed(service, reason):
+            # One entry per service, however many of its scans failed, so
+            # counts and messages never double-count a service. Reasons
+            # merge so no failure signal is lost.
+            for entry in failed_services:
+                if entry["service"] == service:
+                    if reason not in entry["reason"]:
+                        entry["reason"] = f"{entry['reason']}; {reason}"
+                    return
+            failed_services.append({"service": service, "reason": reason})
         missing_dockerfiles: List[Dict[str, str]] = []
         
         for service_name, config in services.items():
             if not isinstance(config, dict):
+                if self.licenses_enabled:
+                    if self.licenses_explicit:
+                        license_failures.append(f"{service_name}: no image was scanned (--licenses requires an image)")
+                        all_success = False
+                        add_failed(service_name, "Licence scan failed")
+                    else:
+                        license_skipped_services.append(service_name)
+                        license_notes.append(f"{service_name}: skipped, no image was scanned")
                 continue
                 
             dockerfile_path = None
@@ -646,16 +685,29 @@ class ComposeOrchestrator:
                     dockerfile_path = None
                     
             if not dockerfile_path and not image_name:
+                if self.licenses_enabled:
+                    if self.licenses_explicit:
+                        license_failures.append(f"{service_name}: no image was scanned (--licenses requires an image)")
+                        all_success = False
+                        add_failed(service_name, "Licence scan failed")
+                    else:
+                        license_skipped_services.append(service_name)
+                        license_notes.append(f"{service_name}: skipped, no image was scanned")
                 continue
                 
             logger.info(f"Scanning service {service_name} (Dockerfile: {dockerfile_path}, Image: {image_name})")
             
+            res = None
             try:
                 service_scanner = DockerSecurityScanner(
                     dockerfile_path=dockerfile_path,
                     image_name=image_name,
                     scan_only=self.scan_only,
-                    offline=self.offline
+                    offline=self.offline,
+                    licenses_enabled=self.licenses_enabled,
+                    license_deny=self.license_deny,
+                    license_warn=self.license_warn,
+                    licenses_explicit=self.licenses_explicit,
                 )
                 
                 # Disable cache for service scans to ensure fresh results?
@@ -666,10 +718,7 @@ class ComposeOrchestrator:
                     df_success, df_output = service_scanner.scan_dockerfile()
                     if not df_success:
                         all_success = False
-                        failed_services.append({
-                            "service": service_name,
-                            "reason": "Dockerfile scan failed"
-                        })
+                        add_failed(service_name, "Dockerfile scan failed")
                     if df_output:
                         dockerfile_outputs.append(f"--- Service: {service_name} ---\n{df_output}")
                 elif image_name and not dockerfile_path:
@@ -677,19 +726,19 @@ class ComposeOrchestrator:
                     res = service_scanner.run_image_only_scan(severity)
                     if not res['image_scan']['success']:
                         all_success = False
-                        failed_services.append({
-                            "service": service_name,
-                            "reason": "Image scan failed"
-                        })
+                        add_failed(service_name, "Image scan failed")
                     if res['image_scan']['output']:
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
-                        # Tag findings with service name, and with the image so
-                        # the fix plan keeps each image's upgrades apart (#388)
+                        # Tag copies with the service name: res may be the
+                        # cached results object, and mutating its findings
+                        # would re-prefix Target on every repeat/cache hit.
+                        # Image keeps each image's upgrades apart (#388)
                         for f in res['json_data']:
-                            f['Target'] = f"{service_name} ({f.get('Target', '')})"
-                            f['Image'] = image_name
-                        all_findings.extend(res['json_data'])
+                            tagged = dict(f)
+                            tagged['Target'] = f"{service_name} ({f.get('Target', '')})"
+                            tagged['Image'] = image_name
+                            all_findings.append(tagged)
                 else:
                     # Both
                     ignored_df_ids = {"DS026"} if _service_defines_healthcheck(config) else None
@@ -701,16 +750,10 @@ class ComposeOrchestrator:
                         all_success = False
 
                         if not res['dockerfile_scan']['success']:
-                            failed_services.append({
-                                "service": service_name,
-                                "reason": "Dockerfile scan failed"
-                            })
+                            add_failed(service_name, "Dockerfile scan failed")
 
                         if not res['image_scan']['success']:
-                            failed_services.append({
-                                "service": service_name,
-                                "reason": "Image scan failed"
-                            })
+                            add_failed(service_name, "Image scan failed")
 
                     if res['dockerfile_scan'].get('output') and not res['dockerfile_scan'].get('skipped'):
                         dockerfile_outputs.append(f"--- Service: {service_name} ---\n{res['dockerfile_scan']['output']}") # type: ignore
@@ -718,16 +761,52 @@ class ComposeOrchestrator:
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
                         for f in res['json_data']:
-                            f['Target'] = f"{service_name} ({f.get('Target', '')})"
-                            f['Image'] = image_name
-                        all_findings.extend(res['json_data'])
+                            tagged = dict(f)
+                            tagged['Target'] = f"{service_name} ({f.get('Target', '')})"
+                            tagged['Image'] = image_name
+                            all_findings.append(tagged)
+                if self.licenses_enabled and res is None:
+                    # Dockerfile-only service: same rule as a single scan.
+                    # A config policy skips with a note; an explicit
+                    # --licenses request fails for this service.
+                    if self.licenses_explicit:
+                        license_failures.append(
+                            f"{service_name}: no image was scanned "
+                            "(--licenses requires an image)"
+                        )
+                        all_success = False
+                        add_failed(service_name, "Licence scan failed")
+                    else:
+                        license_skipped_services.append(service_name)
+                        license_notes.append(
+                            f"{service_name}: skipped, no image was scanned "
+                            "(the licence policy in .docksec.yml applies "
+                            "to image scans)"
+                        )
+                if self.licenses_enabled and res is not None:
+                    for item in res.get('licenses', []):
+                        tagged = copy.deepcopy(item)
+                        tagged['Service'] = service_name
+                        all_licenses.append(tagged)
+                    if (res.get('license_scan') or {}).get('skipped'):
+                        license_skipped_services.append(service_name)
+                        note = (res.get('license_scan') or {}).get('note')
+                        license_notes.append(
+                            f"{service_name}: {note}" if note else service_name
+                        )
+                    if (res.get('license_scan') or {}).get('success') is False:
+                        error = (res.get('license_scan') or {}).get('error')
+                        license_failures.append(
+                            f"{service_name}: {error}" if error else service_name
+                        )
+                        all_success = False
+                        add_failed(service_name, "Licence scan failed")
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
                 all_success = False
-                failed_services.append({
-                    "service": service_name,
-                    "reason": str(e)
-                })
+                add_failed(service_name, str(e))
+                if self.licenses_enabled:
+                    license_failures.append(f"{service_name}: {e}")
                 
         from datetime import datetime
         return {
@@ -749,5 +828,13 @@ class ComposeOrchestrator:
             'scan_mode': 'compose',
             'failed_services': failed_services,
             'total_services': len(services),
-            'included_files': self.scanner.get_included_files()
+            'included_files': self.scanner.get_included_files(),
+            **({'licenses': all_licenses,
+                'license_scan': {
+                    'success': not license_failures,
+                    'skipped': bool(license_skipped_services),
+                    'skipped_services': license_skipped_services,
+                    'error': "; ".join(license_failures) or None,
+                    'note': "; ".join(license_notes) or None,
+                }} if self.licenses_enabled else {}),
         }

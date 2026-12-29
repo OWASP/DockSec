@@ -132,6 +132,10 @@ class ReportGenerator:
             "severity_counts": self._count_by_severity(json_results),
         }
         
+        if "licenses" in results:
+            report_data["licenses"] = results["licenses"]
+            report_data["license_scan"] = results.get("license_scan")
+
         if results.get("completeness"):
             report_data["scan_info"]["completeness"] = results["completeness"]
 
@@ -356,7 +360,14 @@ class ReportGenerator:
 
     @staticmethod
     def _sarif_security_severity(vuln: Dict) -> str:
-        """The numeric score GitHub ranks by, falling back to severity."""
+        """The numeric score GitHub ranks by, falling back to severity.
+
+        A denied licence is a policy finding, not a vulnerability with a
+        CVSS-equivalent severity, so it gets no security-severity rather
+        than a fabricated 7.0 from its HIGH gate severity.
+        """
+        if str(vuln.get("Source") or "") == "trivy-license":
+            return ""
         cvss = str(vuln.get("CVSS") or "").strip()
         if cvss:
             return cvss
@@ -366,19 +377,22 @@ class ReportGenerator:
     @staticmethod
     def _sarif_rule(rule_id: str, vuln: Dict) -> Dict:
         """Build the SARIF rule (reportingDescriptor) for one finding type."""
+        is_license = str(vuln.get("Source") or "") == "trivy-license"
         # Left out when there is none, because GitHub expects a number here.
         score = ReportGenerator._sarif_security_severity(vuln)
         rule = {
             "id": rule_id,
             "name": rule_id,
-            "shortDescription": {"text": vuln.get("Title") or rule_id},
-            "fullDescription": {"text": vuln.get("Description") or vuln.get("Title") or rule_id},
+            "shortDescription": {"text": "Denied licence" if is_license else (vuln.get("Title") or rule_id)},
+            "fullDescription": {"text": "A package licence is denied by the DockSec licence policy." if is_license else (vuln.get("Description") or vuln.get("Title") or rule_id)},
             "defaultConfiguration": {"level": ReportGenerator._sarif_level(vuln.get("Severity"))},
             "properties": {"security-severity": score} if score else {},
         }
-        primary_url = vuln.get("PrimaryURL")
+        primary_url = None if is_license else vuln.get("PrimaryURL")
         if primary_url:
             rule["helpUri"] = primary_url
+        if str(vuln.get("Source") or "") == "trivy-license":
+            rule["properties"]["tags"] = ["license", "policy"]
         if vuln.get("KEV"):
             rule["properties"]["tags"] = ["kev", "known-exploited"]
         return rule
@@ -421,6 +435,9 @@ class ReportGenerator:
         priority = vuln.get("Priority")
         if priority:
             properties["priority"] = priority
+        if str(vuln.get("Source") or "") == "trivy-license":
+            properties["license"] = vuln.get("License")
+            properties["licensePolicy"] = vuln.get("LicensePolicy")
         # KEV is confirmed exploitation, so it travels with the result as
         # properties and a tag Code Scanning can filter on.
         if vuln.get("KEV") is not None:
@@ -875,6 +892,7 @@ class ReportGenerator:
                 severity_counts=severity_counts,
                 suppressed_count=results.get("suppressed_count"),
                 ignore_file=results.get("ignore_file"),
+                licenses=results.get("licenses"), license_scan=results.get("license_scan"),
                 unrated_note=self._unrated_note(results),
             )
 
@@ -1016,6 +1034,29 @@ class ReportGenerator:
                             "See JSON/CSV for the complete list.",
                         ]
                     )
+
+            licenses = results.get("licenses")
+            if licenses is not None:
+                lines.extend(["", "## Licences", ""])
+                license_scan = results.get("license_scan") or {}
+                if license_scan.get("success") is False:
+                    lines.append(f"Licence scan failed: {license_scan.get('error') or 'unknown error'}")
+                elif license_scan.get("skipped"):
+                    lines.append(f"Licence scan skipped: {license_scan.get('note') or 'no image was scanned'}")
+                if not licenses:
+                    if license_scan.get("success") is not False and not license_scan.get("skipped"):
+                        lines.append("No licences reported.")
+                else:
+                    lines.append("| Licence | Policy | Count | Packages | Service |")
+                    lines.append("|---------|--------|-------|----------|---------|")
+                    for item in licenses:
+                        lines.append(
+                            f"| {self._escape_markdown(item.get('Name'))} "
+                            f"| {self._escape_markdown(item.get('Policy'))} "
+                            f"| {item.get('Count', 0)} "
+                            f"| {self._escape_markdown(', '.join(item.get('Packages') or []))} "
+                            f"| {self._escape_markdown(item.get('Service') or '')} |"
+                        )
 
             with open(output_file, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")

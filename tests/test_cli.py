@@ -606,6 +606,71 @@ class TestFailOnGate(unittest.TestCase):
     def test_no_fail_on_never_gates(self):
         self.assertEqual(self._run_image_only_with(["CRITICAL"], None), 0)
 
+    def test_license_scan_failure_exits_3(self):
+        from docksec.cli import main
+        with patch('sys.argv', ['docksec', '--image-only', '-i', 'test:latest', '--licenses']), \
+             patch('docksec.docker_scanner.DockerSecurityScanner') as cls:
+            scanner = Mock()
+            cls.return_value = scanner
+            scanner.run_image_only_scan.return_value = {
+                'json_data': [], 'dockerfile_scan': {'skipped': True},
+                # Vulnerability scan succeeded; licence failure alone
+                # must still exit 3 (distinct signal).
+                'image_scan': {'skipped': False, 'success': True},
+                'scan_mode': 'image_only', 'licenses': [],
+                'license_scan': {'success': False, 'error': 'boom'},
+            }
+            scanner.get_security_score.return_value = 80.0
+            scanner.generate_all_reports.return_value = {'json': 'x'}
+            scanner.RESULTS_DIR = '/tmp'
+            with self.assertRaises(SystemExit) as ctx:
+                main()
+        self.assertEqual(ctx.exception.code, 3)
+
+    def test_licenses_flag_overrides_config_enabled_false(self):
+        """--licenses wins over licenses.enabled: false (CLI > config).
+
+        The committed deny/warn lists still apply, and the run keeps the
+        explicit semantics (licenses_explicit). Without the flag, the same
+        config keeps licence scanning off.
+        """
+        from docksec.cli import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = os.path.join(tmp, '.docksec.yml')
+            with open(config_path, 'w') as handle:
+                handle.write(
+                    'licenses:\n'
+                    '  enabled: false\n'
+                    '  deny: [AGPL-3.0-only]\n'
+                    '  warn: [GPL-3.0-only]\n'
+                )
+            for extra_args, expected_enabled, expected_explicit in (
+                (['--licenses'], True, True),
+                ([], False, False),
+            ):
+                argv = ['docksec', '--image-only', '-i', 'test:latest',
+                        '--config', config_path] + extra_args
+                with patch('sys.argv', argv), \
+                     patch('docksec.docker_scanner.DockerSecurityScanner') as cls:
+                    scanner = Mock()
+                    cls.return_value = scanner
+                    scanner.run_image_only_scan.return_value = {
+                        'json_data': [], 'dockerfile_scan': {'skipped': True},
+                        'image_scan': {'skipped': False, 'success': True},
+                        'scan_mode': 'image_only', 'licenses': [],
+                        'license_scan': {'success': True},
+                    }
+                    scanner.get_security_score.return_value = 80.0
+                    scanner.generate_all_reports.return_value = {'json': 'x'}
+                    scanner.RESULTS_DIR = '/tmp'
+                    main()
+                kwargs = cls.call_args.kwargs
+                self.assertEqual(kwargs['licenses_enabled'], expected_enabled)
+                self.assertEqual(kwargs['licenses_explicit'], expected_explicit)
+                self.assertEqual(kwargs['license_deny'], ['AGPL-3.0-only'])
+                self.assertEqual(kwargs['license_warn'], ['GPL-3.0-only'])
+
 
 class TestUnratedFindings(unittest.TestCase):
     """Findings with no severity rating are counted, and never silently dropped."""
@@ -1051,7 +1116,8 @@ class TestBaselineGate(unittest.TestCase):
         self.addCleanup(self._tmpdir.cleanup)
         self.baseline_path = os.path.join(self._tmpdir.name, 'baseline.json')
 
-    def _run_image_only_with(self, findings, extra_argv=None, result_overrides=None):
+    def _run_image_only_with(self, findings, extra_argv=None, result_overrides=None,
+                             extra_results=None):
         from docksec.cli import main
 
         argv = ['docksec', '--image-only', '-i', 'test:latest'] + (extra_argv or [])
@@ -1069,6 +1135,7 @@ class TestBaselineGate(unittest.TestCase):
                 'dockerfile_scan': {'skipped': True},
                 'image_scan': {'skipped': False, 'success': True},
                 'scan_mode': 'image_only',
+                **(extra_results or {}),
             }
             results.update(result_overrides or {})
             scanner.run_image_only_scan.return_value = results
@@ -1120,6 +1187,19 @@ class TestBaselineGate(unittest.TestCase):
             ["CRITICAL"], ['--baseline', self.baseline_path, '--fail-on', 'critical']
         )
         self.assertEqual(code, 1)
+
+    def test_update_baseline_skipped_when_license_scan_failed(self):
+        # Existing baseline must survive a transient licence failure.
+        with open(self.baseline_path, 'w') as f:
+            json.dump({'fingerprints': ['keep|me|pkg']}, f)
+        code = self._run_image_only_with(
+            [],
+            ['--baseline', self.baseline_path, '--update-baseline', '--licenses'],
+            extra_results={'license_scan': {'success': False, 'error': 'boom'}},
+        )
+        self.assertEqual(code, 3)
+        with open(self.baseline_path) as f:
+            self.assertEqual(json.load(f)['fingerprints'], ['keep|me|pkg'])
 
     def test_failed_image_scan_does_not_overwrite_baseline(self):
         from docksec import baseline as baseline_mod
@@ -1286,6 +1366,59 @@ class TestBaselineGate(unittest.TestCase):
     def test_fail_on_without_baseline_gates_normally(self):
         code = self._run_image_only_with(["CRITICAL"], ['--fail-on', 'critical'])
         self.assertEqual(code, 1)
+
+
+class TestFixGate(unittest.TestCase):
+    """--fix is skipped only on licence failure, nothing else."""
+
+    def _run(self, extra_argv, extra_results=None):
+        from docksec.cli import main
+
+        argv = ['docksec', 'Dockerfile', '-i', 'test:latest', '--scan-only'] + extra_argv
+        with patch('sys.argv', argv), \
+             patch('docksec.docker_scanner.DockerSecurityScanner') as cls, \
+             patch('docksec.cli._apply_autofix', return_value=True) as fix:
+            scanner = Mock()
+            cls.return_value = scanner
+            scanner.run_full_scan.return_value = {
+                'json_data': [],
+                'dockerfile_scan': {'skipped': False},
+                'image_scan': {'skipped': False},
+                'scan_mode': 'full',
+                **(extra_results or {}),
+            }
+            scanner.get_security_score.return_value = 80.0
+            scanner.generate_all_reports.return_value = {'json': 'x'}
+            scanner.RESULTS_DIR = '/tmp'
+            code = 0
+            try:
+                main()
+            except SystemExit as e:
+                code = e.code
+            return code, fix
+
+    def test_fix_skipped_when_license_scan_failed(self):
+        code, fix = self._run(
+            ['--fix', '--licenses'],
+            extra_results={'license_scan': {'success': False, 'error': 'boom'}},
+        )
+        self.assertEqual(code, 3)
+        fix.assert_not_called()
+
+    def test_fix_still_runs_on_incomplete_policy_fail(self):
+        # Pre-licence behaviour: --incomplete-policy fail sets scan_ok
+        # false (exit 3) but does not suppress --fix.
+        code, fix = self._run(
+            ['--fix', '--incomplete-policy', 'fail'],
+            extra_results={'completeness': {'has_detection_gap': True}},
+        )
+        self.assertEqual(code, 3)
+        fix.assert_called_once()
+
+    def test_fix_runs_on_clean_scan(self):
+        code, fix = self._run(['--fix'])
+        self.assertEqual(code, 0)
+        fix.assert_called_once()
 
 
 class TestFixCommandHelpers(unittest.TestCase):

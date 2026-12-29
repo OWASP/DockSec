@@ -58,13 +58,16 @@ def _version_2_fingerprint(vuln: Dict) -> str:
 
 def fingerprint(vuln: Dict) -> str:
     """Build a stable identity for a finding from its VulnerabilityID, Target,
-    PkgName, and Subject, so the same underlying issue matches across scans."""
+    PkgName, and Subject, so the same underlying issue matches across scans.
+    A licence finding also carries its licence name, so a licence change on
+    an accepted package counts as a new finding."""
     identity = _version_2_fingerprint(vuln)
     subject = vuln.get("Subject")
-    if not subject:
-        return identity
-    place, _, pkg = identity.rpartition("|")
-    return f"{place}:{subject}|{pkg}"
+    if subject:
+        place, _, pkg = identity.rpartition("|")
+        identity = f"{place}:{subject}|{pkg}"
+    license_name = str(vuln.get("License") or "")
+    return f"{identity}|{license_name}" if license_name else identity
 
 
 def _upgrade(saved: str) -> str:
