@@ -14,6 +14,7 @@ consistent data representation.
 
 import csv
 import json
+import math
 import os
 import re
 import warnings
@@ -357,9 +358,16 @@ class ReportGenerator:
     @staticmethod
     def _sarif_security_severity(vuln: Dict) -> str:
         """The numeric score GitHub ranks by, falling back to severity."""
-        cvss = str(vuln.get("CVSS") or "").strip()
-        if cvss:
-            return cvss
+        raw = vuln.get("CVSS")
+        if raw is not None and not isinstance(raw, bool):
+            cvss = str(raw).strip()
+            if cvss:
+                try:
+                    parsed = float(cvss)
+                except ValueError:
+                    parsed = None
+                if parsed is not None and math.isfinite(parsed) and 0.0 <= parsed <= 10.0:
+                    return cvss
         severity = str(vuln.get("Severity") or "").upper()
         return ReportGenerator._SEVERITY_SCORES.get(severity, "")
 

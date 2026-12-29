@@ -5,6 +5,8 @@ import csv
 import json
 import os
 
+import pytest
+
 from docksec.report_generator import ReportGenerator
 
 
@@ -808,6 +810,103 @@ def test_sarif_rule_omits_help_uri_when_no_primary_url():
     vuln = {"VulnerabilityID": "compose-x", "Severity": "LOW", "Title": "Issue"}
     rule = ReportGenerator._sarif_rule("compose-x", vuln)
     assert "helpUri" not in rule
+
+
+@pytest.mark.parametrize(
+    ("severity", "expected"),
+    [
+        ("CRITICAL", "9.0"),
+        ("HIGH", "7.0"),
+        ("MEDIUM", "5.0"),
+        ("LOW", "3.0"),
+    ],
+)
+def test_sarif_rule_falls_back_when_cvss_is_na(severity, expected):
+    vuln = {
+        "VulnerabilityID": "compose-docker-socket-mount",
+        "Severity": severity,
+        "Title": "Docker socket mounted into container",
+        "CVSS": "N/A",
+    }
+    rule = ReportGenerator._sarif_rule(vuln["VulnerabilityID"], vuln)
+    assert rule["properties"]["security-severity"] == expected
+
+
+def test_sarif_rule_omits_security_severity_for_unknown_with_na_cvss():
+    vuln = {
+        "VulnerabilityID": "compose-unknown",
+        "Severity": "UNKNOWN",
+        "Title": "Unknown severity finding",
+        "CVSS": "N/A",
+    }
+    rule = ReportGenerator._sarif_rule(vuln["VulnerabilityID"], vuln)
+    assert "security-severity" not in rule["properties"]
+
+
+@pytest.mark.parametrize(
+    ("cvss", "expected"),
+    [
+        ("9.8", "9.8"),
+        (7.5, "7.5"),
+        (" 5.3 ", "5.3"),
+        (0.0, "0.0"),
+        ("0.0", "0.0"),
+        ("10.0", "10.0"),
+        ("N/A", "7.0"),
+        ("none", "7.0"),
+        ("", "7.0"),
+        (None, "7.0"),
+        (True, "7.0"),
+        (False, "7.0"),
+        ("nan", "7.0"),
+        ("inf", "7.0"),
+        ("-inf", "7.0"),
+        ("-0.1", "7.0"),
+        ("10.1", "7.0"),
+    ],
+)
+def test_sarif_security_severity_validates_numeric_range(cvss, expected):
+    vuln = {"Severity": "HIGH", "CVSS": cvss}
+    assert ReportGenerator._sarif_security_severity(vuln) == expected
+
+
+def test_sarif_report_compose_rules_emit_numeric_security_severity(tmp_path, sample_scan_info):
+    compose_findings = [
+        {
+            "VulnerabilityID": "compose-docker-socket-mount",
+            "Target": "docker-compose.yml:web:5",
+            "PkgName": "docker-compose",
+            "InstalledVersion": "N/A",
+            "FixedVersion": None,
+            "Severity": "CRITICAL",
+            "Title": "Docker socket mounted into container",
+            "Description": "Mounting the Docker socket grants host root access.",
+            "Status": "affected",
+            "CVSS": "N/A",
+            "PrimaryURL": "https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-docker-socket-mount.md",
+        },
+        {
+            "VulnerabilityID": "compose-no-read-only-rootfs",
+            "Target": "docker-compose.yml:web:3",
+            "PkgName": "docker-compose",
+            "InstalledVersion": "N/A",
+            "FixedVersion": None,
+            "Severity": "MEDIUM",
+            "Title": "Container root filesystem is writable",
+            "Description": "Set read_only: true.",
+            "Status": "affected",
+            "CVSS": "N/A",
+            "PrimaryURL": "https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-no-read-only-rootfs.md",
+        },
+    ]
+    rg = ReportGenerator(image_name="compose-stack", results_dir=str(tmp_path))
+    results = make_results(compose_findings, sample_scan_info)
+    output_path = rg.generate_sarif_report(results, tool_version="1.2.3")
+    with open(output_path) as f:
+        doc = json.load(f)
+    rules_by_id = {r["id"]: r for r in doc["runs"][0]["tool"]["driver"]["rules"]}
+    assert rules_by_id["compose-docker-socket-mount"]["properties"]["security-severity"] == "9.0"
+    assert rules_by_id["compose-no-read-only-rootfs"]["properties"]["security-severity"] == "5.0"
 
 
 # ---------- CYCLONEDX SBOM TESTS ----------
