@@ -18,6 +18,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The AI pass is now told when a service's ports, environment keys or volumes
+  are left out.** The Compose summary lists at most 6 ports, 10 environment keys
+  and 4 volumes per service, and cut the rest without a note. (#531)
+
 - **The AI pass now knows which Compose service a finding belongs to.** Package
   vulnerabilities and Dockerfile findings were sent to the model without their
   service, and Dockerfile line numbers without their file. Only the file name is
