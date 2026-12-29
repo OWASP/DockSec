@@ -1,4 +1,6 @@
-from docksec.redact import REDACTED, redact_content
+import pytest
+
+from docksec.redact import REDACTED, has_url_password, redact_content
 
 
 def test_redacts_dockerfile_env_equals():
@@ -114,3 +116,23 @@ def test_leaves_quoted_pure_reference_alone():
     redacted, count = redact_content(content)
     assert count == 0
     assert redacted == content
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("postgres://user:hunter2@db/app", True),
+        ("postgres://${DB_USER:-app}:hunter2@db/app", True),
+        ("postgres://user:${DB_PASSWORD:-hunter2}@db/app", True),
+        ("postgres://user:${DB_PASSWORD:-${OTHER:-hunter2}}@db/app", True),
+        ("postgres://user:pa$$word@db/app", True),
+        ("postgres://user:${DB_PASSWORD}@db/app", False),
+        ("postgres://user:$DB_PASSWORD@db/app", False),
+        ("postgres://${DB_USER:-app}:${DB_PASSWORD}@db/app", False),
+        ("postgres://user:${DB_PASSWORD:?required}@db/app", False),
+        ("postgres://user:${DB_PASSWORD:-${OTHER}}@db/app", False),
+    ],
+)
+def test_has_url_password_reads_variables_like_compose(value, expected):
+    """A variable with no literal default was reported as a password."""
+    assert has_url_password(value) is expected

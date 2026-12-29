@@ -203,6 +203,70 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         self.assertEqual(one, five)
 
 
+class TestDockerfileConfigurationAxis(unittest.TestCase):
+    """The root and base image checks must read the Dockerfile as Docker does."""
+
+    def _configuration(self, *lines):
+        content = "\n".join((*lines, "HEALTHCHECK CMD true", ""))
+        calc = SecurityScoreCalculator(skip_llm=True)
+        return calc._calculate_config_score(_results(), content)
+
+    def test_only_the_final_user_counts(self):
+        """`USER root` to install packages and `USER app` after it is the normal
+        way to write a safe image. It used to cost the same as running as root."""
+        base = "FROM alpine:3.20"
+        cases = {
+            ("USER root", "RUN apk add curl", "USER app"): 100.0,
+            ("USER 1000:0",): 100.0,
+            ("USER app", "FROM alpine:3.20 AS other", "FROM alpine:3.20"): 75.0,
+            ("USER app", "USER root"): 75.0,
+            ("USER 0:0",): 75.0,
+            ("USER root:root",): 75.0,
+            (): 75.0,
+        }
+        for lines, expected in cases.items():
+            with self.subTest(lines=lines):
+                self.assertEqual(self._configuration(base, *lines), expected)
+
+    def test_the_final_stage_keeps_the_user_of_the_stage_it_builds_on(self):
+        stages = ("FROM alpine:3.20 AS app", "USER {}", "FROM alpine:3.20 AS tool",
+                  "USER {}", "FROM app")
+        for app, tool, expected in (("app", "root", 100.0), ("root", "app", 75.0)):
+            with self.subTest(app=app, tool=tool):
+                lines = "\n".join(stages).format(app, tool)
+                self.assertEqual(self._configuration(lines), expected)
+
+    def test_a_dockerfile_that_cannot_be_split_counts_as_root(self):
+        """Docker cannot build it either. Its base images are not judged."""
+        for image in ("alpine:3.20", "alpine", "alpine:latest"):
+            with self.subTest(image=image):
+                self.assertEqual(
+                    self._configuration(f"FROM {image}", "USER app", "RUN <<EOF"), 75.0
+                )
+
+    def test_base_images_that_can_change(self):
+        digest = "@sha256:" + "0" * 64
+        cases = {
+            "FROM python": 90.0,
+            "FROM python AS base": 90.0,
+            "FROM --platform=linux/amd64 python": 90.0,
+            "FROM registry:5000/python": 90.0,
+            "FROM python:latest": 85.0,
+            "ARG TAG=latest\nFROM python:${TAG}": 85.0,
+            "FROM python AS base\nFROM node:latest": 85.0,
+            "FROM python:3.12": 100.0,
+            "FROM python:latest" + digest: 100.0,
+            "FROM python" + digest: 100.0,
+            "FROM scratch": 100.0,
+            "FROM python:3.12 AS base\nFROM base": 100.0,
+            "ARG IMAGE=python:3.12\nFROM $IMAGE": 100.0,
+            "ARG IMAGE\nFROM $IMAGE": 100.0,
+        }
+        for lines, expected in cases.items():
+            with self.subTest(lines=lines):
+                self.assertEqual(self._configuration(lines, "USER app"), expected)
+
+
 class TestBundledExamples(unittest.TestCase):
     """End-to-end regression on the examples shipped with the project.
 
@@ -328,6 +392,50 @@ class TestSecretFileIndirection(unittest.TestCase):
         for key in ("POSTGRES_PASSWORD", "DB_PASSWORD", "API_KEY", "AUTH_TOKEN"):
             with self.subTest(key=key):
                 self.assertTrue(self.scanner._is_secret_key(key))
+
+
+class TestExposedPortsConfigScore(unittest.TestCase):
+    """Multi-port EXPOSE lines must deduct for any sensitive port, not just the first."""
+
+    BASE_DOCKERFILE = (
+        "FROM python:3.12-slim\n"
+        "USER app\n"
+        "HEALTHCHECK CMD true\n"
+    )
+
+    def setUp(self):
+        from docksec.score_calculator import SecurityScoreCalculator
+        self.calc = SecurityScoreCalculator()
+
+    def test_sensitive_ports_detected_across_formats(self):
+        cases = [
+            ("single", "EXPOSE 5432\n", 90.0),
+            ("second-on-line", "EXPOSE 8080 5432\n", 90.0),
+            ("tcp-suffix", "EXPOSE 8080/tcp 22/tcp\n", 90.0),
+            ("udp-suffix", "EXPOSE 8080/udp 5432/udp\n", 90.0),
+            ("uppercase-protocol", "EXPOSE 8080/TCP 6379/UDP\n", 90.0),
+            ("line-continuation", "EXPOSE 8080 \\\n  5432/tcp\n", 90.0),
+            ("comment-only", "# EXPOSE 5432\n", 100.0),
+            ("inline-comment", "EXPOSE 8080 # 5432\n", 100.0),
+            ("safe-multi-port", "EXPOSE 8080 8443/tcp\n", 100.0),
+            ("range-covering-postgres", "EXPOSE 5400-5500\n", 90.0),
+            ("safe-range-with-proto", "EXPOSE 3000-3010/tcp\n", 100.0),
+            ("range-covering-ssh-with-proto", "EXPOSE 20-25/tcp\n", 90.0),
+            ("reversed-range-ignored", "EXPOSE 5500-5400\n", 100.0),
+            ("huge-range-overlap-no-oom", "EXPOSE 1-65535\n", 90.0),
+            ("huge-safe-range-no-oom", "EXPOSE 40000-65535\n", 100.0),
+            ("out-of-bounds-range-clamped", "EXPOSE 1-999999999\n", 90.0),
+        ]
+        for label, expose_block, expected in cases:
+            with self.subTest(label=label):
+                score = self.calc._calculate_config_score(
+                    {}, dockerfile_content=self.BASE_DOCKERFILE + expose_block
+                )
+                self.assertEqual(score, expected)
+
+    def test_score_version_bumped(self):
+        from docksec.score_calculator import SCORE_VERSION
+        self.assertGreaterEqual(SCORE_VERSION, 6)
 
 
 if __name__ == "__main__":

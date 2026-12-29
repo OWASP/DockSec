@@ -17,8 +17,9 @@
 
 DockSec scans Dockerfiles, images and Docker Compose stacks with Trivy, Hadolint
 and Docker Scout, then turns hundreds of findings into a short, ordered list:
-what is being exploited in the wild, which findings combine into an attack path,
-and the exact change that fixes each one. An optional AI pass explains the
+which CVEs are known to have been exploited or have higher predicted
+exploitation likelihood, which findings combine into an attack path, and the
+exact change that fixes each one. An optional AI pass explains the
 results in plain English. Everything runs on your machine.
 
 <div align="center">
@@ -48,12 +49,12 @@ docker run --rm -v "$PWD":/work -w /work ghcr.io/owasp/docksec:latest Dockerfile
 The image is multi-arch (amd64, arm64), also published as `owasp/docksec`, and
 carries a build provenance attestation
 (`gh attestation verify oci://ghcr.io/owasp/docksec:latest --repo OWASP/DockSec`).
-Pin a version such as `ghcr.io/owasp/docksec:2026.12.26` in CI.
+Pin a version such as `ghcr.io/owasp/docksec:2026.12.29` in CI.
 
 Or add the GitHub Action:
 
 ```yaml
-- uses: OWASP/DockSec@v2026.12.26
+- uses: OWASP/DockSec@v2026.12.29
   with:
     dockerfile: Dockerfile
     scan_only: 'true'
@@ -82,9 +83,9 @@ Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-re
 - **Priority, not volume.** CVEs in CISA's
   [KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
   of known-exploited vulnerabilities are always Fix Now; the rest are ranked
-  by severity and [EPSS](https://www.first.org/epss/) exploitation
-  likelihood, so the handful being exploited now come first. `--no-kev`
-  turns the KEV lookup off.
+  by severity and [EPSS](https://www.first.org/epss/) predicted exploitation
+  likelihood, prioritising higher severity findings with higher predicted
+  likelihood. `--no-kev` turns the KEV lookup off.
 - **Exploit chains.** Compose findings that combine into one attack path, such
   as a published port on a service that mounts the Docker socket, are reported
   as a single chain with the one change that breaks it.

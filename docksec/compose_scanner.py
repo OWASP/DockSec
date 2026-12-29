@@ -1,6 +1,6 @@
 import os
 import re
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 from pathlib import Path
 
 try:
@@ -24,6 +24,99 @@ logger = get_custom_logger(__name__)
 RULE_DOC_BASE_URL = "https://github.com/OWASP/DockSec/blob/main/docs/rules"
 
 
+_VARIABLE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+
+def _closing_brace(text: str, start: int) -> Optional[int]:
+    """Index of the ``}`` that closes a ``${`` opened just before ``start``.
+
+    A nested ``${...}`` inside a default is counted, so the outer expression
+    ends at its own closing brace.
+    """
+    depth = 1
+    index = start
+    while index < len(text):
+        if text.startswith('${', index):
+            depth += 1
+            index += 2
+            continue
+        if text[index] == '}':
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _default_value(expression: str) -> Optional[str]:
+    """The default of an expression like ``VAR:-default``, or None.
+
+    Only the ``:-`` and ``-`` forms carry a default. A bare variable and the
+    ``:?`` / ``:+`` forms need a value DockSec does not have, so they return
+    None and the text is kept as written.
+    """
+    match = _VARIABLE_NAME.match(expression)
+    if not match:
+        return None
+    rest = expression[match.end():]
+    if rest.startswith(':-'):
+        default = rest[2:]
+    elif rest.startswith('-'):
+        default = rest[1:]
+    else:
+        return None
+    return _expand_defaults(default)
+
+
+def _expand_defaults(text: str) -> str:
+    """Use the defaults written in a Compose value.
+
+    ``${VAR:-default}`` and ``${VAR-default}`` become the default, nested ones
+    included. A variable without a default, and the ``:?`` / ``:+`` forms, are
+    left as written. ``$$`` is a literal dollar sign in Compose, so it becomes
+    one ``$``.
+    """
+    if '$' not in text:
+        return text
+    parts: List[str] = []
+    index = 0
+    while index < len(text):
+        if text[index] == '$' and index + 1 < len(text):
+            following = text[index + 1]
+            if following == '$':
+                parts.append('$')
+                index += 2
+                continue
+            if following == '{':
+                close = _closing_brace(text, index + 2)
+                if close is not None:
+                    default = _default_value(text[index + 2:close])
+                    if default is None:
+                        parts.append(text[index:close + 1])
+                    else:
+                        parts.append(default)
+                    index = close + 1
+                    continue
+        parts.append(text[index])
+        index += 1
+    return ''.join(parts)
+
+
+def expand_compose_defaults(text: str) -> str:
+    """Expand Compose variable defaults in the text of a Compose file.
+
+    Compose interpolates the file before parsing it as YAML, so expanding the
+    defaults at that point keeps a value's type as written: ``${RO:-true}``
+    becomes a boolean and ``${DB_PORT:-5432}`` a number, as a literal would.
+    DockSec has no environment to read and does not read .env or the shell, so
+    only a default written in the file is used: the same file gives the same
+    result on every machine. A variable without a default and the ``:?`` /
+    ``:+`` forms stay as written. ``$$`` is a literal dollar sign in Compose,
+    so it becomes one ``$``.
+    """
+    return _expand_defaults(text)
+
+
 class ComposeScanner:
     def __init__(self, compose_path: str):
         self.compose_path = Path(compose_path).resolve()
@@ -35,8 +128,9 @@ class ComposeScanner:
         
     def parse(self) -> bool:
         try:
-            with open(self.compose_path, 'r') as f:
-                self.data = self.yaml.load(f)
+            with open(self.compose_path, 'r', encoding='utf-8') as f:
+                text = f.read()
+            self.data = self.yaml.load(expand_compose_defaults(text))
             if not isinstance(self.data, dict):
                 logger.error("Invalid compose file: not a dictionary")
                 return False
@@ -45,7 +139,7 @@ class ComposeScanner:
             logger.error(f"Failed to parse compose file: {e}")
             return False
 
-    def _add_finding(self, rule_id: str, severity: Severity, title: str, description: str, remediation: str, service: str, line: int):
+    def _add_finding(self, rule_id: str, severity: Severity, title: str, description: str, remediation: str, service: str, line: int, subject: str = ""):
         self.findings.append({
             "VulnerabilityID": rule_id,
             "Severity": severity.value,
@@ -63,6 +157,10 @@ class ComposeScanner:
             "Status": "affected",
             "CVSS": "N/A",
             "PrimaryURL": f"{RULE_DOC_BASE_URL}/{rule_id}.md",
+            # What the rule matched, when it can match several things in one
+            # service. Baselines tell those findings apart by it. Optional, like
+            # Line on Dockerfile findings: read it with .get().
+            "Subject": subject,
         })
 
     def _get_line(self, node: Any, default: int = 0) -> int:
@@ -175,12 +273,13 @@ class ComposeScanner:
             return
         dangerous = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'ALL'}
         for cap in cap_add:
-            if str(cap).upper().removeprefix('CAP_') in dangerous:
+            name = str(cap).upper().removeprefix('CAP_')
+            if name in dangerous:
                 self._add_finding(
                     "compose-dangerous-capabilities", Severity.CRITICAL, "Dangerous Capabilities",
                     f"cap_add includes {cap}.",
                     "Drop to least privilege.",
-                    service, self._get_line(cap_add, default_line)
+                    service, self._get_line(cap_add, default_line), name
                 )
 
     def _check_sensitive_host_mount(self, service: str, config: dict, default_line: int):
@@ -198,7 +297,7 @@ class ComposeScanner:
                     "compose-sensitive-host-mount", Severity.CRITICAL, "Sensitive Host Mount",
                     f"Bind mount of sensitive host directory: {path}.",
                     "Scope to a specific subpath and mount read-only where possible.",
-                    service, self._get_line(volumes, default_line)
+                    service, self._get_line(volumes, default_line), path
                 )
 
     def _check_plaintext_secret_env(self, service: str, config: dict, default_line: int):
@@ -213,7 +312,7 @@ class ComposeScanner:
                             "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                             "A likely secret in an environment value.",
                             "Move to Docker secrets or an injected secret store; never commit.",
-                            service, self._get_line(env, default_line)
+                            service, self._get_line(env, default_line), str(k)
                         )
         elif isinstance(env, dict):
             for k, v in env.items():
@@ -223,7 +322,7 @@ class ComposeScanner:
                         "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                         "A likely secret in an environment value.",
                         "Move to Docker secrets or an injected secret store; never commit.",
-                        service, self._get_line(env, default_line)
+                        service, self._get_line(env, default_line), str(k)
                     )
 
     # Suffixes marking a variable that holds a *path to* a secret rather than
@@ -287,7 +386,7 @@ class ComposeScanner:
         local_ips = {'127.0.0.1', 'localhost', '::1'}
         for port in ports:
             host_ip, published = self._parse_port_entry(port)
-            if host_ip and str(host_ip) in local_ips:
+            if host_ip and str(host_ip).strip('[]') in local_ips:
                 continue
             if published in self.SENSITIVE_PORTS:
                 service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
@@ -295,7 +394,7 @@ class ComposeScanner:
                     "compose-port-bound-all-interfaces", Severity.HIGH, "Sensitive Port Bound to All Interfaces",
                     f"Port {published} ({service_type}) is published with no host IP, binding 0.0.0.0.",
                     "Bind to 127.0.0.1, or use expose for internal-only traffic.",
-                    service, self._get_line(ports, default_line)
+                    service, self._get_line(ports, default_line), str(published)
                 )
 
     @staticmethod
@@ -318,7 +417,7 @@ class ComposeScanner:
                     "compose-disabled-security-opt", Severity.HIGH, "Disabled Security Options",
                     "security_opt sets apparmor:unconfined or seccomp:unconfined.",
                     "Keep default profiles unless there is a tested reason.",
-                    service, self._get_line(sec_opt, default_line)
+                    service, self._get_line(sec_opt, default_line), name
                 )
 
     def _check_no_non_root_user(self, service: str, config: dict, default_line: int):
@@ -423,6 +522,36 @@ class ComposeScanner:
             path = entry.get('path') if isinstance(entry, dict) else entry
             paths.extend(path if isinstance(path, list) else [path])
         return [str(path) for path in paths if path]
+
+
+def _is_healthcheck_disabled(disable: object) -> bool:
+    """Interpret Compose healthcheck.disable booleans and string literals."""
+    if isinstance(disable, bool):
+        return disable
+    if isinstance(disable, str):
+        return disable.strip().lower() in {"true", "yes", "1", "on"}
+    return bool(disable)
+
+
+def _service_defines_healthcheck(config: dict) -> bool:
+    """Return True when a compose service configures an active healthcheck."""
+    hc = config.get('healthcheck')
+    if not isinstance(hc, dict) or not hc or _is_healthcheck_disabled(hc.get('disable')):
+        return False
+    test = hc.get('test')
+    if isinstance(test, str):
+        stripped = test.strip()
+        return bool(stripped) and stripped.upper() != 'NONE'
+    if isinstance(test, (list, tuple)):
+        if not test:
+            return False
+        first = '' if test[0] is None else str(test[0]).strip().upper()
+        if not first or first == 'NONE':
+            return False
+        if first in {'CMD', 'CMD-SHELL'}:
+            return any(item is not None and str(item).strip() for item in test[1:])
+        return True
+    return False
 
 
 def _expects_local_dockerfile(build: Any) -> bool:
@@ -564,7 +693,11 @@ class ComposeOrchestrator:
                         all_findings.extend(res['json_data'])
                 else:
                     # Both
-                    res = service_scanner.run_full_scan(severity)
+                    ignored_df_ids = {"DS026"} if _service_defines_healthcheck(config) else None
+                    if ignored_df_ids:
+                        res = service_scanner.run_full_scan(severity, ignored_dockerfile_ids=ignored_df_ids)
+                    else:
+                        res = service_scanner.run_full_scan(severity)
                     if not res['dockerfile_scan']['success'] or not res['image_scan']['success']:
                         all_success = False
 

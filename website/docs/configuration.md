@@ -49,6 +49,9 @@ repository.
 - `--config FILE` uses a specific file instead of searching.
 - `--no-config` ignores any config file, for reproducible CI runs.
 
+Relative `ignore_file` and `baseline` paths are read from the folder of the config
+file. Paths given as flags are read from the working directory.
+
 The config file in force is shown in the scan banner, so it is always clear
 which policy was applied.
 
@@ -222,6 +225,9 @@ ignores:
     expires: 2027-01-31
 ```
 
+If no waiver qualifies, DockSec writes nothing, leaves an existing `FILE` as it
+is and exits 2, because an OpenVEX document needs at least one statement.
+
 ## Scanner safety
 
 DockSec runs the Hadolint and Trivy binaries it finds, so it checks the release of
@@ -232,8 +238,9 @@ Trivy before any scan:
   DockSec exits `3`, naming the release it read and the advisory.
 - **A version that cannot be read is refused too**, for the same reason. The
   message says so; install a released Trivy binary.
-- **A missing binary is a different failure**: `Missing required tools: trivy`
-  with install instructions, exit `2`. Nothing is scanned either way.
+- **A missing binary is a different message, not a different code**: it reports
+  `Missing required tools: trivy` with install instructions and also exits `3`,
+  because nothing was scanned. The code says "cannot run"; the message says why.
 
 The check reads `trivy --version`, and accepts the forms real builds print: a
 `Version: X.Y.Z` line (indented, `v`-prefixed or not), or `trivy X.Y.Z`. The

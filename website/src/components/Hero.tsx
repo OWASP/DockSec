@@ -37,12 +37,12 @@ export default function Hero(): React.ReactElement {
         <h1 className={styles.title}>
           2,200 findings.
           <br />
-          <span className={styles.accent}>Nine that matter today.</span>
+          <span className={styles.accent}>Nine CVEs in Fix Now.</span>
         </h1>
 
         <p className={styles.subtitle}>
-          DockSec ranks container findings by how likely they are to be
-          exploited, detects exploit chains that span services, and tells you
+          DockSec ranks container findings using severity and predicted
+          exploitation likelihood, detects cross-service exploit chains, and tells you
           the command to run. Entirely on your own infrastructure.
         </p>
 

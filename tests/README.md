@@ -27,6 +27,14 @@ pytest tests/
 python -m unittest tests.test_docker_scanner
 ```
 
+An autouse fixture in `conftest.py` blocks outbound `socket.getaddrinfo`,
+`connect`, and `connect_ex` calls to non-loopback hosts during pytest runs,
+fails the test at teardown even if the exception is caught, and stubs
+`docksec.epss._fetch_batch` outside `test_epss.py`. Loopback addresses
+(`127.0.0.0/8`, `::1`, `localhost`) and `AF_UNIX` remain allowed. Mark a test
+that must reach the network with `@pytest.mark.network`. Subprocesses are not
+intercepted by this guard.
+
 ## Test Coverage
 
 Currently, tests cover:

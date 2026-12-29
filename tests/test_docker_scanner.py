@@ -2,6 +2,7 @@
 import importlib.util
 import unittest
 import os
+import subprocess
 import tempfile
 import json
 from unittest.mock import Mock, patch
@@ -511,6 +512,36 @@ class TestDockerSecurityScanner(unittest.TestCase):
         results = scanner.run_image_only_scan()
         self.assertEqual(results['image_name'], "test:latest")
         self.assertTrue(results['image_scan']['success'])
+
+    @patch('docksec.findings.scan_dockerfile_findings', return_value=([], []))
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_failed_json_run_fails_the_image_scan(self, mock_run, _findings):
+        """The findings come from the JSON run, so its failure must not look clean."""
+        from docksec import completeness
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        failures = {
+            "exit code without output": Mock(returncode=1, stdout="", stderr=""),
+            "unreadable output": Mock(returncode=0, stdout='{"Results', stderr=""),
+            "timeout": subprocess.TimeoutExpired("trivy", 600),
+        }
+        for method in ("run_image_only_scan", "run_full_scan"):
+            for reason, json_run in failures.items():
+                with self.subTest(method=method, reason=reason), \
+                     tempfile.TemporaryDirectory() as folder:
+                    scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+                    scanner.image_name = "test:latest"
+                    scanner.dockerfile_path = None
+                    scanner.use_cache = True
+                    scanner.cache = ScanResultsCache(folder)
+                    scanner._cache_image_id = Mock(return_value="sha256:abc")
+                    mock_run.side_effect = [Mock(returncode=0, stdout="ok", stderr=""), json_run]
+
+                    results = getattr(scanner, method)()
+
+                    gaps = completeness.build(results).to_dict()
+                    self.assertTrue(gaps["has_detection_gap"])
+                    self.assertEqual(scanner.cache.cache, {})
 
     @patch('docksec.findings.scan_dockerfile_findings')
     @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')

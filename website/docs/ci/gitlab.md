@@ -38,7 +38,7 @@ container-security:
     - docksec Dockerfile --scan-only --fail-on high
 ```
 
-Pin the tag (`ghcr.io/owasp/docksec:2026.12.26`) in a pipeline you depend on.
+Pin the tag (`ghcr.io/owasp/docksec:2026.12.29`) in a pipeline you depend on.
 
 ## Merge request annotations with Code Quality
 
