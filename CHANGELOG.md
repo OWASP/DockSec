@@ -6,6 +6,12 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The fix plan no longer merges packages of different package managers that
+  share a name.** Debian and npm both have a package called `tar`. An image with
+  a fixable finding for each got one command with the wrong version, such as
+  `apt-get install tar=6.2.1`, and the plan claimed that it fixed both. Each
+  package manager now gets its own command. (#503)
+
 - **Relative `ignore_file` and `baseline` paths in `.docksec.yml` are now read
   from the folder of the config file.** Before, a scan run from a subfolder did
   not find them, so waivers were skipped and `--update-baseline` wrote a second
