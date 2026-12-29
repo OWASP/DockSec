@@ -1597,7 +1597,7 @@ def _verify_images(output, args, trust_policy, results):
         show(provenance.describe(check))
 
     results["image_signatures"] = [check.to_dict() for check in checks]
-    dockerfile_target = ""
+    dockerfile_target = None
     if not args.image_only and args.dockerfile:
         dockerfile_target = str(
             results.get("dockerfile_path") or os.path.realpath(args.dockerfile)

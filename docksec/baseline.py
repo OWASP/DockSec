@@ -19,6 +19,7 @@ from typing import Dict, List
 from docksec import output as ui
 from docksec.enums import Severity
 from docksec.findings import is_package_finding
+from docksec.provenance import RULE_UNSIGNED, RULE_WRONG_SIGNER
 
 # Version 1 files have no "version" key and hold the full Target. Version 2 files
 # hold neither the severity nor what a compose rule matched.
@@ -36,6 +37,7 @@ _IMAGE_TARGET = re.compile(
 # A bare image reference (no Trivy OS parenthetical), such as provenance
 # findings where Target is "ghcr.io/org/api:42" and PkgName is "ghcr.io/org/api".
 _BARE_IMAGE_SUFFIX = re.compile(r"(?::[^\s()/@]+(?:@[^\s()]+)?|@[^\s()]+)")
+_PROVENANCE_RULES = frozenset({RULE_UNSIGNED, RULE_WRONG_SIGNER})
 # A compose rule ends with its line: "compose.yml:web:3".
 _COMPOSE_RULE_TARGET = re.compile(r"([^:]+:.+):\d+")
 # The path in a fingerprint comes after the rule and, in a compose scan, the
@@ -43,16 +45,23 @@ _COMPOSE_RULE_TARGET = re.compile(r"([^:]+:.+):\d+")
 _PATH = re.compile(r"([^|]*\|(?:[^\s|/\\]+ \()?)(.*)(\|[^|]*)", re.DOTALL)
 
 
-def _fingerprint(vuln_id: str, target: str, pkg: str) -> str:
-    if match := _IMAGE_TARGET.fullmatch(target):
-        target = match[1] + match[2]
-    elif (
-        pkg
+def _strip_bare_image_suffix(vuln_id: str, target: str, pkg: str) -> str:
+    if (
+        vuln_id in _PROVENANCE_RULES
+        and pkg
         and not target.startswith("sha256:")
         and target.startswith(pkg)
         and _BARE_IMAGE_SUFFIX.fullmatch(target[len(pkg):])
     ):
-        target = pkg
+        return pkg
+    return target
+
+
+def _fingerprint(vuln_id: str, target: str, pkg: str) -> str:
+    if match := _IMAGE_TARGET.fullmatch(target):
+        target = match[1] + match[2]
+    elif vuln_id in _PROVENANCE_RULES:
+        target = _strip_bare_image_suffix(vuln_id, target, pkg)
     elif pkg == "docker-compose" and (match := _COMPOSE_RULE_TARGET.fullmatch(target)):
         target = match[1]
     return f"{vuln_id}|{target}|{pkg}"
@@ -82,6 +91,19 @@ def _upgrade(saved: str) -> str:
     fingerprint is returned as it is."""
     parts = re.fullmatch(r"([^|]*)\|(.*)\|([^|]*)", saved)
     return _fingerprint(*parts.groups()) if parts else saved
+
+
+def _normalize_provenance_entry(saved: str) -> str:
+    """Strip bare image tag/digest suffixes from saved provenance entries so
+    committed baselines continue to match across upgrades without altering
+    compose subjects."""
+    parts = re.fullmatch(r"([^|]*)\|(.*)\|([^|]*)", saved)
+    if parts:
+        vuln_id, target, pkg = parts.groups()
+        stripped = _strip_bare_image_suffix(vuln_id, target, pkg)
+        if stripped != target:
+            return f"{vuln_id}|{stripped}|{pkg}"
+    return saved
 
 
 def _folder(path: str) -> str:
@@ -151,7 +173,8 @@ def load_baseline(path: str) -> List[str]:
                     f"Baseline file {path} has an entry that does not end with a severity: "
                     f"{entry!r}. Save it again with --update-baseline."
                 )
-            entries.append(f"{_to_absolute(known, folder)}|{severity}")
+            known = _normalize_provenance_entry(_to_absolute(known, folder))
+            entries.append(f"{known}|{severity}")
         return entries
     if saved:
         ui.info(
@@ -160,7 +183,7 @@ def load_baseline(path: str) -> List[str]:
             f"not count as new. Review the findings and save it again with --update-baseline."
         )
     if version == 2:
-        return [_to_absolute(entry, folder) for entry in saved]
+        return [_normalize_provenance_entry(_to_absolute(entry, folder)) for entry in saved]
     return [_upgrade(entry) for entry in saved]
 
 

@@ -535,6 +535,125 @@ class TestProvenanceBaseline(unittest.TestCase):
             finally:
                 os.chdir(prev_cwd)
 
+    def test_non_provenance_finding_with_matching_prefix_is_not_stripped(self):
+        first = {"VulnerabilityID": "CVE-2026-0001", "Target": "app:1", "PkgName": "app"}
+        second = {"VulnerabilityID": "CVE-2026-0001", "Target": "app:2", "PkgName": "app"}
+        self.assertEqual(baseline.fingerprint(first), "CVE-2026-0001|app:1|app")
+        self.assertNotEqual(baseline.fingerprint(first), baseline.fingerprint(second))
+
+    def test_old_v3_provenance_entry_with_tag_matches_after_upgrade(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "baseline.json")
+            with open(path, "w") as f:
+                json.dump(
+                    {
+                        "version": 3,
+                        "fingerprints": [
+                            "image-unsigned|ghcr.io/acme/api:42|ghcr.io/acme/api|MEDIUM",
+                            "image-unexpected-signer|ghcr.io/acme/web@sha256:ab12|ghcr.io/acme/web|HIGH",
+                            "compose-port-bound-all-interfaces|compose.yml:db:5432|docker-compose|HIGH",
+                        ],
+                    },
+                    f,
+                )
+            loaded = baseline.load_baseline(path)
+            findings = [
+                {
+                    "VulnerabilityID": "image-unsigned",
+                    "Target": "ghcr.io/acme/api:42",
+                    "PkgName": "ghcr.io/acme/api",
+                    "Severity": "MEDIUM",
+                },
+                {
+                    "VulnerabilityID": "image-unexpected-signer",
+                    "Target": "ghcr.io/acme/web:99",
+                    "PkgName": "ghcr.io/acme/web",
+                    "Severity": "HIGH",
+                },
+                {
+                    "VulnerabilityID": "compose-port-bound-all-interfaces",
+                    "Target": "compose.yml:db:4",
+                    "PkgName": "docker-compose",
+                    "Severity": "HIGH",
+                    "Subject": "5432",
+                },
+            ]
+            self.assertEqual(baseline.new_findings({"json_data": findings}, loaded), [])
+            # Ensure tag updates also match the migrated entry.
+            findings[0] = {**findings[0], "Target": "ghcr.io/acme/api:43"}
+            self.assertEqual(baseline.new_findings({"json_data": findings}, loaded), [])
+            # Ensure compose numeric subject was not stripped during load.
+            other_port = {**findings[2], "Subject": "6379"}
+            self.assertEqual(
+                baseline.new_findings({"json_data": [findings[2], other_port]}, loaded),
+                [other_port],
+            )
+
+    def test_verify_images_image_only_and_compose_paths(self):
+        from types import SimpleNamespace
+        from docksec import cli, provenance
+
+        fake_out = SimpleNamespace(
+            section=lambda *a, **k: None,
+            success=lambda *a, **k: None,
+            info=lambda *a, **k: None,
+            warn=lambda *a, **k: None,
+        )
+
+        # --image-only: Target is the image reference even if args.dockerfile is set.
+        with tempfile.TemporaryDirectory() as d:
+            baseline_path = os.path.join(d, ".docksec-baseline.json")
+            first_check = provenance.ImageCheck(
+                image="ghcr.io/acme/api:42",
+                status=provenance.UNSIGNED,
+                line=None,
+            )
+            second_check = provenance.ImageCheck(
+                image="ghcr.io/acme/api:43",
+                status=provenance.UNSIGNED,
+                line=None,
+            )
+            args = SimpleNamespace(
+                compose=None,
+                image_only=True,
+                dockerfile="Dockerfile",
+                image="ghcr.io/acme/api:42",
+                offline=True,
+            )
+            first_results = {"json_data": []}
+            with patch("docksec.provenance.check_images", return_value=[first_check]):
+                cli._verify_images(fake_out, args, [], first_results)
+            self.assertEqual(len(first_results["json_data"]), 1)
+            finding = first_results["json_data"][0]
+            self.assertEqual(finding["VulnerabilityID"], provenance.RULE_UNSIGNED)
+            self.assertEqual(finding["Target"], "ghcr.io/acme/api:42")
+            self.assertEqual(finding["PkgName"], "ghcr.io/acme/api")
+            self.assertIsNone(finding["Line"])
+
+            baseline.save_baseline(baseline_path, first_results)
+            second_results = {"json_data": []}
+            with patch("docksec.provenance.check_images", return_value=[second_check]):
+                cli._verify_images(fake_out, args, [], second_results)
+            loaded = baseline.load_baseline(baseline_path)
+            self.assertEqual(baseline.new_findings(second_results, loaded), [])
+
+        # --compose: records compose_not_covered in image_signatures and emits no findings.
+        compose_args = SimpleNamespace(
+            compose="compose.yml",
+            image_only=False,
+            dockerfile="Dockerfile",
+            image=None,
+            offline=True,
+        )
+        compose_results = {"json_data": []}
+        failed = cli._verify_images(fake_out, compose_args, [], compose_results)
+        self.assertEqual(failed, [])
+        self.assertEqual(len(compose_results["image_signatures"]), 1)
+        self.assertEqual(
+            compose_results["image_signatures"][0]["status"], provenance.NOT_CHECKED
+        )
+        self.assertEqual(compose_results["json_data"], [])
+
 
 if __name__ == '__main__':
     unittest.main()
