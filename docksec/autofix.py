@@ -27,7 +27,6 @@ from typing import Dict, List, Optional, Tuple
 from docksec.provenance import (
     DockerfileError,
     _final_stages,
-    _instructions,
     _stages,
     final_user as _final_user,
     find_base_images,
