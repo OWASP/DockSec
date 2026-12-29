@@ -225,4 +225,6 @@ knows how to run DockSec:
 - `.github/copilot-instructions.md` (GitHub Copilot)
 
 The files are plain text you can review and commit; nothing is executed.
-Re-running the command updates the DockSec section in place.
+Re-running the command updates the DockSec section in place. In the last three
+files that is the text from `## DockSec` to the next `#` or `##` heading, so
+keep your own notes under another heading.
