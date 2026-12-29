@@ -310,7 +310,8 @@ def test_create_or_update_pr_updates_when_open_pr_exists(monkeypatch):
     assert len(patches) == 1
     assert patches[0][1].endswith("/pulls/7")
     payload = patches[0][2]
-    assert set(payload.keys()) == {"body"}
+    assert set(payload.keys()) == {"title", "body"}
+    assert payload["title"] == "docksec: apply safe autofixes"
     assert payload["body"] == body
     assert result == 7
 

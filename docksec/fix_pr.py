@@ -241,7 +241,11 @@ class FixPR:
             return resp["number"]
 
         pr_number = resp[0]["number"]
-        self._api("PATCH", f"/repos/{self.repository}/pulls/{pr_number}", {"body": body})
+        # Refresh the title as well as the body: the title carries the fix
+        # count, so a re-run with a different number of applied fixes would
+        # otherwise leave a stale title over a current body.
+        self._api("PATCH", f"/repos/{self.repository}/pulls/{pr_number}",
+                  {"title": title, "body": body})
         return pr_number
 
     def run_fix_pr(self):
