@@ -221,6 +221,20 @@ class TestConfig(unittest.TestCase):
         )
 
 
+class TestDocksecConfigResultsDir(unittest.TestCase):
+    """Building the config must not create a folder, so a read-only working directory works."""
+
+    def test_from_env_does_not_create_the_results_dir(self):
+        import tempfile
+        from docksec.config_manager import DocksecConfig
+
+        with tempfile.TemporaryDirectory() as folder:
+            results = os.path.join(folder, "results")
+            with patch.dict(os.environ, {"DOCKSEC_RESULTS_DIR": results}):
+                DocksecConfig.from_env()
+            self.assertFalse(os.path.exists(results))
+
+
 if __name__ == '__main__':
     unittest.main()
 
