@@ -218,6 +218,27 @@ class TestContextAssembly(unittest.TestCase):
         )
         self.assertNotIn("not listed", context)
 
+    def _service_context(self, ports, env_keys, volumes):
+        service = {
+            "ports": [f"{8000 + i}:80" for i in range(ports)],
+            "environment": {f"KEY{i}": "x" for i in range(env_keys)},
+            "volumes": [f"vol{i}:/data{i}" for i in range(volumes)],
+        }
+        return ai_analysis.build_context(
+            "services: {}", "docker-compose file", {"json_data": []},
+            {"services": {"web": service}},
+        )
+
+    def test_omitted_service_details_are_reported(self):
+        context = self._service_context(ports=8, env_keys=13, volumes=5)
+        self.assertIn("... and 2 more not listed", context)
+        self.assertIn("... and 3 more env keys not listed", context)
+        self.assertIn("... and 1 more volumes not listed", context)
+
+    def test_service_details_at_the_limit_have_no_notice(self):
+        context = self._service_context(ports=6, env_keys=10, volumes=4)
+        self.assertNotIn("not listed", context)
+
     def test_most_severe_findings_are_listed_first(self):
         findings = [
             {"VulnerabilityID": "CVE-2021-00001", "Severity": "LOW", "PkgName": "a",
