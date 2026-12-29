@@ -795,7 +795,10 @@ class ComposeOrchestrator:
                     ui.replay(result.terminal_output)
                     yield result
             except BaseException:
-                # Ctrl-C: let running commands end, but do not start others.
+                # Ctrl-C: end the running Trivy commands and start no others.
+                # Leaving the pool still waits for the workers. That is quick,
+                # unless the signal reached only DockSec, not its process
+                # group, during an image pull or a Dockerfile scan.
                 trivy.stop()
                 pool.shutdown(wait=False, cancel_futures=True)
                 raise

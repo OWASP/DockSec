@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -254,6 +255,12 @@ def test_cache_keeps_results_in_memory_if_it_cannot_be_saved(tmp_path):
     assert [entry["results"]["index"] for entry in kept] == [1, 2]
 
 
+def fake_trivy(monkeypatch, run):
+    """Replace the commands of ``ParallelTrivy`` and ``subprocess.run``."""
+    monkeypatch.setattr(ParallelTrivy, "_command", staticmethod(run))
+    monkeypatch.setattr("docksec.trivy_runner.subprocess.run", run)
+
+
 class FakeTrivy:
     """Stands in for the trivy binary and how it fails when overlapped."""
 
@@ -330,7 +337,7 @@ def test_parallel_trivy_scans_succeed_despite_shared_state(
     monkeypatch, java_db, cache_locked, cache_wait
 ):
     fake = FakeTrivy(java_db=java_db, cache_locked=cache_locked)
-    monkeypatch.setattr("docksec.trivy_runner.subprocess.run", fake)
+    fake_trivy(monkeypatch, fake)
     monkeypatch.setattr("docksec.trivy_runner.LAYER_CACHE_WAIT", cache_wait)
 
     results = scan_images(ParallelTrivy(), 4)
@@ -345,7 +352,7 @@ def test_parallel_trivy_scans_succeed_despite_shared_state(
 
 def test_parallel_trivy_analyzes_each_image_once(monkeypatch):
     fake = FakeTrivy(java_db=True)
-    monkeypatch.setattr("docksec.trivy_runner.subprocess.run", fake)
+    fake_trivy(monkeypatch, fake)
 
     scan_images(ParallelTrivy(), 4)
 
@@ -355,7 +362,7 @@ def test_parallel_trivy_analyzes_each_image_once(monkeypatch):
 
 def test_parallel_trivy_respects_a_configured_cache_backend(monkeypatch):
     fake = FakeTrivy(java_db=True)
-    monkeypatch.setattr("docksec.trivy_runner.subprocess.run", fake)
+    fake_trivy(monkeypatch, fake)
     monkeypatch.setenv("TRIVY_CACHE_BACKEND", "redis://localhost:6379")
 
     scan_images(ParallelTrivy(), 1)
@@ -371,7 +378,7 @@ def test_parallel_trivy_reports_other_failures_without_retrying(monkeypatch):
         stderr = "no such image" if cmd[-1] == "app" else ""
         return FakeTrivy.result(cmd, stderr)
 
-    monkeypatch.setattr("docksec.trivy_runner.subprocess.run", fake_run)
+    fake_trivy(monkeypatch, fake_run)
 
     result = ParallelTrivy().scan_json(["trivy", "image", "app"])
 
@@ -387,7 +394,7 @@ def test_table_is_text_when_findings_set_the_exit_code(monkeypatch):
         returncode = int(cmd[-1] == "app")
         return subprocess.CompletedProcess(cmd, returncode, stdout, "")
 
-    monkeypatch.setattr("docksec.trivy_runner.subprocess.run", fake_run)
+    fake_trivy(monkeypatch, fake_run)
 
     table_cmd = ["trivy", "image", "app"]
     json_cmd = ["trivy", "image", "-f", "json", "app"]
@@ -401,7 +408,7 @@ def test_table_does_not_depend_on_a_writable_temp_folder(monkeypatch):
         raise OSError("No space left on device")
 
     fake = FakeTrivy(java_db=True)
-    monkeypatch.setattr("docksec.trivy_runner.subprocess.run", fake)
+    fake_trivy(monkeypatch, fake)
     monkeypatch.setattr("tempfile.TemporaryDirectory", no_space)
 
     [(table, scan)] = scan_images(ParallelTrivy(), 1)
@@ -435,7 +442,7 @@ def test_interrupted_scans_stop_and_are_not_cached(tmp_path, monkeypatch):
         real_submit(pool, *args)
         return PendingFuture()
 
-    monkeypatch.setattr("docksec.trivy_runner.subprocess.run", fake_run)
+    fake_trivy(monkeypatch, fake_run)
     monkeypatch.setattr(ThreadPoolExecutor, "submit", submit)
     monkeypatch.setenv("DOCKSEC_COMPOSE_WORKERS", "2")
     cached = []
@@ -455,9 +462,40 @@ def test_interrupted_scans_stop_and_are_not_cached(tmp_path, monkeypatch):
     assert cached == []
 
 
+def test_stop_ends_running_commands_and_starts_no_others():
+    trivy = ParallelTrivy()
+    sleep = [sys.executable, "-c", "import time; time.sleep(60)"]
+
+    with ThreadPoolExecutor(2) as pool:
+        running = [pool.submit(trivy._command, sleep) for _ in range(2)]
+        deadline = time.monotonic() + WAIT
+        while len(trivy._processes) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        started = time.monotonic()
+        trivy.stop()
+        for future in running:
+            with pytest.raises(ScanStopped):
+                future.result()
+
+    assert time.monotonic() - started < WAIT
+    assert not trivy._processes
+    with pytest.raises(ScanStopped):
+        trivy._command(sleep)
+
+
+def test_a_command_that_takes_too_long_is_killed(monkeypatch):
+    monkeypatch.setattr("docksec.trivy_runner.TRIVY_TIMEOUT", 0.1)
+    trivy = ParallelTrivy()
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        trivy._command([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    assert not trivy._processes
+
+
 def test_a_stopped_runner_starts_no_scan(monkeypatch):
     fake = FakeTrivy(java_db=True)
-    monkeypatch.setattr("docksec.trivy_runner.subprocess.run", fake)
+    fake_trivy(monkeypatch, fake)
     trivy = ParallelTrivy()
     trivy.stop()
 
@@ -469,7 +507,7 @@ def test_a_stopped_runner_starts_no_scan(monkeypatch):
 
 def test_parallel_trivy_downloads_nothing_offline(monkeypatch):
     fake = FakeTrivy()
-    monkeypatch.setattr("docksec.trivy_runner.subprocess.run", fake)
+    fake_trivy(monkeypatch, fake)
     cmd = ["trivy", "image", "--offline-scan", "--skip-db-update", "app"]
 
     ParallelTrivy(offline=True).scan_json(cmd)
@@ -479,7 +517,6 @@ def test_parallel_trivy_downloads_nothing_offline(monkeypatch):
 
 def test_first_trivy_config_scan_runs_alone(monkeypatch):
     """It downloads the checks bundle the others then share."""
-    monkeypatch.setattr(findings, "_checks_ready", False)
     events = []
 
     def fake_run(cmd, **kwargs):

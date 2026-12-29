@@ -22,7 +22,7 @@ import subprocess
 import tempfile
 import threading
 from contextlib import contextmanager
-from typing import Dict, Iterator, List
+from typing import Dict, Iterator, List, Set
 
 from docksec.utils import get_custom_logger
 
@@ -81,10 +81,18 @@ class ParallelTrivy:
         self._active_scans = 0
         self._downloading = False
         self._stopped = threading.Event()
+        self._processes: Set[subprocess.Popen] = set()
+        self._processes_lock = threading.Lock()
 
     def stop(self) -> None:
-        """Start no further scans; workers end with ``ScanStopped``."""
-        self._stopped.set()
+        """End the running commands and start no others.
+
+        Workers end with ``ScanStopped``.
+        """
+        with self._processes_lock:
+            self._stopped.set()
+            for process in self._processes:
+                process.terminate()
 
     def raise_if_stopped(self) -> None:
         """End the calling worker if ``stop`` was called."""
@@ -116,8 +124,36 @@ class ParallelTrivy:
         kept = self._json_results.pop(json_cmd[-1], None)
         return kept or self._run(json_cmd)
 
-    @staticmethod
-    def _to_table(report: str, severity: str) -> subprocess.CompletedProcess:
+    def _command(self, cmd: List[str]) -> subprocess.CompletedProcess:
+        """``run_trivy``, but ``stop`` ends the command early."""
+        with self._processes_lock:
+            self.raise_if_stopped()
+            process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                shell=False,
+            )
+            self._processes.add(process)
+        with process:
+            try:
+                stdout, stderr = process.communicate(timeout=TRIVY_TIMEOUT)
+            except BaseException:
+                process.kill()
+                raise
+            finally:
+                with self._processes_lock:
+                    self._processes.discard(process)
+        self.raise_if_stopped()
+        return subprocess.CompletedProcess(
+            cmd, process.returncode, stdout, stderr
+        )
+
+    def _to_table(
+        self, report: str, severity: str
+    ) -> subprocess.CompletedProcess:
         # convert must be told what was scanned for to show the right columns.
         scanners = os.getenv("TRIVY_SCANNERS") or "vuln,secret"
         with tempfile.TemporaryDirectory(prefix="docksec-") as folder:
@@ -126,7 +162,7 @@ class ParallelTrivy:
                 handle.write(report)
             cmd = ["trivy", "convert", "--quiet", "--format", "table"]
             cmd += ["--scanners", scanners, "--severity", severity, path]
-            return run_trivy(cmd)
+            return self._command(cmd)
 
     def _run(self, cmd: List[str]) -> subprocess.CompletedProcess:
         self._prepare()
@@ -147,10 +183,10 @@ class ParallelTrivy:
             self.raise_if_stopped()
             if os.getenv("TRIVY_CACHE_BACKEND"):
                 # The user chose a backend, such as Redis. Leave it alone.
-                return run_trivy(cmd)
+                return self._command(cmd)
             if self._layer_cache.acquire(timeout=LAYER_CACHE_WAIT):
                 try:
-                    result = run_trivy(cmd)
+                    result = self._command(cmd)
                 finally:
                     self._layer_cache.release()
                 # A Trivy outside this process can hold the cache too.
@@ -158,7 +194,7 @@ class ParallelTrivy:
                 if result.returncode == 0 or not locked:
                     return result
             in_memory = ["--cache-backend", "memory"]
-            return run_trivy(cmd[:-1] + in_memory + cmd[-1:])
+            return self._command(cmd[:-1] + in_memory + cmd[-1:])
 
     def _prepare(self) -> None:
         """Bring the DBs up to date once, before the first scan starts.
@@ -182,7 +218,7 @@ class ParallelTrivy:
     def _download(self, flag: str) -> bool:
         cmd = ["trivy", "image", flag, "--quiet", "--skip-version-check"]
         try:
-            result = run_trivy(cmd)
+            result = self._command(cmd)
         except (subprocess.SubprocessError, OSError) as exc:
             logger.warning(f"trivy image {flag} failed: {exc}")
             return False
@@ -192,10 +228,9 @@ class ParallelTrivy:
             return False
         return True
 
-    @staticmethod
-    def _has_java_db() -> bool:
+    def _has_java_db(self) -> bool:
         try:
-            result = run_trivy(["trivy", "version", "-f", "json"])
+            result = self._command(["trivy", "version", "-f", "json"])
             return "JavaDB" in json.loads(result.stdout or "{}")
         except (subprocess.SubprocessError, OSError, ValueError, TypeError):
             return False
