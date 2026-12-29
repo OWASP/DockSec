@@ -165,6 +165,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
+- **The JSON output is now versioned.** `--json` and the JSON report carry a
+  top-level `schema_version`, and the shape is published as a JSON Schema in
+  [`docs/output-schema/v1.json`](docs/output-schema/v1.json). The
+  version only changes when the output changes in a breaking way. (#253)
 - **`--verify-images` checks who signed your base images.** It verifies the cosign
   signature and SLSA provenance of every `FROM` image and of the `-i` image
   against a `trust_policy` in `.docksec.yml`. A signer outside the policy is HIGH
