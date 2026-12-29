@@ -22,6 +22,12 @@ All notable changes to DockSec are documented in this file.
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
   socket, but neither the rule nor the exploit chain reported it. (#562)
 
+- **The AI pass now sees known-exploited and Fix Now vulnerabilities first.** It
+  is sent at most 40 package vulnerabilities, chosen by severity alone, so a KEV
+  or `Fix Now` CVE could be left out. KEV findings now come first, then other
+  `Fix Now` findings, then severity. The limit, the scanner findings, the
+  security score and exit codes are unchanged. `PROMPT_VERSION` is now 5. (#522)
+
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
   and 4 volumes per service, and cut the rest without a note. (#531)
