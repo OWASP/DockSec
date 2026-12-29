@@ -977,3 +977,15 @@ def test_spdx_report_rejects_invalid_json(tmp_path):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
     assert rg.generate_spdx_report("not json {", tool_version="1.0") == ""
     assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.parametrize("cvss", ["N/A", "nan", "inf", "-1", "10.1"])
+def test_sarif_security_severity_ignores_invalid_cvss(cvss):
+    finding = {"CVSS": cvss, "Severity": "CRITICAL"}
+    rule = ReportGenerator._sarif_rule("compose-docker-socket-mount", finding)
+    assert rule["properties"]["security-severity"] == "9.0"
+
+
+def test_sarif_security_severity_omitted_without_cvss_or_severity():
+    rule = ReportGenerator._sarif_rule("rule", {"CVSS": "N/A", "Severity": "UNKNOWN"})
+    assert "security-severity" not in rule["properties"]
