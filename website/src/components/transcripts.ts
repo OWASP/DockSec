@@ -8,9 +8,9 @@ import type {TerminalLine} from './Terminal';
  * same command and see the same shape of answer.
  */
 
-/** docksec -i node:18 --image-only --scan-only */
+/** docksec -i node:18 --image-only */
 export const TRIAGE_TRANSCRIPT: TerminalLine[] = [
-  {text: 'docksec -i node:18 --image-only --scan-only', tone: 'command'},
+  {text: 'docksec -i node:18 --image-only', tone: 'command'},
   {text: ''},
   {text: 'Results', tone: 'heading'},
   {text: '  Critical 226   High 1974   Total 2200'},

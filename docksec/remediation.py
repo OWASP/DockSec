@@ -77,10 +77,9 @@ class FixPlan:
 
     @property
     def resolved_count(self) -> int:
-        return (
-            sum(item["finding_count"] for item in self.package_upgrades)
-            + len(self.dockerfile_edits)
-            + len(self.compose_edits)
+        return sum(
+            item["finding_count"]
+            for item in self.package_upgrades + self.dockerfile_edits + self.compose_edits
         )
 
     @property
@@ -119,38 +118,52 @@ class FixPlan:
         )
 
 
-def _package_manager_hint(finding: Dict) -> Optional[str]:
-    """Guess the package manager from a Trivy target string.
+# Trivy ends an OS package target with the family and release it detected:
+# "myapp:42 (alpine 3.22.8)". A compose scan puts the whole target in brackets
+# after the service: "web (myapp:42 (alpine 3.22.8))", "web (Node.js)".
+_LAST_BRACKETS = re.compile(r"\(([^\s()]+)( [^()]*)?\)+$")
+_OS_PACKAGE_MANAGERS = {
+    "debian": "apt", "ubuntu": "apt",
+    "alpine": "apk",
+    "redhat": "yum", "centos": "yum", "rocky": "yum", "alma": "yum", "amazon": "yum",
+}
 
-    Trivy names the target after the ecosystem it came from, so the upgrade
-    command can be concrete rather than generic.
+
+def _package_manager_hint(finding: Dict) -> Optional[str]:
+    """Work out the package manager from a Trivy target string.
+
+    For OS packages only the detected family counts, not the image name: an
+    image called "payment-adapter" is not a reason to suggest apt. Any other
+    target is a file or an ecosystem name, so its last path part decides.
     """
-    target = str(finding.get("Target") or "").lower()
-    if any(token in target for token in ("debian", "ubuntu", "apt")):
-        return "apt"
-    if any(token in target for token in ("alpine", "apk")):
-        return "apk"
-    if any(token in target for token in ("redhat", "centos", "rocky", "alma", "amazon", "rpm")):
-        return "yum"
-    if "node" in target or "package-lock" in target or "yarn" in target:
+    target = str(finding.get("Target") or "").strip().lower()
+    if match := _LAST_BRACKETS.search(target):
+        inner, release = match.groups()
+        if release or inner in _OS_PACKAGE_MANAGERS:
+            return _OS_PACKAGE_MANAGERS.get(inner)
+        target = inner
+    name = target.rsplit("/", 1)[-1]
+    if "node" in name or "package-lock" in name or "yarn" in name:
         return "npm"
-    if "python" in target or "pipfile" in target or "requirements" in target:
+    if "python" in name or "pipfile" in name or "requirements" in name:
         return "pip"
-    if "gobinary" in target or "go.mod" in target:
+    if "gobinary" in name or "go.mod" in name:
         return "go"
     return None
 
 
 def _parse_version_key(version: str):
-    """Sort key for version strings: numeric segments compared numerically.
+    """Sort key for version strings: every run of digits compared numerically.
+
+    Digits are split from letters, so deb12u10 ranks above deb12u9 and r10 above
+    r9. A number ranks above letters in the same position, as in RPM.
 
     Good enough to pick the highest of a set of candidate fix versions, without
     taking on a full PEP 440 / semver dependency for a display concern.
     """
     return [
-        int(part) if part.isdigit() else part
-        for part in re.split(r"[.\-+~_]", version.strip())
-        if part
+        (1, int(part), "") if part.isdigit() else (0, 0, part)
+        for part in re.findall(r"[0-9]+|[A-Za-z]+", version)
     ]
 
 
@@ -165,12 +178,7 @@ def _best_fixed_version(raw: str) -> str:
     candidates = [part.strip() for part in str(raw).split(",") if part.strip()]
     if len(candidates) <= 1:
         return candidates[0] if candidates else str(raw).strip()
-    try:
-        return max(candidates, key=_parse_version_key)
-    except TypeError:
-        # Mixed numeric/string segments are not orderable; fall back to the
-        # first entry, which Trivy lists as the primary fix.
-        return candidates[0]
+    return max(candidates, key=_parse_version_key)
 
 
 def _upgrade_command(package: str, version: str, manager: Optional[str]) -> str:
@@ -204,7 +212,10 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
     # In a compose run each finding also names its image. Two images can carry
     # the same package on different releases, and a version one release fixes
     # may not exist on the other, so each image keeps its own command (#388).
-    # A single-image scan names no image and groups exactly as before.
+    # A single-image scan names no image.
+    #
+    # The package manager is part of the key too: Debian and npm both have a
+    # package called tar, and neither can install the other's version.
     by_package: Dict[tuple, Dict] = {}
     for finding in findings:
         fixed_raw = finding.get("FixedVersion")
@@ -213,18 +224,29 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
             continue
         fixed = _best_fixed_version(fixed_raw)
         image = finding.get("Image") or None
-        entry = by_package.setdefault((package, image), {
+        manager = _package_manager_hint(finding)
+        entry = by_package.setdefault((package, image, manager), {
             "package": package,
             "image": image,
             "installed": finding.get("InstalledVersion") or "current",
             "fixed": fixed,
-            "manager": _package_manager_hint(finding),
+            "manager": manager,
             "severity": finding.get("Severity"),
             "priority": finding.get("Priority"),
             "finding_count": 0,
             "ids": [],
+            "kev": False,
+            "kev_due_date": None,
         })
         entry["finding_count"] += 1
+        if finding.get("KEV"):
+            entry["kev"] = True
+            due_date = finding.get("KEVDueDate")
+            # The earliest CISA due date is the binding one for the package.
+            if due_date and (
+                not entry["kev_due_date"] or due_date < entry["kev_due_date"]
+            ):
+                entry["kev_due_date"] = due_date
         vuln_id = finding.get("VulnerabilityID")
         finding_priority = finding.get("Priority")
         more_urgent = priority_rank(finding_priority) > priority_rank(entry["priority"])
@@ -242,11 +264,7 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
         if Severity.rank(finding.get("Severity")) > Severity.rank(entry["severity"]):
             entry["severity"] = finding.get("Severity")
         # Upgrading once must satisfy every finding against this package.
-        try:
-            if _parse_version_key(fixed) > _parse_version_key(entry["fixed"]):
-                entry["fixed"] = fixed
-        except TypeError:
-            pass
+        entry["fixed"] = max(entry["fixed"], fixed, key=_parse_version_key)
 
     for entry in by_package.values():
         entry["command"] = _upgrade_command(
@@ -263,37 +281,47 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
             -Severity.rank(e["severity"]),
             e["package"],
             e["image"] or "",
+            e["manager"] or "",
         )
     )
 
-    # Dockerfile and compose edits, deduplicated by rule.
-    seen_rules = set()
+    # Dockerfile and compose edits, deduplicated by rule. The one edit names
+    # every line or service the rule fired on and counts all of its findings
+    # (#391).
+    by_rule: Dict[str, Dict] = {}
     for finding in findings:
         rule_id = str(finding.get("VulnerabilityID") or "")
-        if not rule_id or rule_id in seen_rules:
+        if rule_id in DOCKERFILE_FIXES:
+            place, places = finding.get("Line"), "lines"
+        elif rule_id in COMPOSE_FIXES:
+            place, places = _service_from_target(finding.get("Target")), "services"
+        else:
             continue
 
-        if rule_id in DOCKERFILE_FIXES:
-            seen_rules.add(rule_id)
-            instruction, edit_kind = DOCKERFILE_FIXES[rule_id]
-            plan.dockerfile_edits.append({
+        edit = by_rule.get(rule_id)
+        if edit is None:
+            edit = by_rule[rule_id] = {
                 "rule": rule_id,
                 "severity": finding.get("Severity"),
-                "line": finding.get("Line"),
-                "instruction": instruction,
-                "edit_kind": edit_kind,
-                "file": dockerfile_path or finding.get("Target"),
-            })
-        elif rule_id in COMPOSE_FIXES:
-            seen_rules.add(rule_id)
-            plan.compose_edits.append({
-                "rule": rule_id,
-                "severity": finding.get("Severity"),
-                "instruction": COMPOSE_FIXES[rule_id],
-                "service": _service_from_target(finding.get("Target")),
-            })
+                "finding_count": 0,
+                places: [],
+            }
+            if places == "lines":
+                edit["instruction"], edit["edit_kind"] = DOCKERFILE_FIXES[rule_id]
+                edit["file"] = dockerfile_path or finding.get("Target")
+                plan.dockerfile_edits.append(edit)
+            else:
+                edit["instruction"] = COMPOSE_FIXES[rule_id]
+                plan.compose_edits.append(edit)
+        edit["finding_count"] += 1
+        if place and place not in edit[places]:
+            edit[places].append(place)
 
-    plan.dockerfile_edits.sort(key=lambda e: (-Severity.rank(e["severity"]), e["line"] or 0))
+    for edit in plan.dockerfile_edits:
+        edit["lines"].sort()
+    plan.dockerfile_edits.sort(
+        key=lambda e: (-Severity.rank(e["severity"]), e["lines"][0] if e["lines"] else 0)
+    )
     plan.compose_edits.sort(key=lambda e: -Severity.rank(e["severity"]))
 
     # Anything with no mechanical fix. Package findings without a fixed version

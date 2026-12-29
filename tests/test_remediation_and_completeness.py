@@ -53,6 +53,21 @@ class TestFixedVersionSelection(unittest.TestCase):
             "1.5.2-6+deb12u2",
         )
 
+    def test_digits_next_to_letters_compare_numerically(self):
+        """String comparison would rank deb12u9 above deb12u10, and r9 above r10."""
+        for lower, higher in (
+            ("7.88.1-10+deb12u4", "7.88.1-10+deb12u15"),
+            ("3.0.11-1~deb12u9", "3.0.11-1~deb12u10"),
+            ("1:9.2p1-2+deb12u9", "1:9.2p1-2+deb12u10"),
+            ("1.36.1-r9", "1.36.1-r10"),
+            ("2.0.0-beta.9", "2.0.0-beta.10"),
+            ("2.0.0b9", "2.0.0b10"),
+            ("1.2.3-4.el9", "1.2.3-4.1.el9"),
+        ):
+            with self.subTest(higher=higher):
+                self.assertEqual(_best_fixed_version(f"{lower}, {higher}"), higher)
+                self.assertEqual(_best_fixed_version(f"{higher}, {lower}"), higher)
+
 
 class TestUpgradeCommands(unittest.TestCase):
     def test_commands_are_runnable_per_ecosystem(self):
@@ -72,6 +87,32 @@ class TestUpgradeCommands(unittest.TestCase):
         self.assertIn("1.1.1w", command)
 
 
+class TestPackageManagerHint(unittest.TestCase):
+    def test_the_detected_os_decides_and_not_the_image_name(self):
+        cases = {
+            "payment-adapter:1.4 (alpine 3.22.8)": "apk add --no-cache",
+            "web (payment-adapter:1.4 (alpine 3.22.8))": "apk add --no-cache",
+            "debian-mirror:2 (alpine 3.22.8)": "apk add --no-cache",
+            "captcha:1 (redhat 9.4)": "yum update -y",
+            "amazonlinux:2023 (amazon 2023.5 (Amazon Linux))": "yum update -y",
+            "python:3.12-slim (debian 12.4)": "apt-get install",
+            # No command is known for this family, so none is guessed.
+            "node-tools:1 (opensuse-leap 15.6)": "upgrade ",
+            "adapter/package-lock.json": "npm install",
+            "alpine-ski/requirements.txt": "pip install",
+            "adapter (Node.js)": "npm install",
+            "adapter (app/requirements.txt)": "pip install",
+        }
+        for target, command in cases.items():
+            with self.subTest(target=target):
+                plan = build_plan([{
+                    "VulnerabilityID": "CVE-1", "Severity": "HIGH", "PkgName": "busybox",
+                    "InstalledVersion": "1.37.0-r12", "FixedVersion": "1.37.0-r13",
+                    "Target": target,
+                }])
+                self.assertTrue(plan.package_upgrades[0]["command"].startswith(command))
+
+
 class TestFixPlan(unittest.TestCase):
     def test_one_command_per_package_not_per_cve(self):
         """Eight CVEs against tar produced eight `npm install tar@...` lines."""
@@ -85,6 +126,19 @@ class TestFixPlan(unittest.TestCase):
         # One upgrade must satisfy every finding against the package.
         self.assertEqual(plan.package_upgrades[0]["fixed"], "7.5.21")
         self.assertEqual(plan.package_upgrades[0]["finding_count"], 3)
+
+    def test_command_uses_the_highest_distro_revision(self):
+        """deb12u4 was kept although another finding needs deb12u15."""
+        target = "python:3.12-slim (debian 12.4)"
+        findings = [
+            _vuln("curl", "7.88.1-10+deb12u1", "7.88.1-10+deb12u4", vuln_id="CVE-1", target=target),
+            _vuln("curl", "7.88.1-10+deb12u1", "7.88.1-10+deb12u15", vuln_id="CVE-2", target=target),
+        ]
+        for order in (findings, findings[::-1]):
+            command = build_plan(order).package_upgrades[0]["command"]
+            self.assertEqual(
+                command, "apt-get install --only-upgrade -y curl=7.88.1-10+deb12u15"
+            )
 
     def test_compose_images_keep_their_own_fix_commands(self):
         """Two images with BusyBox on different Alpine releases were folded into
@@ -106,6 +160,46 @@ class TestFixPlan(unittest.TestCase):
         })
         self.assertEqual(plan.resolved_count, 3)
 
+    def test_same_name_in_two_ecosystems_keeps_two_commands(self):
+        """Debian and npm both have a package called tar. One command for both
+        carried the npm version to apt-get, and claimed to fix both."""
+        debian = _vuln("tar", "1.34+dfsg-1.2", "1.34+dfsg-1.2+deb12u1", vuln_id="CVE-1",
+                       target="app:1 (debian 12.4)")
+        npm = _vuln("tar", "6.1.11", "6.2.1", vuln_id="CVE-2", target="Node.js")
+        expected = {
+            "apt-get install --only-upgrade -y tar=1.34+dfsg-1.2+deb12u1": ["CVE-1"],
+            "npm install tar@6.2.1": ["CVE-2"],
+        }
+        for order in ([debian, npm], [npm, debian]):
+            with self.subTest(first=order[0]["Target"]):
+                plan = build_plan(order)
+                self.assertEqual(
+                    {item["command"]: item["ids"] for item in plan.package_upgrades}, expected
+                )
+                self.assertEqual(plan.resolved_count, 2)
+
+    def test_order_of_same_name_commands_does_not_depend_on_the_findings(self):
+        findings = [
+            _vuln("tar", "1.34", "1.35", vuln_id="CVE-1", target="app:1 (debian 12.4)"),
+            _vuln("tar", "6.1.11", "6.2.1", vuln_id="CVE-2", target="Node.js"),
+        ]
+        first, second = (
+            [item["command"] for item in build_plan(order).package_upgrades]
+            for order in (findings, findings[::-1])
+        )
+        self.assertEqual(first, second)
+
+    def test_compose_service_keeps_a_command_per_ecosystem(self):
+        debian = dict(_vuln("tar", "1.34", "1.35", vuln_id="CVE-1",
+                            target="web (app:1 (debian 12.4))"), Image="app:1")
+        npm = dict(_vuln("tar", "6.1.11", "6.2.1", vuln_id="CVE-2",
+                         target="web (Node.js)"), Image="app:1")
+        plan = build_plan([debian, npm])
+        self.assertEqual(
+            sorted(item["command"] for item in plan.package_upgrades),
+            ["apt-get install --only-upgrade -y tar=1.35", "npm install tar@6.2.1"],
+        )
+
     def test_single_image_findings_name_no_image(self):
         findings = [
             _vuln("busybox", "1.37.0-r31", "1.37.0-r35", vuln_id="CVE-1", target="alpine"),
@@ -125,12 +219,24 @@ class TestFixPlan(unittest.TestCase):
         finding = _rule("compose-privileged", "CRITICAL", target="compose.yml:db:4")
         plan = build_plan([finding])
         self.assertEqual(len(plan.compose_edits), 1)
-        self.assertEqual(plan.compose_edits[0]["service"], "db")
+        self.assertEqual(plan.compose_edits[0]["services"], ["db"])
 
     def test_edits_are_deduplicated_by_rule(self):
         """A rule firing on three services is still one change to make."""
         findings = [_rule("compose-no-non-root-user", target=f"c.yml:svc{i}:1") for i in range(3)]
-        self.assertEqual(len(build_plan(findings).compose_edits), 1)
+        plan = build_plan(findings)
+        (edit,) = plan.compose_edits
+        self.assertEqual(edit["services"], ["svc0", "svc1", "svc2"])
+        self.assertIn("resolves all 3", plan.completion_claim())
+
+    def test_dockerfile_edit_names_every_line_of_its_rule(self):
+        """Only the first line was named, and the claim counted one finding (#391)."""
+        findings = [_rule("DL3059", "LOW", line=line) for line in (60, 20, 22)]
+        plan = build_plan(findings + [_rule("DL9999", "LOW", line=1)])
+        (edit,) = plan.dockerfile_edits
+        self.assertEqual(edit["lines"], [20, 22, 60])
+        self.assertEqual(plan.total_count, 4)
+        self.assertIn("resolves 3 of 4", plan.completion_claim())
 
     def test_findings_without_a_mechanical_fix_are_counted_unresolved(self):
         findings = [
@@ -223,6 +329,17 @@ class TestCompleteness(unittest.TestCase):
         self.assertTrue(record.has_remediation_gap)
         self.assertFalse(record.has_detection_gap)
 
+    def test_unfixable_count_includes_packages_without_a_cve_but_no_rules(self):
+        record = completeness_mod.build({
+            "json_data": [
+                {"VulnerabilityID": "GHSA-5mrr-rgp6-x4gr", "PkgName": "marsdb", "FixedVersion": None},
+                {"VulnerabilityID": "DS002", "PkgName": "dockerfile", "FixedVersion": None},
+                {"VulnerabilityID": "compose-privileged", "PkgName": "docker-compose", "FixedVersion": None},
+            ],
+            "image_scan": {"skipped": False, "success": True},
+        })
+        self.assertIn("1 finding(s) have no fixed version", " ".join(record.messages()))
+
     def test_unrated_findings_are_a_remediation_gap_not_a_detection_gap(self):
         """They were found; only the rating is missing. A detection gap would
         fail --incomplete-policy fail on images like python:3.12-slim."""
@@ -240,6 +357,23 @@ class TestCompleteness(unittest.TestCase):
             epss_enabled=True, epss_annotated=0, epss_candidates=5,
         )
         self.assertTrue(record.has_remediation_gap)
+
+    def test_kev_failure_is_a_remediation_gap(self):
+        record = completeness_mod.build(
+            {"json_data": [], "image_scan": {"skipped": False, "success": True}},
+            kev_enabled=True, kev_available=False, kev_candidates=5,
+        )
+        self.assertTrue(record.has_remediation_gap)
+        self.assertIn(
+            "KEV_UNAVAILABLE", [gap["code"] for gap in record.gaps]
+        )
+
+    def test_disabled_kev_is_not_a_gap(self):
+        record = completeness_mod.build(
+            {"json_data": [], "image_scan": {"skipped": False, "success": True}},
+            kev_enabled=False, kev_available=False, kev_candidates=5,
+        )
+        self.assertFalse(record.has_remediation_gap)
 
     def test_disabled_epss_is_not_a_gap(self):
         """Opting out is a choice, not a shortfall."""

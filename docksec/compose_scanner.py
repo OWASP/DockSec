@@ -8,7 +8,13 @@ try:
 except ImportError:
     raise ImportError("ruamel.yaml is required for compose scanning. Install with: pip install ruamel.yaml")
 
+from docksec.chains import (
+    SENSITIVE_SERVICE_PORTS,
+    _normalize_posix_path,
+    _parse_volume,
+)
 from docksec.enums import Severity
+from docksec.redact import has_url_password
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
 
@@ -38,7 +44,7 @@ class ComposeScanner:
             logger.error(f"Failed to parse compose file: {e}")
             return False
 
-    def _add_finding(self, rule_id: str, severity: Severity, title: str, description: str, remediation: str, service: str, line: int):
+    def _add_finding(self, rule_id: str, severity: Severity, title: str, description: str, remediation: str, service: str, line: int, subject: str = ""):
         self.findings.append({
             "VulnerabilityID": rule_id,
             "Severity": severity.value,
@@ -56,6 +62,10 @@ class ComposeScanner:
             "Status": "affected",
             "CVSS": "N/A",
             "PrimaryURL": f"{RULE_DOC_BASE_URL}/{rule_id}.md",
+            # What the rule matched, when it can match several things in one
+            # service. Baselines tell those findings apart by it. Optional, like
+            # Line on Dockerfile findings: read it with .get().
+            "Subject": subject,
         })
 
     def _get_line(self, node: Any, default: int = 0) -> int:
@@ -122,7 +132,8 @@ class ComposeScanner:
             return
         for i, vol in enumerate(volumes):
             vol_str = str(vol)
-            if '/var/run/docker.sock' in vol_str:
+            # Also matches /var/run/docker.sock, which is the same socket.
+            if '/run/docker.sock' in vol_str:
                 line = self._get_line(volumes, default_line)
                 if hasattr(volumes, 'lc') and hasattr(volumes.lc, 'data') and volumes.lc.data:
                     # Try to get specific item line
@@ -167,27 +178,31 @@ class ComposeScanner:
             return
         dangerous = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'ALL'}
         for cap in cap_add:
-            if str(cap).upper() in dangerous:
+            name = str(cap).upper().removeprefix('CAP_')
+            if name in dangerous:
                 self._add_finding(
                     "compose-dangerous-capabilities", Severity.CRITICAL, "Dangerous Capabilities",
                     f"cap_add includes {cap}.",
                     "Drop to least privilege.",
-                    service, self._get_line(cap_add, default_line)
+                    service, self._get_line(cap_add, default_line), name
                 )
 
     def _check_sensitive_host_mount(self, service: str, config: dict, default_line: int):
         volumes = config.get('volumes', [])
         if not isinstance(volumes, list):
             return
-        sensitive = ['/:', '/etc:', '/root:', '/var/run:', '/proc:', '/sys:']
+        sensitive = {'/', '/etc', '/root', '/run', '/var/run', '/proc', '/sys'}
         for vol in volumes:
-            vol_str = str(vol)
-            if any(vol_str.startswith(s) for s in sensitive):
+            source, _ = _parse_volume(vol) or ('', False)
+            if not source.startswith('/'):
+                continue
+            path = _normalize_posix_path(source)
+            if path in sensitive:
                 self._add_finding(
                     "compose-sensitive-host-mount", Severity.CRITICAL, "Sensitive Host Mount",
-                    f"Bind mount of sensitive host directory: {vol_str.split(':')[0]}.",
+                    f"Bind mount of sensitive host directory: {path}.",
                     "Scope to a specific subpath and mount read-only where possible.",
-                    service, self._get_line(volumes, default_line)
+                    service, self._get_line(volumes, default_line), path
                 )
 
     def _check_plaintext_secret_env(self, service: str, config: dict, default_line: int):
@@ -197,21 +212,22 @@ class ComposeScanner:
             for item in env:
                 if isinstance(item, str) and '=' in item:
                     k, v = item.split('=', 1)
-                    if self._is_secret_key(k) and v and not v.startswith('${'):
+                    if (self._is_secret_key(k) and v and not v.startswith('${')) or has_url_password(v):
                         self._add_finding(
                             "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                             "A likely secret in an environment value.",
                             "Move to Docker secrets or an injected secret store; never commit.",
-                            service, self._get_line(env, default_line)
+                            service, self._get_line(env, default_line), str(k)
                         )
         elif isinstance(env, dict):
             for k, v in env.items():
-                if self._is_secret_key(k) and v and not str(v).startswith('${'):
+                val = "" if v is None else str(v)
+                if (self._is_secret_key(k) and val and not val.startswith('${')) or has_url_password(val):
                     self._add_finding(
                         "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                         "A likely secret in an environment value.",
                         "Move to Docker secrets or an injected secret store; never commit.",
-                        service, self._get_line(env, default_line)
+                        service, self._get_line(env, default_line), str(k)
                     )
 
     # Suffixes marking a variable that holds a *path to* a secret rather than
@@ -227,13 +243,15 @@ class ComposeScanner:
         return any(s in key for s in ['password', 'secret', 'token', 'api_key', 'private_key', 'private-key'])
 
     # Ports whose exposure on all interfaces is a real risk signal: remote
-    # admin, databases, caches, message brokers, and the Docker API itself.
-    # Ordinary web ports (80/443/8080/...) are excluded on purpose - flagging
-    # every published port buries the findings that matter.
+    # admin, databases, caches, message brokers, the Docker API itself, and
+    # unauthenticated AI and notebook services (Jupyter, Gradio, TensorBoard,
+    # Ray dashboard, Ollama API). Ordinary web ports (80/443/8080/...) are
+    # excluded on purpose - flagging every published port buries the findings
+    # that matter.
     SENSITIVE_PORTS = {
         22, 23, 111, 445, 1433, 1521, 2181, 2375, 2376, 2379, 3306, 3389,
-        5432, 5900, 5984, 6379, 8086, 8500, 9092, 9200, 9300, 11211, 15672,
-        27017, 27018,
+        5432, 5900, 5984, 6006, 6379, 7860, 8086, 8265, 8500, 8888, 9092,
+        9200, 9300, 11211, 11434, 15672, 27017, 27018,
     }
 
     @staticmethod
@@ -273,28 +291,38 @@ class ComposeScanner:
         local_ips = {'127.0.0.1', 'localhost', '::1'}
         for port in ports:
             host_ip, published = self._parse_port_entry(port)
-            if host_ip and str(host_ip) in local_ips:
+            if host_ip and str(host_ip).strip('[]') in local_ips:
                 continue
             if published in self.SENSITIVE_PORTS:
+                service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
                 self._add_finding(
                     "compose-port-bound-all-interfaces", Severity.HIGH, "Sensitive Port Bound to All Interfaces",
-                    f"Port {published} (admin/database/broker) is published with no host IP, binding 0.0.0.0.",
+                    f"Port {published} ({service_type}) is published with no host IP, binding 0.0.0.0.",
                     "Bind to 127.0.0.1, or use expose for internal-only traffic.",
-                    service, self._get_line(ports, default_line)
+                    service, self._get_line(ports, default_line), str(published)
                 )
+
+    @staticmethod
+    def _split_security_opt(opt) -> tuple:
+        """Split a security option into (name, value).
+
+        Docker accepts both ``seccomp:unconfined`` and ``seccomp=unconfined``.
+        """
+        name, _, value = str(opt).strip().lower().replace('=', ':', 1).partition(':')
+        return name, value
 
     def _check_disabled_security_opt(self, service: str, config: dict, default_line: int):
         sec_opt = config.get('security_opt', [])
         if not isinstance(sec_opt, list):
             return
         for opt in sec_opt:
-            opt_str = str(opt).lower()
-            if 'apparmor:unconfined' in opt_str or 'seccomp:unconfined' in opt_str:
+            name, value = self._split_security_opt(opt)
+            if name in ('apparmor', 'seccomp') and value == 'unconfined':
                 self._add_finding(
                     "compose-disabled-security-opt", Severity.HIGH, "Disabled Security Options",
                     "security_opt sets apparmor:unconfined or seccomp:unconfined.",
                     "Keep default profiles unless there is a tested reason.",
-                    service, self._get_line(sec_opt, default_line)
+                    service, self._get_line(sec_opt, default_line), name
                 )
 
     def _check_no_non_root_user(self, service: str, config: dict, default_line: int):
@@ -308,7 +336,7 @@ class ComposeScanner:
 
     def _check_latest_or_untagged_image(self, service: str, config: dict, default_line: int):
         image = config.get('image', '')
-        if image and (':' not in image or image.endswith(':latest')):
+        if image and _image_is_latest_or_untagged(image):
             self._add_finding(
                 "compose-latest-or-untagged-image", Severity.MEDIUM, "Latest or Untagged Image",
                 "image uses :latest or has no tag.",
@@ -354,7 +382,11 @@ class ComposeScanner:
     def _check_no_new_privileges(self, service: str, config: dict, default_line: int):
         sec_opt = config.get('security_opt', [])
         if isinstance(sec_opt, list):
-            has_no_new_privs = any('no-new-privileges:true' in str(opt).lower() for opt in sec_opt)
+            # Without a value the option is on.
+            has_no_new_privs = any(
+                self._split_security_opt(opt) in (('no-new-privileges', 'true'), ('no-new-privileges', ''))
+                for opt in sec_opt
+            )
             if not has_no_new_privs:
                 self._add_finding(
                     "compose-no-new-privileges", Severity.LOW, "Missing No-New-Privileges",
@@ -384,6 +416,48 @@ class ComposeScanner:
             return {}
         return self.data.get('services', {})
 
+    def get_included_files(self) -> List[str]:
+        """Return the paths named by the top-level ``include:`` key.
+
+        Each entry is a path, or a mapping whose ``path`` is one path or a list.
+        """
+        include = (self.data or {}).get('include') or []
+        paths: List[Any] = []
+        for entry in include if isinstance(include, list) else [include]:
+            path = entry.get('path') if isinstance(entry, dict) else entry
+            paths.extend(path if isinstance(path, list) else [path])
+        return [str(path) for path in paths if path]
+
+
+def _is_healthcheck_disabled(disable: object) -> bool:
+    """Interpret Compose healthcheck.disable booleans and string literals."""
+    if isinstance(disable, bool):
+        return disable
+    if isinstance(disable, str):
+        return disable.strip().lower() in {"true", "yes", "1", "on"}
+    return bool(disable)
+
+
+def _service_defines_healthcheck(config: dict) -> bool:
+    """Return True when a compose service configures an active healthcheck."""
+    hc = config.get('healthcheck')
+    if not isinstance(hc, dict) or not hc or _is_healthcheck_disabled(hc.get('disable')):
+        return False
+    test = hc.get('test')
+    if isinstance(test, str):
+        stripped = test.strip()
+        return bool(stripped) and stripped.upper() != 'NONE'
+    if isinstance(test, (list, tuple)):
+        if not test:
+            return False
+        first = '' if test[0] is None else str(test[0]).strip().upper()
+        if not first or first == 'NONE':
+            return False
+        if first in {'CMD', 'CMD-SHELL'}:
+            return any(item is not None and str(item).strip() for item in test[1:])
+        return True
+    return False
+
 
 def _expects_local_dockerfile(build: Any) -> bool:
     """Whether ``build:`` names a Dockerfile that has to be on this machine.
@@ -396,6 +470,19 @@ def _expects_local_dockerfile(build: Any) -> bool:
             return False
         context = build.get('context', '.')
     return not re.match(r'[a-z][a-z0-9+.-]*://|git@|github\.com/', str(context), re.IGNORECASE)
+
+
+def _image_is_latest_or_untagged(image: str) -> bool:
+    """Whether an image reference has no tag or uses ``:latest``.
+
+    A registry port is also a colon, so only the last path component can carry
+    a tag. A digest pins the image and is not treated as untagged.
+    """
+
+    if '@' in image:
+        return False
+    last = image.rsplit('/', 1)[-1]
+    return ':' not in last or last.endswith(':latest')
 
 
 class ComposeOrchestrator:
@@ -511,7 +598,11 @@ class ComposeOrchestrator:
                         all_findings.extend(res['json_data'])
                 else:
                     # Both
-                    res = service_scanner.run_full_scan(severity)
+                    ignored_df_ids = {"DS026"} if _service_defines_healthcheck(config) else None
+                    if ignored_df_ids:
+                        res = service_scanner.run_full_scan(severity, ignored_dockerfile_ids=ignored_df_ids)
+                    else:
+                        res = service_scanner.run_full_scan(severity)
                     if not res['dockerfile_scan']['success'] or not res['image_scan']['success']:
                         all_success = False
 
@@ -563,5 +654,6 @@ class ComposeOrchestrator:
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
-            'total_services': len(services)
+            'total_services': len(services),
+            'included_files': self.scanner.get_included_files()
         }

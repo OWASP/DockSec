@@ -102,6 +102,8 @@ def test_csv_header_row_is_correct(tmp_path, sample_vulnerabilities, sample_scan
         "Status",
         "Target",
         "URL",
+        "KEV",
+        "KEV Due Date",
     ]
     assert header == expected
 
@@ -141,6 +143,8 @@ def test_csv_empty_input_header_only(tmp_path, sample_scan_info):
         "Status",
         "Target",
         "URL",
+        "KEV",
+        "KEV Due Date",
     ]
     assert rows[0] == expected
 
@@ -539,7 +543,7 @@ def test_markdown_report_table_includes_fixed_versions(
     with open(output_path, encoding="utf-8") as f:
         content = f.read()
     assert (
-        "| ID | Severity | Package | Installed Version | Fixed Version | Title |"
+        "| ID | Severity | KEV | Package | Installed Version | Fixed Version | Title |"
         in content
     )
     assert "CVE-2023-1234" in content
@@ -576,6 +580,43 @@ def test_markdown_report_empty_vulnerabilities(tmp_path, sample_scan_info):
     with open(output_path, encoding="utf-8") as f:
         content = f.read()
     assert "No vulnerabilities found." in content
+
+
+def _markdown_with_waivers(tmp_path, vulns, suppressed):
+    results = make_results(vulns)
+    if suppressed:
+        results["suppressed_count"] = suppressed
+        results["ignore_file"] = ".docksec-ignore.yml"
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    with open(rg.generate_markdown_report(results), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_markdown_waiver_note_shown_when_findings_remain(
+    tmp_path, sample_vulnerabilities
+):
+    content = _markdown_with_waivers(tmp_path, sample_vulnerabilities, 3)
+    # Above the table, with the blank lines that Markdown needs around a quote.
+    assert (
+        f"**Total vulnerabilities:** {len(sample_vulnerabilities)}\n\n"
+        "> **Waived:** 3 triaged finding(s) suppressed via ignore file "
+        "`.docksec-ignore.yml`\n\n"
+        "| ID | Severity |"
+    ) in content
+
+
+def test_markdown_waiver_note_shown_when_all_findings_suppressed(tmp_path):
+    content = _markdown_with_waivers(tmp_path, [], 5)
+    assert (
+        "No vulnerabilities found.\n\n"
+        "> **Waived:** 5 triaged finding(s) suppressed via ignore file "
+        "`.docksec-ignore.yml`\n"
+    ) in content
+
+
+def test_markdown_has_no_waiver_note_without_waivers(tmp_path, sample_vulnerabilities):
+    for vulns in (sample_vulnerabilities, []):
+        assert "Waived" not in _markdown_with_waivers(tmp_path, vulns, 0)
 
 
 # ---------- FORMAT SELECTION TESTS ----------

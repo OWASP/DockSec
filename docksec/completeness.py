@@ -21,6 +21,8 @@ import re
 import subprocess
 from typing import Dict, List, Optional
 
+from docksec.findings import is_package_finding
+
 DETECTION = "detection"
 REMEDIATION = "remediation"
 
@@ -171,6 +173,24 @@ def coverage_notes(results: Dict, ai_ran: bool = False) -> List[str]:
             "or contextual remediation in this report."
         )
 
+    # Skipped base images are a limit of the mapping, not a failure, so they
+    # are stated here rather than recorded as a gap that would fail
+    # --incomplete-policy fail on every scan of a private base image.
+    eol_check = results.get("eol_check")
+    if eol_check is not None:
+        if not eol_check.get("enabled"):
+            notes.append(
+                "The end-of-life check of base images did not run (--offline or "
+                "--no-eol)."
+            )
+        elif eol_check.get("skipped"):
+            from docksec.eol import describe_skipped
+            skipped = eol_check["skipped"]
+            notes.append(
+                f"{sum(skipped.values())} base image reference(s) could not be "
+                f"checked for end of life: {describe_skipped(skipped)}."
+            )
+
     notes.append("Secrets committed elsewhere in the build context are not scanned.")
 
     # Results depend on the scanner versions, and the published image pins
@@ -196,6 +216,10 @@ def build(
     epss_enabled: bool = True,
     epss_annotated: int = 0,
     epss_candidates: int = 0,
+    kev_enabled: bool = True,
+    kev_available: bool = True,
+    kev_candidates: int = 0,
+    eol_summary: Optional[Dict] = None,
 ) -> ScanCompleteness:
     """Derive the completeness record from a finished scan."""
     completeness = ScanCompleteness()
@@ -229,6 +253,24 @@ def build(
             "COMPOSE_SERVICE_SCAN_FAILED",
             f"{scope} compose service(s) could not be scanned "
             f"({', '.join(names)}); their images were not inspected.",
+        )
+
+    if eol_summary and eol_summary.get("enabled"):
+        failed = eol_summary.get("failed_products") or []
+        if failed:
+            completeness.detection_gap(
+                "EOL_LOOKUP_FAILED",
+                f"End-of-life dates could not be retrieved for {', '.join(failed)}, "
+                f"so those base images were not checked.",
+            )
+
+    included_files = results.get("included_files") or []
+    if included_files:
+        completeness.detection_gap(
+            "COMPOSE_INCLUDE_NOT_SCANNED",
+            f"{len(included_files)} included compose file(s) were not scanned "
+            f"({', '.join(included_files)}); findings in their services may be "
+            f"missing.",
         )
 
     image_scan = results.get("image_scan", {})
@@ -269,8 +311,7 @@ def build(
     vulnerabilities = results.get("json_data") or []
     unfixable = sum(
         1 for v in vulnerabilities
-        if str(v.get("VulnerabilityID", "")).upper().startswith("CVE-")
-        and not v.get("FixedVersion")
+        if is_package_finding(v) and not v.get("FixedVersion")
     )
     if unfixable:
         completeness.remediation_gap(
@@ -299,6 +340,13 @@ def build(
             "EPSS_UNAVAILABLE",
             "EPSS exploitation scores could not be retrieved, so findings are "
             "ranked by severity alone.",
+        )
+
+    if kev_enabled and kev_candidates and not kev_available:
+        completeness.remediation_gap(
+            "KEV_UNAVAILABLE",
+            "The CISA KEV catalog could not be retrieved and no cached copy "
+            "was available, so known-exploited CVEs are not marked Fix Now.",
         )
 
     return completeness
