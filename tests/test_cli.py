@@ -1251,13 +1251,13 @@ class TestBaselineGate(unittest.TestCase):
         ai_call.assert_not_called()
 
     def test_compose_secret_is_redacted_before_ai_analysis(self):
-        secret = "fixture-value-123"
+        fixture_value = "fixture-value-123"
         content = (
             "services:\n"
             "  web:\n"
             "    image: nginx:latest\n"
             "    environment:\n"
-            "      DB_PASSWORD: " + secret + "\n"
+            "      DB_PASSWORD: " + fixture_value + "\n"
         )
 
         code, compose_cls, ai_call = self._run_compose_with_content(content)
@@ -1267,7 +1267,7 @@ class TestBaselineGate(unittest.TestCase):
         ai_call.assert_called_once()
 
         ai_content = ai_call.call_args.args[1]
-        self.assertNotIn(secret, ai_content)
+        self.assertNotIn(fixture_value, ai_content)
         self.assertIn("DB_PASSWORD", ai_content)
         self.assertIn("[REDACTED-BY-DOCKSEC]", ai_content)
 

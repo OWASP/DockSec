@@ -292,9 +292,6 @@ def test_compose_redacts_variable_default_with_literal_secret():
     assert "hunter2" not in redacted
 
 
-import pytest
-
-
 @pytest.mark.parametrize(
     "content",
     [
