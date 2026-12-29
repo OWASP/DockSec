@@ -61,6 +61,12 @@ does not hold this information. It still works as before, and DockSec asks you t
 save it again. Review the findings first, because saving accepts everything the
 scan finds.
 
+Existing `"version": 3` baselines that recorded image signature findings with a
+tag or digest (for example `ghcr.io/org/api:42`) are normalized automatically on
+load so tag updates do not break CI. Each saved entry still counts once, so a
+new finding or a higher severity is still reported; re-saving with
+`--update-baseline` is optional.
+
 Dockerfile paths are stored relative to the baseline file, so a committed
 baseline works on every machine and in CI. If you move the baseline file or the
 Dockerfile, save the baseline again.

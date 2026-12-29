@@ -19,7 +19,7 @@ from typing import Dict, List
 from docksec import output as ui
 from docksec.enums import Severity
 from docksec.findings import is_package_finding
-from docksec.provenance import RULE_UNSIGNED, RULE_WRONG_SIGNER
+from docksec.provenance import RULE_UNSIGNED, RULE_WRONG_SIGNER, split_reference
 
 # Version 1 files have no "version" key and hold the full Target. Version 2 files
 # hold neither the severity nor what a compose rule matched.
@@ -46,12 +46,21 @@ _PATH = re.compile(r"([^|]*\|(?:[^\s|/\\]+ \()?)(.*)(\|[^|]*)", re.DOTALL)
 
 
 def _strip_bare_image_suffix(vuln_id: str, target: str, pkg: str) -> str:
+    """Strip a trailing :tag or @digest from a bare provenance image Target
+    when Target is an image reference for repository ``pkg``.
+
+    Registry hostnames without a repository path (such as ``localhost:5000`` or
+    ``registry.local:5000``) are never stripped.
+    """
+    is_registry_host = "/" not in pkg and ("." in pkg or pkg == "localhost")
     if (
         vuln_id in _PROVENANCE_RULES
         and pkg
+        and not is_registry_host
         and not target.startswith("sha256:")
         and target.startswith(pkg)
         and _BARE_IMAGE_SUFFIX.fullmatch(target[len(pkg):])
+        and split_reference(target)[0] == pkg
     ):
         return pkg
     return target
@@ -95,8 +104,13 @@ def _upgrade(saved: str) -> str:
 
 def _normalize_provenance_entry(saved: str) -> str:
     """Strip bare image tag/digest suffixes from saved provenance entries so
-    committed baselines continue to match across upgrades without altering
-    compose subjects."""
+    committed v2/v3 baselines continue to match across upgrades without bumping
+    the format version or altering compose subjects.
+
+    Each previously saved entry is normalized individually, preserving entry
+    multiplicity when an older baseline recorded several tags of the same
+    repository.
+    """
     parts = re.fullmatch(r"([^|]*)\|(.*)\|([^|]*)", saved)
     if parts:
         vuln_id, target, pkg = parts.groups()

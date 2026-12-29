@@ -490,6 +490,21 @@ class TestProvenanceBaseline(unittest.TestCase):
                 "PkgName": "sha256:cd34",
             }),
         )
+        # Registry hosts without a repository path must not have ports stripped as tags.
+        for target, pkg in (
+            ("localhost:5000", "localhost"),
+            ("localhost:5000/api", "localhost"),
+            ("registry.local:5000", "registry.local"),
+        ):
+            with self.subTest(target=target, pkg=pkg):
+                self.assertEqual(
+                    baseline.fingerprint({
+                        "VulnerabilityID": "image-unsigned",
+                        "Target": target,
+                        "PkgName": pkg,
+                    }),
+                    f"image-unsigned|{target}|{pkg}",
+                )
 
     def test_verify_images_resolves_relative_dockerfile_path_for_baseline(self):
         from types import SimpleNamespace
@@ -690,13 +705,26 @@ class TestProvenanceBaseline(unittest.TestCase):
                     f,
                 )
             loaded_two = baseline.load_baseline(two_path)
+            # Count decreased (2 baselined -> 1 found): accepted.
+            self.assertEqual(
+                baseline.new_findings({"json_data": [first]}, loaded_two),
+                [],
+            )
+            # Same count (2 baselined -> 2 found): accepted.
             self.assertEqual(
                 baseline.new_findings({"json_data": [first, second]}, loaded_two),
                 [],
             )
+            # Count increased (2 baselined -> 3 found): third is new.
             self.assertEqual(
                 len(baseline.new_findings({"json_data": [first, second, third]}, loaded_two)),
                 1,
+            )
+            # Severity increased on one finding: reported as new.
+            raised = {**second, "Severity": "HIGH"}
+            self.assertEqual(
+                baseline.new_findings({"json_data": [first, raised]}, loaded_two),
+                [raised],
             )
 
     def test_verify_images_falls_back_to_realpath_when_dockerfile_path_missing(self):
