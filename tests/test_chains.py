@@ -288,6 +288,26 @@ class TestExposedHostMount(unittest.TestCase):
         self.assertEqual(len(host_mounts), 1)
         self.assertEqual(host_mounts[0]["severity"], "HIGH")
 
+    def test_only_the_user_part_decides_whether_a_service_is_root(self):
+        """In "user:group", the group does not change who the process runs as."""
+        for user, severity in (
+            ("0:1000", "CRITICAL"),
+            ("root:staff", "CRITICAL"),
+            ("1000:0", "HIGH"),
+        ):
+            with self.subTest(user=user):
+                found = chains.detect(_stack({
+                    "web": {
+                        "image": "nginx",
+                        "user": user,
+                        "ports": ["80:80"],
+                        "volumes": ["/etc:/host_etc"],
+                    }
+                }))
+                host_mounts = [c for c in found if c["chain_id"] == "chain-exposed-host-mount"]
+                self.assertEqual(len(host_mounts), 1)
+                self.assertEqual(host_mounts[0]["severity"], severity)
+
     def test_writable_mount_with_non_root_user_is_high(self):
         found = chains.detect(_stack({
             "web": {
@@ -444,7 +464,7 @@ class TestSharedVolumeEscalation(unittest.TestCase):
         self.assertIn("read-only", found[0]["fix"])
 
     def test_explicit_root_user_is_high(self):
-        for user in ("root", "0", "0:0"):
+        for user in ("root", "0", "0:0", 0, "0:1000", "root:staff", "0:root"):
             with self.subTest(user=user):
                 found = self._found({
                     "web": {"image": "nginx", "ports": ["80:80"],
