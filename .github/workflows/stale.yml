@@ -20,7 +20,7 @@ jobs:
           days-before-close: 14
           stale-issue-label: stale
           stale-pr-label: stale
-          exempt-issue-labels: pinned,security,good first issue
+          exempt-issue-labels: pinned,security,good first issue,help wanted
           exempt-pr-labels: pinned,security
           stale-issue-message: >
             This issue has been automatically marked as stale because it has not had
