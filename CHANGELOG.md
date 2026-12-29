@@ -24,7 +24,13 @@ All notable changes to DockSec are documented in this file.
   ${APP_DIR:-./app}` was reported as a missing Dockerfile. Only defaults written
   in the file are used, never `.env` or the shell environment, so the same file
   gives the same findings on every machine. A bare `${VAR}` and the `:?` and
-  `:+` forms are left as written, and `$$` becomes a literal `$`. (#497)
+  `:+` forms are left as written, and so is `$$`, a literal `$`. (#497)
+
+- **A Compose secret that comes from the environment is no longer reported as
+  written in the file.** `POSTGRES_PASSWORD: $DB_PASSWORD`, without braces, gave a
+  plaintext secret finding and capped the score at 20, and a key without a value
+  gave a CRITICAL exploit chain. A literal password that starts with an escaped
+  dollar sign, such as `postgres://user:$$hunter2@db/app`, is now reported. (#533)
 
 ## 2026.12.29
 
