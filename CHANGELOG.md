@@ -6,6 +6,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The AI pass now knows which Compose service a finding belongs to.** Package
+  vulnerabilities and Dockerfile findings were sent to the model without their
+  service, and Dockerfile line numbers without their file. Only the file name is
+  sent, never its folder. `PROMPT_VERSION` is now 4. (#516)
+
 - **DockSec no longer fails to start from a read-only working directory.** It
   created a `results` folder in the current directory on every run, even with
   `--output-dir`, so a scan in a container with the code mounted read-only
