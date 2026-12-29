@@ -225,6 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--fix', dest='fix', action='store_true', help='Apply the safe subset of the suggested Dockerfile changes, keep a .bak, and re-scan to show the delta. Refuses to run on a dirty git working tree unless --force is given.')
     parser.add_argument('--dry-run', dest='dry_run', action='store_true', help='With --fix, print the diff without writing anything')
     parser.add_argument('--force', dest='force', action='store_true', help='With --fix, apply changes even when the git working tree has uncommitted changes to the target file')
+    parser.add_argument('--no-eol', dest='no_eol', action='store_true', default=None, help='Skip the end-of-life check of Dockerfile base images against endoflife.date (only product names such as "python" are ever sent; implied by --offline)')
     parser.add_argument('--no-epss', dest='no_epss', action='store_true', default=None, help='Skip the EPSS exploitation-likelihood lookup and rank findings by severity alone (only CVE IDs are ever sent; implied by --offline)')
     parser.add_argument('--verify-images', dest='verify_images', action='store_true', default=None, help='Verify the signatures and build provenance of the FROM images and the -i image with cosign (needs cosign and network access; also on when .docksec.yml has a trust_policy)')
     parser.add_argument('--no-kev', dest='no_kev', action='store_true', default=None, help='Skip the CISA KEV known-exploited lookup (only the public feed is downloaded, nothing about the scan is sent; --offline uses the cached feed only)')
@@ -681,6 +682,37 @@ def main() -> None:
                     # Full scan including Dockerfile
                     results = scanner.run_full_scan(scan_severity)
 
+            # End-of-life base images. Added before suppressions and disabled
+            # rules, so DOCKSEC-EOL-BASE can be waived like any other finding.
+            # Only product names are sent; a failed lookup is recorded as a
+            # detection gap rather than failing the scan.
+            eol_summary = None
+            if not run_compose_analysis and not args.image_only and args.dockerfile:
+                from docksec import eol as eol_mod
+                eol_enabled = not args.no_eol and not args.offline
+                try:
+                    eol_findings, eol_summary = eol_mod.scan(
+                        args.dockerfile,
+                        cache_dir=scanner.RESULTS_DIR,
+                        enabled=eol_enabled,
+                    )
+                except Exception as exc:
+                    # An advisory, network-fed check must not abort the scan.
+                    from docksec.utils import get_custom_logger
+                    get_custom_logger(__name__).warning(f"End-of-life check failed: {exc}")
+                    eol_findings = []
+                    eol_summary = {
+                        "enabled": eol_enabled,
+                        "checked": 0,
+                        "skipped": {},
+                        "failed_products": ["the base images"],
+                    }
+                if eol_findings:
+                    results.setdefault("json_data", []).extend(eol_findings)
+                    for finding in eol_findings:
+                        output.warn(f"[{finding['Severity']}] {finding['Title']}")
+                results["eol_check"] = eol_summary
+
             # Signatures and provenance of the images this build trusts. Opt-in.
             # Runs before the waivers so these findings can be waived, scored and
             # gated like any other.
@@ -777,6 +809,7 @@ def main() -> None:
                 kev_enabled=kev_enabled,
                 kev_available=kev_available,
                 kev_candidates=cve_candidates,
+                eol_summary=eol_summary,
             )
             results["completeness"] = scan_completeness.to_dict()
 

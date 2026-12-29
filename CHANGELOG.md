@@ -58,6 +58,18 @@ All notable changes to DockSec are documented in this file.
 - **The bug report template and CLI reference now name `gpt-6-luna` as the
   default OpenAI model.** This follows the default model change. (#385)
 
+- **End-of-life base images are reported.** Each `FROM` in a Dockerfile is
+  checked against endoflife.date, including `ARG` defaults and every build
+  stage. A base past its end of life is `DOCKSEC-EOL-BASE` at HIGH, and one
+  within 90 days of it is MEDIUM, with the date and the nearest supported
+  release in the remediation. A stage that does not ship is one level lower.
+  Only product names are sent, responses are cached for 24 hours, and
+  `--offline` or the new `--no-eol` turns it off. Images that cannot be mapped,
+  such as private or digest-only ones, are counted in the coverage notes, and a
+  failed lookup is a detection gap. These findings are scored, so
+  `score_version` is now 5: a Dockerfile on an end-of-life base scores lower
+  than it did for the same scanner output. (#278)
+
 ### Changed
 
 - **The README and documentation examples now pin the 2026.12.28 release.** The
