@@ -33,6 +33,9 @@ _IMAGE_TARGET = re.compile(
     r"(?::[^\s()/@]+(?:@[^\s()]+)?|@[^\s()]+)"
     r"( \(\S+ .*\))"
 )
+# A bare image reference (no Trivy OS parenthetical), such as provenance
+# findings where Target is "ghcr.io/org/api:42" and PkgName is "ghcr.io/org/api".
+_BARE_IMAGE_SUFFIX = re.compile(r"(?::[^\s()/@]+(?:@[^\s()]+)?|@[^\s()]+)")
 # A compose rule ends with its line: "compose.yml:web:3".
 _COMPOSE_RULE_TARGET = re.compile(r"([^:]+:.+):\d+")
 # The path in a fingerprint comes after the rule and, in a compose scan, the
@@ -43,6 +46,13 @@ _PATH = re.compile(r"([^|]*\|(?:[^\s|/\\]+ \()?)(.*)(\|[^|]*)", re.DOTALL)
 def _fingerprint(vuln_id: str, target: str, pkg: str) -> str:
     if match := _IMAGE_TARGET.fullmatch(target):
         target = match[1] + match[2]
+    elif (
+        pkg
+        and not target.startswith("sha256:")
+        and target.startswith(pkg)
+        and _BARE_IMAGE_SUFFIX.fullmatch(target[len(pkg):])
+    ):
+        target = pkg
     elif pkg == "docker-compose" and (match := _COMPOSE_RULE_TARGET.fullmatch(target)):
         target = match[1]
     return f"{vuln_id}|{target}|{pkg}"

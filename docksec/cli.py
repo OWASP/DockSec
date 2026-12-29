@@ -1597,7 +1597,12 @@ def _verify_images(output, args, trust_policy, results):
         show(provenance.describe(check))
 
     results["image_signatures"] = [check.to_dict() for check in checks]
-    results["json_data"].extend(provenance.to_findings(checks, args.dockerfile))
+    dockerfile_target = ""
+    if not args.image_only and args.dockerfile:
+        dockerfile_target = str(
+            results.get("dockerfile_path") or os.path.realpath(args.dockerfile)
+        )
+    results["json_data"].extend(provenance.to_findings(checks, dockerfile_target))
     return [check.image for check in checks if check.reason_kind == provenance.FAILED]
 
 

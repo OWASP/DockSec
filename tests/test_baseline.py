@@ -440,5 +440,85 @@ services:
                 self.assertEqual(self._new(**changes), [])
 
 
+class TestProvenanceBaseline(unittest.TestCase):
+    def test_bare_image_reference_tag_and_digest_change_is_known(self):
+        cases = [
+            ("ghcr.io/acme/api", "ghcr.io/acme/api:42", "ghcr.io/acme/api:43"),
+            ("ghcr.io/acme/api", "ghcr.io/acme/api:42", "ghcr.io/acme/api@sha256:ab12"),
+            ("ghcr.io/acme/api", "ghcr.io/acme/api:42@sha256:ab12", "ghcr.io/acme/api:43@sha256:cd34"),
+            ("localhost:5000/api", "localhost:5000/api:1", "localhost:5000/api:2"),
+            ("localhost:5000/api", "localhost:5000/api", "localhost:5000/api:2"),
+            ("python", "python:3.12", "python:3.13"),
+        ]
+        for repo, before, after in cases:
+            with self.subTest(before=before, after=after):
+                with tempfile.TemporaryDirectory() as d:
+                    path = os.path.join(d, "baseline.json")
+                    first = {
+                        "VulnerabilityID": "image-unsigned",
+                        "Target": before,
+                        "PkgName": repo,
+                        "Severity": "MEDIUM",
+                    }
+                    second = {**first, "Target": after}
+                    baseline.save_baseline(path, {"json_data": [first]})
+                    loaded = baseline.load_baseline(path)
+                    self.assertEqual(baseline.new_findings({"json_data": [second]}, loaded), [])
+
+    def test_bare_image_reference_keeps_different_repos_and_sha256_ids_apart(self):
+        self.assertNotEqual(
+            _fingerprint("localhost:5000/api:1", "localhost:5000/api"),
+            _fingerprint("localhost:5000/web:1", "localhost:5000/web"),
+        )
+        self.assertNotEqual(
+            _fingerprint("sha256:ab12", "sha256:ab12"),
+            _fingerprint("sha256:cd34", "sha256:cd34"),
+        )
+
+    def test_verify_images_resolves_relative_dockerfile_path_for_baseline(self):
+        from types import SimpleNamespace
+        from docksec import cli, provenance
+
+        check = provenance.ImageCheck(
+            image="python:3.12",
+            status=provenance.UNSIGNED,
+            line=1,
+        )
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.realpath(d)
+            dockerfile = os.path.join(root, "Dockerfile")
+            with open(dockerfile, "w") as f:
+                f.write("FROM python:3.12\n")
+            baseline_path = os.path.join(root, ".docksec-baseline.json")
+            args = SimpleNamespace(
+                compose=None,
+                image_only=False,
+                dockerfile="./Dockerfile",
+                image=None,
+                offline=True,
+            )
+            fake_out = SimpleNamespace(
+                section=lambda *a, **k: None,
+                success=lambda *a, **k: None,
+                info=lambda *a, **k: None,
+                warn=lambda *a, **k: None,
+            )
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                first_results = {"json_data": [], "dockerfile_path": dockerfile}
+                with patch("docksec.provenance.check_images", return_value=[check]):
+                    cli._verify_images(fake_out, args, [], first_results)
+                baseline.save_baseline(baseline_path, first_results)
+
+                second_results = {"json_data": [], "dockerfile_path": dockerfile}
+                with patch("docksec.provenance.check_images", return_value=[check]):
+                    cli._verify_images(fake_out, args, [], second_results)
+                loaded = baseline.load_baseline(baseline_path)
+                self.assertEqual(baseline.new_findings(second_results, loaded), [])
+            finally:
+                os.chdir(prev_cwd)
+
+
 if __name__ == '__main__':
     unittest.main()
