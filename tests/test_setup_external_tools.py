@@ -79,7 +79,8 @@ def test_install_hadolint_downloads_the_arm64_asset(monkeypatch, tmp_path):
     assert _url("hadolint-linux-arm64") in requested
     installed = tmp_path / "hadolint"
     assert installed.read_bytes() == binary
-    assert installed.stat().st_mode & 0o111
+    if installer.os.name != "nt":
+        assert installed.stat().st_mode & 0o111
 
 
 def test_install_hadolint_names_the_windows_binary_exe(monkeypatch, tmp_path):
@@ -333,6 +334,7 @@ def test_installed_tool_is_not_downloaded_again(monkeypatch, tmp_path):
 
 def test_tool_in_the_install_dir_is_kept(monkeypatch, tmp_path):
     """A tool this installer wrote where PATH does not reach is installed."""
+    monkeypatch.setattr(installer, "get_os_type", lambda: "linux")
     (tmp_path / "hadolint").write_bytes(b"#!/bin/sh\n")
     downloads = []
     asked = []
@@ -364,6 +366,7 @@ def test_tool_version_of_a_missing_binary_is_empty(monkeypatch):
 
 
 def test_install_dir_falls_back_to_the_user_bin(monkeypatch, tmp_path):
+    monkeypatch.setattr(installer, "get_os_type", lambda: "linux")
     monkeypatch.setattr(installer.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(installer.os, "access", lambda path, mode: False)
 
@@ -372,10 +375,25 @@ def test_install_dir_falls_back_to_the_user_bin(monkeypatch, tmp_path):
 
 def test_install_dir_uses_localappdata_on_windows(monkeypatch, tmp_path):
     monkeypatch.setattr(installer, "get_os_type", lambda: "windows")
-    monkeypatch.setattr(installer.os, "access", lambda path, mode: False)
+    # Even if /usr/local/bin reports writable, Windows must still use %LOCALAPPDATA%.
+    monkeypatch.setattr(installer.os, "access", lambda path, mode: True)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
 
     assert installer.install_dir() == tmp_path / "Programs" / "docksec" / "bin"
+
+
+def test_main_prints_safe_windows_path_hint_without_setx(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(installer, "get_os_type", lambda: "windows")
+    monkeypatch.setattr(installer, "install_dir", lambda: tmp_path)
+    monkeypatch.setattr(installer, "install_hadolint", lambda target: True)
+    monkeypatch.setattr(installer, "install_trivy", lambda target: True)
+    monkeypatch.setenv("PATH", "")
+
+    assert installer.main() == 0
+
+    out = capsys.readouterr().out
+    assert "SetEnvironmentVariable" in out
+    assert "setx" not in out
 
 
 def test_main_exits_zero_when_both_tools_install(monkeypatch, tmp_path):
