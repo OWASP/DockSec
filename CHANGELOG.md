@@ -10,6 +10,30 @@ All notable changes to DockSec are documented in this file.
   `docksec -c deploy/docker-compose.yml` and `build: .`, it read `./Dockerfile` when there was
   one, and not `deploy/Dockerfile`. A stack started this way can get different findings, and a
   Dockerfile that is missing next to the Compose file is now reported as a gap. (#466)
+
+- **Relative `ignore_file` and `baseline` paths in `.docksec.yml` are now read
+  from the folder of the config file.** Before, a scan run from a subfolder did
+  not find them, so waivers were skipped and `--update-baseline` wrote a second
+  file. With `--config` pointing at another folder, relative paths are now read
+  from that folder, not from the working directory. (#495)
+
+- **An image scan no longer passes when Trivy fails to return its findings.**
+  DockSec runs Trivy twice per image and only looked at whether the first run
+  worked. When the second one timed out, exited with an error or returned
+  unreadable output, the image was reported as clean. This is now a detection
+  gap, so `--incomplete-policy fail` exits with 3. Failed image scans are no
+  longer cached. (#493)
+
+- **`--baseline` no longer accepts more than what was saved.** After one
+  dangerous capability, host mount, published port or plaintext secret of a
+  service was in the baseline, every other one in that service passed
+  `--fail-on` too. The same happened for a second match of a rule in a
+  Dockerfile, and for an accepted finding that later got a higher severity. All
+  of these now count as new. Older baseline files work as before; review the
+  findings and save the file again with `--update-baseline` to get the stricter
+  check. Older DockSec versions cannot read the new file. In `--json`, compose
+  findings have a new key, `Subject`, with what the rule matched. (#468)
+
 - **Compose checks now read every spelling of capabilities and security
   options.** `CAP_SYS_ADMIN`, `seccomp=unconfined` and `apparmor=unconfined` now
   give findings, and `no-new-privileges=true` or `no-new-privileges` without a
@@ -29,6 +53,13 @@ All notable changes to DockSec are documented in this file.
   suppressed unless the healthcheck is set to `disable: true`. Standalone
   Dockerfile scans are unchanged. (#399)
 
+- **`--update-baseline` no longer overwrites an existing baseline when the scan
+  was incomplete.** Before, the baseline was saved even when Compose services
+  failed to scan, images stayed unverified or detection gaps were reported,
+  which could erase recorded finding fingerprints. The existing baseline is now
+  kept in those cases, and gaps that only concern remediation still allow the
+  update. (#426)
+
 ### Added
 
 - **The website now has a page for each Docker Compose rule and a rules index.**
@@ -37,6 +68,29 @@ All notable changes to DockSec are documented in this file.
 
 - **The bug report template and CLI reference now name `gpt-6-luna` as the
   default OpenAI model.** This follows the default model change. (#385)
+
+- **End-of-life base images are reported.** Each `FROM` in a Dockerfile is
+  checked against endoflife.date, including `ARG` defaults and every build
+  stage. A base past its end of life is `DOCKSEC-EOL-BASE` at HIGH, and one
+  within 90 days of it is MEDIUM, with the date and the nearest supported
+  release in the remediation. A stage that does not ship is one level lower.
+  Only product names are sent, responses are cached for 24 hours, and
+  `--offline` or the new `--no-eol` turns it off. Images that cannot be mapped,
+  such as private or digest-only ones, are counted in the coverage notes, and a
+  failed lookup is a detection gap. These findings are scored, so
+  `score_version` is now 5: a Dockerfile on an end-of-life base scores lower
+  than it did for the same scanner output. (#278)
+
+### Changed
+
+- **The README and documentation examples now pin the 2026.12.28 release.** The
+  container image tag, GitHub Action ref and pre-commit `rev` in the examples,
+  and the latest version shown on the website, were moved from 2026.12.26.
+  Copy-pasted CI snippets now use the latest release. (#457)
+
+- **The supported versions section of SECURITY.md was updated.** It now
+  describes security support for the latest release only, using calendar
+  versioning. The vulnerability reporting instructions are unchanged. (#376)
 
 ## 2026.12.28
 
@@ -134,6 +188,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
+- **The JSON output is now versioned.** `--json` and the JSON report carry a
+  top-level `schema_version`, and the shape is published as a JSON Schema in
+  [`docs/output-schema/v1.json`](docs/output-schema/v1.json). The
+  version only changes when the output changes in a breaking way. (#253)
 - **`--verify-images` checks who signed your base images.** It verifies the cosign
   signature and SLSA provenance of every `FROM` image and of the `-i` image
   against a `trust_policy` in `.docksec.yml`. A signer outside the policy is HIGH
