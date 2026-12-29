@@ -1251,7 +1251,7 @@ class TestBaselineGate(unittest.TestCase):
         ai_call.assert_not_called()
 
     def test_compose_secret_is_redacted_before_ai_analysis(self):
-        secret = "super-secret-password"
+        secret = "fixture-value-123"
         content = (
             "services:\n"
             "  web:\n"
