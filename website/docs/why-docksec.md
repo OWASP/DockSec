@@ -11,9 +11,9 @@ the ones that combine, and saying what to run.
 
 ## The problem with a severity list
 
-Scan `node:18` with any conventional scanner and you get 2,200 findings, 226 of
-them CRITICAL. That output cannot be acted on. A team either ignores it or
-spends a sprint on it, and both are the wrong call.
+Scan `node:18` with a conventional scanner and you get thousands of findings:
+3,218 on 2026-12-29, 233 of them CRITICAL. That output cannot be acted on. A team
+either ignores it or spends a sprint on it, and both are the wrong call.
 
 The reason is that severity measures *impact if exploited*, not *likelihood of
 being exploited*. Both measures help determine which findings deserve attention.
@@ -21,14 +21,15 @@ being exploited*. Both measures help determine which findings deserve attention.
 ## What DockSec adds
 
 **EPSS-based priority.** EPSS estimates the likelihood of observing
-exploitation activity for a CVE over the next 30 days. In the historical
-`node:18` scan, nine CVEs landed in `Fix Now`. CVE-2026-31431
-was at the 100th percentile despite being rated HIGH, rather than
-CRITICAL. A severity-only list places it below 226 CRITICAL findings.
-EPSS alone does not establish whether exploitation is occurring.
+exploitation activity for a CVE over the next 30 days. In that
+`node:18` scan, run with DockSec 2026.12.29.1, 38 findings landed in `Fix Now`.
+CVE-2026-31431 was at the 100th percentile despite being rated HIGH, rather than
+CRITICAL. A severity-only list places it below 233 CRITICAL findings.
+EPSS alone does not establish whether exploitation is occurring, so DockSec also
+checks CISA's KEV catalog, which lists this CVE as known exploited.
 
-That inversion is the clearest argument for the tool. See the
-[case study](./case-studies/node-18).
+That inversion is the clearest argument for the tool. The
+[case study](./case-studies/node-18) covers an earlier scan of the same image.
 
 **Cross-service exploit chains.** A Compose stack where one service mounts the
 Docker socket and publishes a port is not two findings. It is one path from the
@@ -38,7 +39,7 @@ this - see [exploit chains](./exploit-chains).
 
 **Copy-and-run fixes.** `upgrade openssl` is not a fix. `apt-get install
 --only-upgrade -y openssl=3.5.7-1~deb13u2` is. Output ends with a completion
-claim - *"applying all of the above resolves 1,712 of 2,200"* - so you know
+claim - *"applying all of the above resolves 2,662 of 3,218"* - so you know
 when you are done and what is left.
 
 **Honest coverage.** Every run states what it could not determine. A scan whose

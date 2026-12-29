@@ -10,11 +10,17 @@ what to run, and what could not be checked.
 
 ## Results
 
-The severity table and the score.
+The severity table and the score. The samples on this page that quote totals are
+from `docksec -i node:18 --image-only`, run with DockSec 2026.12.29.1 on 2026-12-29.
 
 ```text
 Results
-  Critical 226   High 1974   Total 2200
+
+┌──────────┬──────┬────────┬─────┬─────────┐
+│ Critical │ High │ Medium │ Low │ Unrated │
+├──────────┼──────┼────────┼─────┼─────────┤
+│   233    │ 2985 │   0    │  0  │   586   │
+└──────────┴──────┴────────┴─────┴─────────┘
 
 Security Score  28.6 / 100   POOR
 ```
@@ -47,8 +53,9 @@ exploitation, and a low score does not rule it out.
 
 ```text
 Priority
-  Fix Now       9
-  Fix Soon   2161
+  Fix Now       38
+  Fix Soon      3180
+  KEV           10  known exploited (CISA KEV)
 ```
 
 | Tier | Meaning |
@@ -117,8 +124,7 @@ images can need different versions of the same package:
 The block ends with an explicit completion claim:
 
 ```text
-  Applying all of the above resolves 1712 of 2200 finding(s);
-  488 have no mechanical fix yet.
+Applying all of the above resolves 2662 of 3218 finding(s); 556 have no mechanical fix yet.
 ```
 
 You need to know when you are done, and what is left over.

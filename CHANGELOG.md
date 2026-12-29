@@ -58,6 +58,11 @@ All notable changes to DockSec are documented in this file.
   gives the same findings on every machine. A bare `${VAR}` and the `:?` and
   `:+` forms are left as written, and so is `$$`, a literal `$`. (#497)
 
+- **The landing page transcripts come from new runs and say when.** All three were
+  captured again with DockSec 2026.12.29.1 on 2026-12-29, and each shows that
+  version and date. The `node:18` figures quoted across the site match the new
+  run. (#313)
+
 - **A Compose secret that comes from the environment is no longer reported as
   written in the file.** `POSTGRES_PASSWORD: $DB_PASSWORD`, without braces, gave a
   plaintext secret finding and capped the score at 20, and a key without a value

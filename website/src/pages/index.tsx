@@ -8,10 +8,13 @@ import Pillars from '../components/Pillars';
 import PressStrip from '../components/PressStrip';
 import Showcase from '../components/Showcase';
 import {
+  CAPTURED,
   CHAIN_TRANSCRIPT,
   FIX_TRANSCRIPT,
   TRIAGE_TRANSCRIPT,
 } from '../components/transcripts';
+
+const CAPTURE = `Real output. DockSec ${CAPTURED.version}, scanned ${CAPTURED.date}`;
 
 /**
  * The landing page is composed of section components, each self-contained in
@@ -31,23 +34,24 @@ export default function Home(): React.ReactElement {
         eyebrow="The problem"
         title="A severity list is not a plan"
         lines={TRIAGE_TRANSCRIPT}
-        caption="Real output. node:18, scanned 2026-09-20."
+        caption={`${CAPTURE}.`}
         terminalTitle="docksec -i node:18"
         stats={[
-          {value: '2,200', label: 'findings reported'},
-          {value: '9', label: 'distinct CVEs in Fix Now'},
-          {value: '0.999', label: 'top EPSS score'},
+          {value: '3,218', label: 'findings reported'},
+          {value: '38', label: 'findings in Fix Now'},
+          {value: '2,662', label: 'resolved by the printed commands'},
         ]}
         link={{to: '/docs/case-studies/node-18', label: 'Read the case study'}}>
         <p>
-          In this historical scan, CVE-2026-31431 had an EPSS probability of 99.9% and
-          was at the 100th percentile. It is rated <strong>HIGH</strong>, so a
-          severity-only list places it below 226 CRITICAL findings. EPSS does not
-          confirm or rule out current exploitation.
+          The JSON report of this scan puts CVE-2026-31431, a kernel header finding, at the
+          100th EPSS percentile, and CISA lists it as known exploited. It is rated{' '}
+          <strong>HIGH</strong>, so a severity-only list places it below 233 CRITICAL
+          findings.
         </p>
         <p>
-          That inversion is the whole argument for this tool. DockSec puts it first, labels
-          it <code>Fix Now</code>, and prints the command that resolves it.
+          That inversion is the whole argument for this tool. DockSec labels it{' '}
+          <code>Fix Now</code> and prints the command that resolves it. The case study walks
+          through an earlier scan of the same image.
         </p>
       </Showcase>
 
@@ -58,7 +62,7 @@ export default function Home(): React.ReactElement {
         title="Three low findings can be one critical path"
         reverse
         lines={CHAIN_TRANSCRIPT}
-        caption="Real output from the bundled insecure Compose example."
+        caption={`${CAPTURE}, from the bundled insecure Compose example.`}
         terminalTitle="docksec --compose"
         link={{to: '/docs/exploit-chains', label: 'How chains are detected'}}>
         <p>
@@ -78,14 +82,14 @@ export default function Home(): React.ReactElement {
         title="Fixes you can apply, not advice you must interpret"
         alt
         lines={FIX_TRANSCRIPT}
-        caption="docksec --fix, with --dry-run showing the diff first."
+        caption={`${CAPTURE}, from the bundled insecure Python Dockerfile.`}
         terminalTitle="docksec --fix --dry-run"
         link={{to: '/docs/fix-mode', label: 'How --fix works'}}>
         <p>
-          <code>--fix</code> applies only the mechanical subset: pinning a base image,
-          inserting a non-root <code>USER</code>, converting <code>ADD</code> to{' '}
-          <code>COPY</code>. It keeps a <code>.bak</code>, refuses to run on a dirty working
-          tree, and shows a diff first.
+          <code>--fix</code> applies only the mechanical subset: inserting a non-root{' '}
+          <code>USER</code>, converting <code>ADD</code> to <code>COPY</code>, adding{' '}
+          <code>--no-install-recommends</code>. It keeps a <code>.bak</code>, refuses to run
+          on a dirty working tree, and shows a diff first.
         </p>
         <p>
           Anything needing judgement - moving a secret, choosing a base image version - is

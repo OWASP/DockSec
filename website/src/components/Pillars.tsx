@@ -14,7 +14,7 @@ const PILLARS = [
       'DockSec does not compete with Trivy on finding CVEs - it uses Trivy to find them. ' +
       'It combines severity with predicted exploitation likelihood from EPSS ' +
       'to help prioritise findings.',
-    proof: 'node:18 → 2,200 findings → 9 distinct CVEs in Fix Now',
+    proof: 'node:18 → 3,218 findings → 38 in Fix Now',
   },
   {
     icon: '⛓',
