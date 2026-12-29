@@ -22,7 +22,6 @@ the [CHANGELOG](CHANGELOG.md).
   GitHub Action can adapt the existing two-stage [scan](.github/workflows/pr-scan.yml)
   and [comment](.github/workflows/pr-comment.yml) workflows to post priority tiers
   and exploit chains while treating fork results as untrusted data.
-- **Faster compose scans.** Scan services in parallel instead of serially.
 
 ## Later
 

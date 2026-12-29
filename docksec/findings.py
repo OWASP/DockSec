@@ -26,6 +26,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from docksec import output as ui
@@ -59,6 +60,10 @@ HADOLINT_SEVERITY = {
 
 HADOLINT_TIMEOUT = 300
 TRIVY_CONFIG_TIMEOUT = 300
+
+# See _run_config_scan.
+_checks_lock = threading.Lock()
+_checks_ready = False
 
 # Trivy has changed its misconfiguration ID format between releases: 0.68 emits
 # "DS001" with an AVDID of "AVD-DS-0002", while 0.74 emits "DS-0001" and no
@@ -279,6 +284,29 @@ def run_hadolint(dockerfile_path: str) -> Tuple[bool, List[Dict], Optional[str]]
     return True, parse_hadolint_json(result.stdout, dockerfile_path), None
 
 
+def _run_config_scan(cmd: List[str]) -> subprocess.CompletedProcess:
+    """Run ``trivy config``, letting the process's first scan finish alone.
+
+    That scan downloads Trivy's checks bundle if it is missing or stale.
+    Compose services are scanned in parallel, and several scans downloading it
+    at once overwrite each other's files and fail.
+    """
+    global _checks_ready
+
+    def run() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8",
+            timeout=TRIVY_CONFIG_TIMEOUT, shell=False,
+        )
+
+    with _checks_lock:
+        if not _checks_ready:
+            result = run()
+            _checks_ready = result.returncode == 0
+            return result
+    return run()
+
+
 def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool, List[Dict], Optional[str]]:
     """Run ``trivy config`` against the Dockerfile's directory.
 
@@ -300,10 +328,7 @@ def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool,
     cmd.append(directory)
 
     try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, encoding="utf-8",
-            timeout=TRIVY_CONFIG_TIMEOUT, shell=False,
-        )
+        result = _run_config_scan(cmd)
     except FileNotFoundError:
         return False, [], "Trivy not found in PATH"
     except subprocess.TimeoutExpired:

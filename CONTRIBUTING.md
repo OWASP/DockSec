@@ -229,6 +229,7 @@ DockSec/
 ├── docksec/                  # The Python package
 │   ├── cli.py                # Entry point: flags, modes, the scan pipeline, exit codes
 │   ├── docker_scanner.py     # Trivy image scans, Docker Scout, the results cache
+│   ├── trivy_runner.py       # Keeps parallel Trivy processes from interfering
 │   ├── findings.py           # Dockerfile findings from Hadolint and Trivy config
 │   ├── compose_scanner.py    # Compose rules and per-service scans
 │   ├── chains.py             # Cross-service exploit chains (rule-based)

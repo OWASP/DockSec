@@ -181,6 +181,7 @@ installed version, so print a saved one again after an upgrade.
 | `DOCKSEC_USE_CACHE` | `false` bypasses the scan cache |
 | `DOCKSEC_CACHE_TTL_HOURS` | Cache lifetime, default 24 |
 | `DOCKSEC_PULL_MISSING_IMAGES` | `false` fails instead of pulling a missing image |
+| `DOCKSEC_COMPOSE_WORKERS` | How many compose services are scanned at once, default 4; `1` scans them one after another |
 | `DOCKSEC_DEFAULT_SEVERITY` | Default severity filter |
 | `LLM_PROVIDER` / `LLM_MODEL` | AI provider selection |
 | `NO_COLOR` | Disables colour, same as `--no-color` |
