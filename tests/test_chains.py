@@ -869,3 +869,20 @@ class TestPlaintextUrlCredentials(unittest.TestCase):
                 "environment": {"POSTGRES_PASSWORD": "hunter2"},
             },
         })), [])
+
+    def test_unresolved_port_variable_does_not_claim_exposed_port(self):
+        for entry in (
+            "127.0.0.1:${DB_PORT}:5432",
+            "${DB_PORT}:5432",
+            {"target": 5432, "published": "${DB_PORT}"},
+        ):
+            with self.subTest(entry=entry):
+                found = chains.detect(_stack({
+                    "db": {
+                        "image": "postgres:16",
+                        "ports": [entry],
+                        "environment": {"POSTGRES_PASSWORD": "hunter2"},
+                    },
+                }))
+                self.assertEqual([c["chain_id"] for c in found], [])
+                self.assertNotIn("container port 5432", str(found))

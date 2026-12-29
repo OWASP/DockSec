@@ -1012,3 +1012,22 @@ def test_custom_host_port_on_localhost_is_not_flagged(tmp_path):
     scanner = ComposeScanner(str(compose))
     assert scanner.parse() is True
     assert "compose-port-bound-all-interfaces" not in [f["VulnerabilityID"] for f in scanner.scan()]
+
+
+@pytest.mark.parametrize("port_entry", [
+    "127.0.0.1:${DB_PORT}:5432",
+    "${DB_PORT}:5432",
+    {"target": 5432, "published": "${DB_PORT}"},
+])
+def test_unresolved_host_port_variable_is_not_flagged(tmp_path, port_entry):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:16\n"
+        "    ports:\n"
+        f"      - {json.dumps(port_entry)}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    assert "compose-port-bound-all-interfaces" not in [f["VulnerabilityID"] for f in scanner.scan()]

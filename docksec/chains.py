@@ -60,6 +60,8 @@ LOCAL_ADDRESSES = {"127.0.0.1", "localhost", "::1"}
 def _parse_port(entry) -> tuple:
     """Return (host_ip, published_port, target_port) for a compose port entry."""
     if isinstance(entry, dict):
+        if any("${" in str(v) for v in entry.values()):
+            return entry.get("host_ip"), None, None
         published = entry.get("published")
         target = entry.get("target")
         try:
@@ -73,6 +75,8 @@ def _parse_port(entry) -> tuple:
         return entry.get("host_ip"), published, target
 
     text = str(entry).split("/")[0]
+    if "${" in text:
+        return None, None, None
     parts = text.rsplit(":", 2)
     host_ip, published, target = None, None, None
     if len(parts) == 3:
@@ -322,7 +326,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 bound_locally = host_ip and str(host_ip).strip("[]") in LOCAL_ADDRESSES
                 exposed_sensitive.append({
                     "port": service_port,
-                    "published": published or service_port,
+                    "published": published,
                     "service_type": SENSITIVE_SERVICE_PORTS[service_port],
                     "public": not bound_locally,
                 })
@@ -362,7 +366,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                     Severity.CRITICAL.value,
                     [name],
                     ["compose-port-bound-all-interfaces", "compose-plaintext-secret-env"],
-                    f"Port {port['published']} (container port {port['port']}) is "
+                    f"Port {port['published'] or port['port']} (container port {port['port']}) is "
                     f"published with no host IP, so it binds "
                     f"0.0.0.0 and accepts connections from outside the host. The "
                     f"credential in {', '.join(data['credentials'])} is committed "

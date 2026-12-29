@@ -362,11 +362,15 @@ class ComposeScanner:
         published = None
         target = None
         if isinstance(port, dict):
+            if any("${" in str(v) for v in port.values()):
+                return port.get('host_ip'), None, None
             host_ip = port.get('host_ip')
             published = port.get('published')
             target = port.get('target')
         else:
             port_str = str(port).split('/')[0]
+            if "${" in port_str:
+                return None, None, None
             parts = port_str.rsplit(':', 2)
             if len(parts) == 3:
                 host_ip, published, target = parts[0], parts[1], parts[2]
@@ -395,9 +399,6 @@ class ComposeScanner:
             if host_ip and str(host_ip).strip('[]') in local_ips:
                 continue
             service_port = target if target in self.SENSITIVE_PORTS else published
-            # An unresolved variable in the host port means the binding is unknown.
-            if isinstance(port, str) and "${" in port.split("/")[0].rsplit(":", 2)[0]:
-                continue
             if service_port in self.SENSITIVE_PORTS:
                 service_type = SENSITIVE_SERVICE_PORTS.get(service_port, "sensitive service")
                 self._add_finding(
