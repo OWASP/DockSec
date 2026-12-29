@@ -10,6 +10,7 @@ except ImportError:
 
 from docksec.chains import (
     SENSITIVE_SERVICE_PORTS,
+    _mounts_docker_socket,
     _normalize_posix_path,
     _parse_volume,
 )
@@ -225,9 +226,7 @@ class ComposeScanner:
         if not isinstance(volumes, list):
             return
         for i, vol in enumerate(volumes):
-            vol_str = str(vol)
-            # Also matches /var/run/docker.sock, which is the same socket.
-            if '/run/docker.sock' in vol_str:
+            if _mounts_docker_socket(vol):
                 line = self._get_line(volumes, default_line)
                 if hasattr(volumes, 'lc') and hasattr(volumes.lc, 'data') and volumes.lc.data:
                     # Try to get specific item line
