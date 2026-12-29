@@ -192,7 +192,9 @@ def _is_root_user(config: Dict) -> bool:
     user = config.get("user")
     if user is None:
         return True
-    return str(user).strip().lower() in ("", "0", "0:0", "root", "root:root")
+    # "user:group": the group does not change which user the process runs as.
+    name = str(user).split(":", 1)[0].strip().lower()
+    return name in ("", "0", "root")
 
 
 def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
