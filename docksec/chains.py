@@ -228,6 +228,13 @@ def _normalize_posix_path(path: str) -> str:
     return "/" if collapsed == "//" else collapsed
 
 
+def _mounts_docker_socket(entry) -> bool:
+    """Return True if a volume entry names the Docker socket on either side."""
+    source, _ = _parse_volume(entry) or ("", False)
+    # Matching /run/docker.sock also covers /var/run/docker.sock, the same socket.
+    return "/run/docker.sock" in f"{entry} {_normalize_posix_path(source)}"
+
+
 def _is_sensitive_host_path(source: str) -> bool:
     """Return True for sensitive host paths, excluding the Docker socket."""
     normalized = _normalize_posix_path(source)
@@ -326,9 +333,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "sensitive_ports": exposed_sensitive,
             "internet_facing": _is_internet_facing(config),
             "privileged": bool(config.get("privileged")),
-            "socket_mounted": any(
-                "/run/docker.sock" in str(v) for v in volume_list
-            ),
+            "socket_mounted": any(_mounts_docker_socket(v) for v in volume_list),
             "sensitive_host_mounts": _sensitive_host_mounts(config),
             "root_user": _is_root_user(config),
             "mounts": _service_mounts(config),
