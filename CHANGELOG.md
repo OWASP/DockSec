@@ -6,6 +6,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **Exploit chains no longer treat a port bound to `[::1]` as public.** A
+  database published as `[::1]:5432:5432` was reported as reachable from any
+  host, although the IPv6 loopback address only accepts connections from the
+  host itself. `[::]` is still reported. (#511)
+
 - **The fix plan no longer merges packages of different package managers that
   share a name.** Debian and npm both have a package called `tar`. An image with
   a fixable finding for each got one command with the wrong version, such as
