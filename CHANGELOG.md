@@ -4,11 +4,23 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Security
+
+- **A compromised scanner release is refused.** Trivy 0.69.4, 0.69.5 and 0.69.6
+  published compromised artifacts (GHSA-69fq-xp46-6x23). The `trivy --version`
+  probe DockSec already runs now also judges the release it reads: one of those
+  three stops the scan with exit `3`, naming the release and the advisory. A
+  Trivy whose version cannot be read is refused the same way, because the check
+  exists to keep an unknown binary from running. A release outside 0.69.4-0.69.6
+  is unaffected, including a suffix on a clean release such as `0.70.0-rc.1`,
+  while a suffixed build of a compromised release, such as `0.69.5+build1`, is
+  still refused. There is no flag to skip the check: install a supported release.
+
 ### Fixed
 
-- **SARIF output no longer reports `"security-severity": "N/A"` for Compose
-  rules.** A CVSS value that is not a number from 0 to 10 now falls back to the
-  score for the finding's severity. (#541)
+- **The AI pass is now told when a service's ports, environment keys or volumes
+  are left out.** The Compose summary lists at most 6 ports, 10 environment keys
+  and 4 volumes per service, and cut the rest without a note. (#531)
 
 - **The AI pass now knows which Compose service a finding belongs to.** Package
   vulnerabilities and Dockerfile findings were sent to the model without their
@@ -28,7 +40,13 @@ All notable changes to DockSec are documented in this file.
   ${APP_DIR:-./app}` was reported as a missing Dockerfile. Only defaults written
   in the file are used, never `.env` or the shell environment, so the same file
   gives the same findings on every machine. A bare `${VAR}` and the `:?` and
-  `:+` forms are left as written, and `$$` becomes a literal `$`. (#497)
+  `:+` forms are left as written, and so is `$$`, a literal `$`. (#497)
+
+- **A Compose secret that comes from the environment is no longer reported as
+  written in the file.** `POSTGRES_PASSWORD: $DB_PASSWORD`, without braces, gave a
+  plaintext secret finding and capped the score at 20, and a key without a value
+  gave a CRITICAL exploit chain. A literal password that starts with an escaped
+  dollar sign, such as `postgres://user:$$hunter2@db/app`, is now reported. (#533)
 
 ## 2026.12.29
 

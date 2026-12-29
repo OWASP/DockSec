@@ -90,9 +90,6 @@ def install_dir():
     /usr/local/bin needs root on most systems; writing there unconditionally
     failed with a bare permission error and no hint of what to do instead.
     """
-    system_bin = Path("/usr/local/bin")
-    if os.access(system_bin, os.W_OK):
-        return system_bin
     if get_os_type() == "windows":
         # %LOCALAPPDATA%\Programs needs no elevation; ~/.local/bin is not a
         # location Windows puts on PATH.
@@ -100,6 +97,9 @@ def install_dir():
         base = Path(local) if local else Path.home() / "AppData" / "Local"
         user_bin = base / "Programs" / "docksec" / "bin"
     else:
+        system_bin = Path("/usr/local/bin")
+        if os.access(system_bin, os.W_OK):
+            return system_bin
         user_bin = Path.home() / ".local" / "bin"
     user_bin.mkdir(parents=True, exist_ok=True)
     return user_bin
@@ -277,8 +277,11 @@ def main():
     if str(target) not in os.environ.get("PATH", "").split(os.pathsep):
         print(f"{target} is not on PATH; add it with:")
         if get_os_type() == "windows":
-            print(f'  setx PATH "%PATH%;{target}"')
-            print("  (then open a new terminal)")
+            print(
+                '  [Environment]::SetEnvironmentVariable("Path", '
+                f'[Environment]::GetEnvironmentVariable("Path", "User") + ";{target}", "User")'
+            )
+            print("  (run in PowerShell, then open a new terminal)")
         else:
             print(f'  export PATH="{target}:$PATH"')
 

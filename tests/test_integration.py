@@ -40,7 +40,7 @@ class TestIntegration(unittest.TestCase):
             if 'docker' in args[0] and 'inspect' in args[0]:
                 return Mock(returncode=0, stdout='{"Id": "test"}', stderr='')
             elif '--version' in args[0]:
-                return Mock(returncode=0, stdout='version 1.0', stderr='')
+                return Mock(returncode=0, stdout='Version: 0.60.0', stderr='')
             else:
                 return Mock(returncode=0, stdout='', stderr='')
         
@@ -71,7 +71,7 @@ class TestIntegration(unittest.TestCase):
             if 'docker' in args[0] and 'inspect' in args[0]:
                 return Mock(returncode=0, stdout='{"Id": "test"}', stderr='')
             elif '--version' in args[0]:
-                return Mock(returncode=0, stdout='version 1.0', stderr='')
+                return Mock(returncode=0, stdout='Version: 0.60.0', stderr='')
             else:
                 return Mock(returncode=0, stdout='[]', stderr='')
         
@@ -87,4 +87,3 @@ class TestIntegration(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
