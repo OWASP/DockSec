@@ -184,6 +184,23 @@ services:
 
 
 @pytest.mark.parametrize(
+    ("setting", "expected_finding"),
+    [
+        ("cpus: 0.5", False),
+        ("mem_limit: 512m", False),
+        ("cpu_shares: 512", True),  # a weight, not a limit
+    ],
+)
+def test_resource_limits_with_top_level_keys(tmp_path, setting, expected_finding):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  app:\n    image: myapp:1.0\n    {setting}\n")
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    rule_ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-no-resource-limits" in rule_ids) is expected_finding
+
+
+@pytest.mark.parametrize(
     ("image", "expected_finding"),
     [
         ("registry:5000/app", True),
@@ -396,6 +413,9 @@ def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
         commands.append(cmd)
         if cmd[:3] == ['docker', 'image', 'inspect']:
             raise subprocess.CalledProcessError(1, cmd, stderr="No such image")
+        if '--version' in cmd:
+            # The scanner reads this line, so a stand-in for a binary answers it.
+            return subprocess.CompletedProcess(cmd, 0, stdout="Version: 0.60.0", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     mocker.patch('docksec.docker_scanner.subprocess.run', side_effect=fake_run)
@@ -656,6 +676,30 @@ def test_plaintext_secret_env_detects_url_passwords(tmp_path, env_block, expecte
         assert "hunter2" not in str(findings[0])
 
 
+def test_a_refused_scanner_propagates_instead_of_failing_a_service(valid_compose_file, mocker):
+    """A compromised Trivy is a refusal, not a per-service failure.
+
+    The orchestrator wraps each service in `except Exception`, so without the
+    re-raise a refusal would be collected as a failed service and the run would
+    finish with a normal exit code instead of exit 3.
+    """
+    import subprocess
+
+    from docksec.errors import CompromisedScannerError
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:3] == ['docker', 'image', 'inspect']:
+            raise subprocess.CalledProcessError(1, cmd, stderr="No such image")
+        if '--version' in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="Version: 0.69.5", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    mocker.patch('docksec.docker_scanner.subprocess.run', side_effect=fake_run)
+
+    with pytest.raises(CompromisedScannerError):
+        ComposeOrchestrator(valid_compose_file, scan_only=True, offline=True).run_full_scan()
+
+
 @pytest.mark.parametrize(
     "hc_block, expect_ds026",
     [
@@ -821,8 +865,9 @@ def test_expand_compose_defaults_variants():
     assert expand_compose_defaults("${VAR:?required}") == "${VAR:?required}"
     assert expand_compose_defaults("${VAR:+alternative}") == "${VAR:+alternative}"
     assert expand_compose_defaults("${VAR:-unterminated") == "${VAR:-unterminated"
-    # $$ is a literal dollar sign, so it does not start an interpolation.
-    assert expand_compose_defaults("$${VAR:-default}") == "${VAR:-default}"
+    # $$ is a literal dollar sign, so it does not start an interpolation. It is
+    # kept, because a single $ would read as one.
+    assert expand_compose_defaults("$${VAR:-default}") == "$${VAR:-default}"
 
 
 def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
@@ -954,6 +999,35 @@ def test_variable_default_secret_env_is_flagged(tmp_path, env_block):
     ]
     assert len(findings) == 1
     assert "hunter2" not in str(findings[0])
+
+
+@pytest.mark.parametrize(("env_block", "in_file"), [
+    # The value comes from the shell or .env.
+    ("POSTGRES_PASSWORD: $DB_PASSWORD", False),
+    ("- POSTGRES_PASSWORD=$DB_PASSWORD", False),
+    ("POSTGRES_PASSWORD: ${DB_PASSWORD}", False),
+    ("POSTGRES_PASSWORD:", False),
+    ("- POSTGRES_PASSWORD", False),
+    # $$ is a literal dollar sign, so the value is in the file.
+    ("POSTGRES_PASSWORD: $$hunter2", True),
+    ("- POSTGRES_PASSWORD=$${hunter2}", True),
+    ("POSTGRES_PASSWORD: ${DB_PASSWORD:-$$hunter2}", True),
+    ("DATABASE_URL: postgres://user:$$hunter2@db/app", True),
+])
+def test_only_a_secret_written_in_the_file_is_reported(tmp_path, env_block, in_file):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n  db:\n    image: postgres:16\n    ports:\n      - 5432:5432\n"
+        f"    environment:\n      {env_block}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    chain_ids = {
+        c["chain_id"] for c in chains.detect(cli._load_compose_topology(str(compose)))
+    }
+    assert ("compose-plaintext-secret-env" in ids) is in_file
+    assert ("chain-exposed-credentialed-datastore" in chain_ids) is in_file
 
 
 def test_variable_default_image_is_scanned(tmp_path, mocker):
