@@ -26,7 +26,7 @@ import subprocess
 from typing import Dict, List, Optional, Tuple
 
 from docksec.dockerfile import build_stages, final_stages, final_user
-from docksec.provenance import DockerfileError, find_base_images
+from docksec.provenance import DockerfileError, _instruction_records, find_base_images
 from docksec.utils import get_custom_logger
 
 logger = get_custom_logger(__name__)
@@ -190,17 +190,29 @@ def _add_user(lines: List[str]) -> Tuple[List[str], Optional[str]]:
 
 
 def _apt_no_recommends(lines: List[str]) -> Tuple[List[str], Optional[str]]:
-    """Add --no-install-recommends to apt-get install invocations."""
+    """Add --no-install-recommends to apt-get install invocations in RUN instructions.
+
+    Works on whole instructions so comments, ENV/LABEL strings, and heredoc bodies
+    are left alone, and a flag placed on a continuation line is not duplicated.
+    """
     pattern = re.compile(r"(apt-get\s+(?:-[\w-]+\s+)*install)(?!\s+[^\n]*--no-install-recommends)")
-    new_lines, touched = [], []
-    for index, line in enumerate(lines):
-        if "apt-get" in line and "install" in line and "--no-install-recommends" not in line:
-            replaced = pattern.sub(r"\1 --no-install-recommends", line, count=1)
-            if replaced != line:
-                touched.append(index + 1)
-                new_lines.append(replaced)
-                continue
-        new_lines.append(line)
+    new_lines, touched = list(lines), []
+    for _, instruction, indices in _instruction_records("".join(lines)):
+        words = instruction.split()
+        if not words or words[0].upper() != "RUN":
+            continue
+        if "apt-get" not in instruction or "install" not in instruction:
+            continue
+        if "--no-install-recommends" in instruction:
+            continue
+        for line_index in indices:
+            line = new_lines[line_index]
+            if "apt-get" in line and "install" in line:
+                replaced = pattern.sub(r"\1 --no-install-recommends", line, count=1)
+                if replaced != line:
+                    new_lines[line_index] = replaced
+                    touched.append(line_index + 1)
+                    break
 
     if not touched:
         return lines, None

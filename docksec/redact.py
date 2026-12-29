@@ -58,14 +58,27 @@ _ASSIGN_EQ = re.compile(
     r"(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)=(?P<val>\"[^\"]*\"|'[^']*'|[^\s]+)"
 )
 
-# YAML mapping style: KEY: value (compose dict-style environment).
+# A complete YAML quoted string, with \" or '' for a quote inside it.
+_QUOTED = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')"""
+
+# YAML mapping style: KEY: value (compose dict-style environment). The key may
+# be quoted. In YAML, a "#" starts a comment only after whitespace and outside
+# quotes. If the quotes do not add up, the rest of the line is the value.
 _ASSIGN_COLON = re.compile(
-    r"""^(?P<lead>\s*-?\s*)(?P<key_quote>["'])?(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?(key_quote)(?P=key_quote))(?P<sep>\s*:\s+)(?P<val>"[^"]*"|'[^']*'|\S.*?)(?P<comment>\s+#.*)?$"""
+    rf"^(?P<lead>\s*-?\s*)(?P<quote>[\"']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)"
+    r"(?P=quote)(?P<sep>\s*:\s+)"
+    rf"(?:(?P<val>{_QUOTED}|[^\s\"'#].*?)(?P<comment>\s+#.*)?\s*|(?P<rest>[\"'].*))$"
 )
 
 # A quoted Compose environment list item is one complete assignment.
 _ASSIGN_QUOTED_LIST = re.compile(
-    r"""^(?P<lead>\s*-\s*)(?P<quote>["'])(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P<sep>\s*=\s*)(?P<val>.*?)(?P=quote)(?P<trail>\s*(?:#.*)?)$"""
+    r"""^(?P<lead>\s*-\s*)(?P<quote>["'])(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P<sep>\s*=\s*)(?P<val>(?:\\.|''|(?!(?P=quote)).)*?)(?P=quote)(?P<trail>\s*(?:#.*)?)$"""
+)
+
+# Compose list item: quoted or unquoted KEY=value.
+_ASSIGN_LIST_ITEM = re.compile(
+    rf"^(?P<lead>\s*-\s+)(?=(?P<item>{_QUOTED}|[\w.-]+={_QUOTED}|[^\s\"'].*?)(?P<comment>\s+#.*)?\s*$)"
+    r"(?P<quote>[\"']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)="
 )
 
 # Dockerfile space form: ENV KEY value
@@ -90,6 +103,14 @@ def _is_placeholder(value: str) -> bool:
     """Interpolations and empty values carry no secret material."""
     stripped = value.strip().strip("\"'")
     return not stripped or _PURE_REFERENCE.fullmatch(stripped) is not None
+
+
+def starts_with_variable(value: str) -> bool:
+    """Whether value starts with a Compose variable, $NAME or ${NAME}.
+
+    The escaped $$ is a literal dollar sign, so it does not count.
+    """
+    return re.match(r"\$[A-Za-z_{]", value) is not None
 
 
 def url_password_hosts(value: str) -> List[str]:
@@ -328,7 +349,6 @@ def redact_content(content: str) -> Tuple[str, int]:
     lines = []
     for line in content.split("\n"):
         original = line
-
         quoted_list = _ASSIGN_QUOTED_LIST.match(line)
         if (
             quoted_list
@@ -343,21 +363,33 @@ def redact_content(content: str) -> Tuple[str, int]:
                 f"{quoted_list.group('trail')}"
             )
         else:
-            line = _ASSIGN_EQ.sub(_sub_eq, line)
+            m = _ASSIGN_LIST_ITEM.match(line)
+            if (
+                m
+                and _SECRET_KEY.search(m.group("key"))
+                and not _is_placeholder(m.group("item").split("=", 1)[1])
+            ):
+                count += 1
+                quote = m.group("quote")
+                line = (
+                    f"{m.group('lead')}{quote}{m.group('key')}={REDACTED}{quote}"
+                    f"{m.group('comment') or ''}"
+                )
+            else:
+                line = _ASSIGN_EQ.sub(_sub_eq, line)
 
         if line == original:
             m = _ASSIGN_COLON.match(line)
             if (
                 m
                 and _SECRET_KEY.search(m.group("key"))
-                and not _is_placeholder(m.group("val"))
+                and not _is_placeholder(m.group("val") or m.group("rest"))
             ):
                 count += 1
-                quote = m.group("key_quote") or ""
-                comment = m.group("comment") or ""
+                quote = m.group("quote")
                 line = (
                     f"{m.group('lead')}{quote}{m.group('key')}{quote}"
-                    f"{m.group('sep')}{REDACTED}{comment}"
+                    f"{m.group('sep')}{REDACTED}{m.group('comment') or ''}"
                 )
 
         if line == original:

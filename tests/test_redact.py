@@ -323,3 +323,59 @@ def test_compose_redacts_quoted_list_assignments_with_embedded_quotes(content):
     assert "abc" not in redacted
     assert "def" not in redacted
     YAML(typ="safe").load(redacted)
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        # A comment after the value
+        ("POSTGRES_PASSWORD: hunter2 # dev only", f"POSTGRES_PASSWORD: {REDACTED} # dev only"),
+        ('POSTGRES_PASSWORD: "hunter2"  # dev only', f"POSTGRES_PASSWORD: {REDACTED}  # dev only"),
+        # A quoted key
+        ('"POSTGRES_PASSWORD": hunter2', f'"POSTGRES_PASSWORD": {REDACTED}'),
+        ("'POSTGRES_PASSWORD': hunter2", f"'POSTGRES_PASSWORD': {REDACTED}"),
+        # A list item with spaces in the value
+        ('- "DB_PASSWORD=correct horse battery"', f'- "DB_PASSWORD={REDACTED}"'),
+        ("- 'DB_PASSWORD=correct horse battery' # dev", f"- 'DB_PASSWORD={REDACTED}' # dev"),
+        ("- DB_PASSWORD=correct horse battery", f"- DB_PASSWORD={REDACTED}"),
+    ],
+)
+def test_redacts_whole_compose_value(line, expected):
+    """Part of the value, or all of it, was sent to the LLM provider."""
+    assert redact_content(f"      {line}\n") == (f"      {expected}\n", 1)
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("POSTGRES_PASSWORD: hunter#2", f"POSTGRES_PASSWORD: {REDACTED}"),
+        ("POSTGRES_PASSWORD: '#hunter2'", f"POSTGRES_PASSWORD: {REDACTED}"),
+        ('POSTGRES_PASSWORD: "hunter # 2"', f"POSTGRES_PASSWORD: {REDACTED}"),
+        ('- "DB_PASSWORD=hunter # 2"', f'- "DB_PASSWORD={REDACTED}"'),
+        ("- DB_PASSWORD=hunter#2", f"- DB_PASSWORD={REDACTED}"),
+        ('- DB_PASSWORD="hunter # 2"', f"- DB_PASSWORD={REDACTED}"),
+        # A quote inside the quotes does not end the value
+        ("DB_PASSWORD: 'it''s # 2'", f"DB_PASSWORD: {REDACTED}"),
+        ('DB_PASSWORD: "a \\" # 2" # dev', f"DB_PASSWORD: {REDACTED} # dev"),
+        ("- 'DB_PASSWORD=it'' # 2'", f"- 'DB_PASSWORD={REDACTED}'"),
+        ('- "DB_PASSWORD=a \\" # 2"', f'- "DB_PASSWORD={REDACTED}"'),
+        # A quote that is not closed on the line
+        ('DB_PASSWORD: "hunter # 2', f"DB_PASSWORD: {REDACTED}"),
+    ],
+)
+def test_redacts_hash_that_does_not_start_a_comment(line, expected):
+    """YAML starts a comment only at a "#" after whitespace, outside quotes."""
+    assert redact_content(f"      {line}\n") == (f"      {expected}\n", 1)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD} # from .env",
+        '"POSTGRES_PASSWORD": "${POSTGRES_PASSWORD}"',
+        '- "API_TOKEN=${API_TOKEN}"',
+        "secrets: # defined below",
+    ],
+)
+def test_leaves_compose_lines_without_a_literal_secret_alone(line):
+    assert redact_content(f"{line}\n") == (f"{line}\n", 0)

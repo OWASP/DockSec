@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 from docksec import output as ui  # aliased; a local var named `output` is used below
 from docksec.config import RESULTS_DIR
+from docksec.errors import CompromisedScannerError  # re-exported for callers of this module
 from docksec.enums import Severity
 from docksec.utils import get_custom_logger
 from collections import defaultdict
@@ -114,6 +115,78 @@ class ScanResultsCache:
         if keys_to_delete:
             self._save_cache()
             logger.info(f"Cleared {len(keys_to_delete)} old cache entries")
+
+
+# Trivy releases whose published artifacts were compromised in March 2026
+# (GHSA-69fq-xp46-6x23, CVE-2026-33634). A security scanner must not be the way an
+# attacker gets into a pipeline, so these are refused rather than run.
+COMPROMISED_TRIVY_VERSIONS = frozenset({"0.69.4", "0.69.5", "0.69.6"})
+
+
+# The version token, suffix included, so a release candidate is judged as the
+# release candidate it is: 0.70.0-rc.1 must not be read as the stable 0.70.0.
+_VERSION_TOKEN = r"(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?)"
+# An unindented Version: line is Trivy's own; an indented one can belong to a
+# database or bundle section that prints a semver too, so it is only a fallback.
+_VERSION_LINE = r"version:?\s*v?" + _VERSION_TOKEN
+_TOP_VERSION = re.compile(r"^" + _VERSION_LINE, re.MULTILINE | re.IGNORECASE)
+_INDENTED_VERSION = re.compile(r"^\s+" + _VERSION_LINE, re.MULTILINE | re.IGNORECASE)
+# Some builds answer with their own name and the release, as "trivy 0.69.5".
+_BARE_VERSION = re.compile(r"^\s*trivy\s+v?" + _VERSION_TOKEN + r"\s*$", re.MULTILINE)
+
+
+def _numeric_core(version: str) -> str:
+    """The ``X.Y.Z`` of a version token, without a prerelease or build suffix.
+
+    The compromised releases are judged on the core: an artifact published as
+    ``0.69.5+build1`` or ``0.69.5-rc1`` comes from the compromised 0.69.5 line,
+    so matching the whole token would let it through.
+    """
+    return re.split(r"[-+]", version, maxsplit=1)[0]
+
+
+def trivy_version(version_output: str) -> Optional[str]:
+    """The full version token in Trivy's output, suffix included, if there is one.
+
+    Tolerant on purpose: indentation, a ``v`` prefix, a wrapper line before it and
+    CRLF all still read, because an unreadable version is refused and that blocks a
+    build. Exact on purpose too: an unindented ``Version:`` line wins over an
+    indented one, so a database or bundle section that prints its own semver cannot
+    be mistaken for the scanner's, and the whole token is returned, so 0.69.40 is
+    not read as 0.69.4.
+    """
+    text = version_output.replace("\r\n", "\n").replace("\r", "\n")
+    for pattern in (_TOP_VERSION, _INDENTED_VERSION, _BARE_VERSION):
+        match = pattern.search(text)
+        if match:
+            return match.group(1)
+    return None
+
+
+def refuse_compromised_release(tool: str, version_output: str) -> None:
+    """Raise unless ``tool``'s release is one this project will run.
+
+    Only Trivy publishes compromised releases so far. A Trivy whose version
+    cannot be read is treated as unsafe: this check exists to stop a bad binary
+    from running, so an unknown one fails closed rather than open.
+    """
+    if tool != "trivy":
+        return
+    version = trivy_version(version_output)
+    if version is None:
+        raise CompromisedScannerError(
+            "Could not determine the Trivy version from `trivy --version`, so "
+            "DockSec will not run it. Install a released Trivy binary and scan "
+            "again."
+        )
+    core = _numeric_core(version)
+    if core in COMPROMISED_TRIVY_VERSIONS:
+        raise CompromisedScannerError(
+            f"trivy {version} (release {core}) is one of the releases that was compromised "
+            f"(GHSA-69fq-xp46-6x23). DockSec refuses to run it: install a "
+            f"release outside 0.69.4-0.69.6 and scan again."
+        )
+
 
 class DockerSecurityScanner:
     @staticmethod
@@ -524,15 +597,24 @@ class DockerSecurityScanner:
         
         for tool in self.required_tools:
             try:
-                subprocess.run(
+                completed = subprocess.run(
                     [tool, '--version'],
                     capture_output=True,
+                    text=True,
                     check=True,
                     timeout=10,
                     shell=False
                 )
             except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
+                # A binary that is absent, or that cannot answer for itself, is
+                # the tool check's problem; refuse_compromised_release only
+                # judges a version it can actually read.
                 missing_tools.append(tool)
+                continue
+
+            refuse_compromised_release(
+                tool, (completed.stdout or '') + (completed.stderr or '')
+            )
         
         return missing_tools
     
