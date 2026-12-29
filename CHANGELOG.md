@@ -6,6 +6,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The AI pass now knows which Compose service a finding belongs to.** Package
+  vulnerabilities and Dockerfile findings were sent to the model without their
+  service, and Dockerfile line numbers without their file. Only the file name is
+  sent, never its folder. `PROMPT_VERSION` is now 4. (#516)
+
 - **Exploit chains no longer treat a port bound to `[::1]` as public.** A
   database published as `[::1]:5432:5432` was reported as reachable from any
   host, although the IPv6 loopback address only accepts connections from the
