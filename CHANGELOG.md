@@ -27,6 +27,12 @@ All notable changes to DockSec are documented in this file.
   service, and Dockerfile line numbers without their file. Only the file name is
   sent, never its folder. `PROMPT_VERSION` is now 4. (#516)
 
+- **`docksec install-skill` no longer deletes your own text.** Updating the
+  `## DockSec` section of `AGENTS.md`, `GEMINI.md` or
+  `.github/copilot-instructions.md` also removed a `#` section after it, and
+  replaced sections with a similar heading, such as `## DockSec exceptions`.
+  (#553)
+
 - **DockSec no longer fails to start from a read-only working directory.** It
   created a `results` folder in the current directory on every run, even with
   `--output-dir`, so a scan in a container with the code mounted read-only
