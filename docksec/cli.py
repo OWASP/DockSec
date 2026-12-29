@@ -1107,8 +1107,11 @@ def _load_compose_topology(compose_path):
     try:
         from ruamel.yaml import YAML
 
+        from docksec.compose_scanner import expand_compose_defaults
+
         with open(compose_path, "r", encoding="utf-8") as handle:
-            return YAML(typ="safe").load(handle)
+            text = handle.read()
+        return YAML(typ="safe").load(expand_compose_defaults(text))
     except Exception as exc:  # noqa: BLE001 - topology is optional context
         from docksec.utils import get_custom_logger
         get_custom_logger(__name__).debug(f"Could not parse compose topology: {exc}")

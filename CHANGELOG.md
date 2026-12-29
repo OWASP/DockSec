@@ -11,6 +11,12 @@ All notable changes to DockSec are documented in this file.
   service, and Dockerfile line numbers without their file. Only the file name is
   sent, never its folder. `PROMPT_VERSION` is now 4. (#516)
 
+- **DockSec no longer fails to start from a read-only working directory.** It
+  created a `results` folder in the current directory on every run, even with
+  `--output-dir`, so a scan in a container with the code mounted read-only
+  ended with "Read-only file system: '/work/results'". Reports are written to
+  `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
+
 - **Exploit chains no longer treat a port bound to `[::1]` as public.** A
   database published as `[::1]:5432:5432` was reported as reachable from any
   host, although the IPv6 loopback address only accepts connections from the
