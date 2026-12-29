@@ -380,6 +380,62 @@ class TestAptNoRecommends(unittest.TestCase):
         self.assertIsNone(description)
         self.assertEqual(result[0].count("--no-install-recommends"), 1)
 
+    def test_non_run_lines_and_heredocs_are_left_alone(self):
+        cases = {
+            "comment": "FROM debian:12\n# apt-get install -y curl\n",
+            "env": 'FROM debian:12\nENV NOTE="run apt-get install -y curl"\n',
+            "label": 'FROM debian:12\nLABEL hint="apt-get install -y curl"\n',
+            "heredoc": (
+                "FROM debian:12\n"
+                "RUN cat <<EOF > /notes.txt\n"
+                "apt-get install -y curl\n"
+                "EOF\n"
+            ),
+        }
+        for name, content in cases.items():
+            with self.subTest(name):
+                lines = content.splitlines(keepends=True)
+                result, description = autofix._apt_no_recommends(lines)
+                self.assertEqual(result, lines)
+                self.assertIsNone(description)
+
+    def test_flag_on_continuation_line_is_not_duplicated(self):
+        lines = [
+            "FROM debian:12\n",
+            "RUN apt-get update && apt-get install \\\n",
+            "    --no-install-recommends \\\n",
+            "    -y curl\n",
+        ]
+        result, description = autofix._apt_no_recommends(lines)
+        self.assertEqual(result, lines)
+        self.assertIsNone(description)
+
+    def test_multiline_run_edits_command_not_comment(self):
+        lines = [
+            "FROM debian:12\n",
+            "RUN apt-get update && \\\n",
+            "    # consider --no-install-recommends later\n",
+            "    apt-get install -y curl\n",
+        ]
+        expected = [
+            "FROM debian:12\n",
+            "RUN apt-get update && \\\n",
+            "    # consider --no-install-recommends later\n",
+            "    apt-get install --no-install-recommends -y curl\n",
+        ]
+        result, description = autofix._apt_no_recommends(lines)
+        self.assertEqual(result, expected)
+        self.assertEqual(description, "added --no-install-recommends on line(s) 4")
+
+    def test_unclosed_heredoc_is_listed_for_review(self):
+        content = "FROM debian:12\nRUN <<EOF\napt-get install -y curl\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS029"]))
+            self.assertEqual(Path(path).read_text(), content)
+            self.assertEqual(result.applied, [])
+            self.assertIn("never closed", result.skipped[0]["reason"])
+
 
 class TestAddToCopy(unittest.TestCase):
     """ADD has behaviour COPY does not replicate, so only local paths convert."""
