@@ -4,13 +4,17 @@ Together these turn "here is a severity table" into "here is what to run, and
 here is what I could not check".
 """
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from docksec import completeness as completeness_mod
 from docksec.remediation import (
     _best_fixed_version,
+    _service_from_target,
     _upgrade_command,
     build_plan,
+    suggest_base_image_pin,
 )
 
 
@@ -418,6 +422,63 @@ class TestCompleteness(unittest.TestCase):
         self.assertIn("rule-based", note)
         self.assertIn("Dockerfile", note)
         self.assertIn("firewalls", note)
+
+
+class TestServiceFromTarget(unittest.TestCase):
+    def test_extracts_service_with_colons_in_path(self):
+        cases = {
+            "compose.yml:db:4": "db",
+            "/repo/docker-compose.yml:web:12": "web",
+            r"C:\repo\docker-compose.yml:web:12": "web",
+            "/repo/dir:1/compose.yml:api:5": "api",
+            "compose.yml:db": None,
+            "": None,
+        }
+        for target, expected in cases.items():
+            with self.subTest(target=target):
+                self.assertEqual(_service_from_target(target), expected)
+
+
+class TestSuggestBaseImagePin(unittest.TestCase):
+    def _suggest(self, content):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_text(content, encoding="utf-8")
+            return suggest_base_image_pin(str(path))
+
+    def test_mutable_and_untagged_images_return_suggestion(self):
+        cases = {
+            "FROM python:latest\n": "FROM python:<explicit-version>",
+            "FROM --platform=linux/amd64 python:latest\n": "FROM python:<explicit-version>",
+            "FROM python\n": "FROM python:<explicit-version>",
+            "FROM localhost:5000/app\n": "FROM localhost:5000/app:<explicit-version>",
+            "FROM localhost:5000/app:LATEST\n": "FROM localhost:5000/app:<explicit-version>",
+            "ARG BASE=python\nFROM --platform=$BUILDPLATFORM ${BASE}:latest\n": (
+                "FROM python:<explicit-version>"
+            ),
+            "FROM alpine:3.20 AS build\nFROM python:latest\n": "FROM python:<explicit-version>",
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                suggestion = self._suggest(content)
+                self.assertIsNotNone(suggestion)
+                self.assertTrue(suggestion.startswith(expected))
+
+    def test_pinned_and_digest_images_return_none(self):
+        cases = (
+            "FROM python:3.12\n",
+            "FROM --platform=linux/amd64 python:3.12\n",
+            "FROM python@sha256:0123456789abcdef\n",
+            "FROM python:latest@sha256:0123456789abcdef\n",
+            "FROM localhost:5000/app:1.0\n",
+            "FROM scratch\n",
+        )
+        for content in cases:
+            with self.subTest(content=content):
+                self.assertIsNone(self._suggest(content))
+
+    def test_unclosed_heredoc_returns_none(self):
+        self.assertIsNone(self._suggest("FROM python:3.12\nRUN <<EOF\nhello\n"))
 
 
 if __name__ == "__main__":

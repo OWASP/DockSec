@@ -17,6 +17,7 @@ from typing import Dict, List, Optional
 
 from docksec.enums import Severity
 from docksec.epss import priority_rank
+from docksec.provenance import DockerfileError, find_base_images
 
 # Dockerfile rules with a deterministic edit. Maps a rule ID to a short
 # instruction and, where the change is mechanical enough to apply
@@ -345,38 +346,39 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
 def _service_from_target(target) -> Optional[str]:
     """Extract the service name from a compose finding's target.
 
-    Compose findings encode location as ``file:service:line``.
+    Compose findings encode location as ``file:service:line``. Splitting from
+    the right preserves colons in Windows drive letters or directory names.
     """
     if not target:
         return None
-    parts = str(target).split(":")
-    return parts[1] if len(parts) >= 3 else None
+    parts = str(target).rsplit(":", 2)
+    return parts[1] if len(parts) == 3 else None
 
 
 def suggest_base_image_pin(dockerfile_path: str) -> Optional[str]:
     """Read the Dockerfile and suggest a concrete FROM replacement.
 
-    Only returns something when the base image genuinely uses a mutable tag, so
-    the suggestion is never speculative.
+    Only returns something when a base image genuinely uses a mutable tag, so
+    the suggestion is never speculative. Digest-pinned images and images with
+    explicit non-``latest`` tags are skipped.
     """
     try:
         with open(dockerfile_path, "r", encoding="utf-8", errors="ignore") as handle:
             content = handle.read()
-    except OSError:
+        images = find_base_images(content)
+    except (OSError, DockerfileError):
         return None
 
-    match = re.search(
-        r"^\s*FROM\s+(?P<image>[^\s:@]+)(?::(?P<tag>[^\s@]+))?",
-        content, re.MULTILINE | re.IGNORECASE,
-    )
-    if not match:
-        return None
-
-    image = match.group("image")
-    tag = match.group("tag")
-    if tag and tag != "latest":
-        return None
-    return (
-        f"FROM {image}:<explicit-version>   "
-        f"# replace '{image}{':' + tag if tag else ''}' with a pinned tag or digest"
-    )
+    for _, _, image in images:
+        if not image or "@" in image:
+            continue
+        prefix, sep, name = image.rpartition("/")
+        repo, _, tag = name.partition(":")
+        if tag and tag.lower() != "latest":
+            continue
+        base = f"{prefix}{sep}{repo}"
+        return (
+            f"FROM {base}:<explicit-version>   "
+            f"# replace '{image}' with a pinned tag or digest"
+        )
+    return None
