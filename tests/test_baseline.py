@@ -654,6 +654,98 @@ class TestProvenanceBaseline(unittest.TestCase):
         )
         self.assertEqual(compose_results["json_data"], [])
 
+    def test_two_provenance_findings_same_repo_different_tags_preserve_count(self):
+        first = {
+            "VulnerabilityID": "image-unsigned",
+            "Target": "ghcr.io/acme/api:42",
+            "PkgName": "ghcr.io/acme/api",
+            "Severity": "MEDIUM",
+            "Source": "cosign",
+        }
+        second = {**first, "Target": "ghcr.io/acme/api:43"}
+        third = {**first, "Target": "ghcr.io/acme/api:44"}
+
+        with tempfile.TemporaryDirectory() as d:
+            one_path = os.path.join(d, "one.json")
+            baseline.save_baseline(one_path, {"json_data": [first]})
+            loaded_one = baseline.load_baseline(one_path)
+            # One baselined entry accepts one match; the second is reported as new.
+            self.assertEqual(
+                len(baseline.new_findings({"json_data": [first, second]}, loaded_one)),
+                1,
+            )
+
+            # An old v3 baseline with two entries for different tags of the same repo
+            # normalizes both to the same fingerprint with multiplicity 2.
+            two_path = os.path.join(d, "two.json")
+            with open(two_path, "w") as f:
+                json.dump(
+                    {
+                        "version": 3,
+                        "fingerprints": [
+                            "image-unsigned|ghcr.io/acme/api:42|ghcr.io/acme/api|MEDIUM",
+                            "image-unsigned|ghcr.io/acme/api:43|ghcr.io/acme/api|MEDIUM",
+                        ],
+                    },
+                    f,
+                )
+            loaded_two = baseline.load_baseline(two_path)
+            self.assertEqual(
+                baseline.new_findings({"json_data": [first, second]}, loaded_two),
+                [],
+            )
+            self.assertEqual(
+                len(baseline.new_findings({"json_data": [first, second, third]}, loaded_two)),
+                1,
+            )
+
+    def test_verify_images_falls_back_to_realpath_when_dockerfile_path_missing(self):
+        from types import SimpleNamespace
+        from docksec import cli, provenance
+
+        check = provenance.ImageCheck(
+            image="python:3.12",
+            status=provenance.UNSIGNED,
+            line=1,
+        )
+        fake_out = SimpleNamespace(
+            section=lambda *a, **k: None,
+            success=lambda *a, **k: None,
+            info=lambda *a, **k: None,
+            warn=lambda *a, **k: None,
+        )
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.realpath(d)
+            dockerfile = os.path.join(root, "Dockerfile")
+            with open(dockerfile, "w") as f:
+                f.write("FROM python:3.12\n")
+            baseline_path = os.path.join(root, ".docksec-baseline.json")
+            args = SimpleNamespace(
+                compose=None,
+                image_only=False,
+                dockerfile="./Dockerfile",
+                image=None,
+                offline=True,
+            )
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                first_results = {"json_data": []}
+                with patch("docksec.provenance.check_images", return_value=[check]):
+                    cli._verify_images(fake_out, args, [], first_results)
+                self.assertEqual(len(first_results["json_data"]), 1)
+                self.assertEqual(first_results["json_data"][0]["Target"], dockerfile)
+                self.assertEqual(first_results["json_data"][0]["Line"], 1)
+
+                baseline.save_baseline(baseline_path, first_results)
+                second_results = {"json_data": []}
+                with patch("docksec.provenance.check_images", return_value=[check]):
+                    cli._verify_images(fake_out, args, [], second_results)
+                loaded = baseline.load_baseline(baseline_path)
+                self.assertEqual(baseline.new_findings(second_results, loaded), [])
+            finally:
+                os.chdir(prev_cwd)
+
 
 if __name__ == '__main__':
     unittest.main()
