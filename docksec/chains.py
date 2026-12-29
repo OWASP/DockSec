@@ -58,28 +58,39 @@ LOCAL_ADDRESSES = {"127.0.0.1", "localhost", "::1"}
 
 
 def _parse_port(entry) -> tuple:
-    """Return (host_ip, published_port) for a compose port entry."""
+    """Return (host_ip, published_port, target_port) for a compose port entry."""
     if isinstance(entry, dict):
-        published = entry.get("published") or entry.get("target")
+        published = entry.get("published")
+        target = entry.get("target")
         try:
-            return entry.get("host_ip"), int(str(published))
+            published = int(str(published)) if published is not None else None
         except (TypeError, ValueError):
-            return entry.get("host_ip"), None
+            published = None
+        try:
+            target = int(str(target)) if target is not None else None
+        except (TypeError, ValueError):
+            target = None
+        return entry.get("host_ip"), published, target
 
     text = str(entry).split("/")[0]
     parts = text.rsplit(":", 2)
-    host_ip, published = None, None
+    host_ip, published, target = None, None, None
     if len(parts) == 3:
-        # An IPv6 host IP is written in brackets here: "[::1]:5432:5432".
-        host_ip, published = parts[0].strip("[]"), parts[1]
+        # An IPv6 host IP is written in brackets here: "[::1]:15432:5432".
+        host_ip, published, target = parts[0].strip("[]"), parts[1], parts[2]
     elif len(parts) == 2:
-        published = parts[0]
+        published, target = parts[0], parts[1]
     else:
-        published = parts[0]
+        target = parts[0]
     try:
-        return host_ip, int(str(published))
+        published = int(str(published)) if published is not None else None
     except (TypeError, ValueError):
-        return host_ip, None
+        published = None
+    try:
+        target = int(str(target)) if target is not None else None
+    except (TypeError, ValueError):
+        target = None
+    return host_ip, published, target
 
 
 def _service_networks(config: Dict) -> List[str]:
@@ -179,8 +190,8 @@ def _is_internet_facing(config: Dict) -> bool:
     if config.get("network_mode") == "host":
         return True
     for entry in config.get("ports") or []:
-        host_ip, _ = _parse_port(entry)
-        if host_ip is None or str(host_ip) not in LOCAL_ADDRESSES:
+        host_ip, _, _ = _parse_port(entry)
+        if host_ip is None or str(host_ip).strip("[]") not in LOCAL_ADDRESSES:
             return True
     return False
 
@@ -305,12 +316,14 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             continue
         exposed_sensitive = []
         for entry in config.get("ports") or []:
-            host_ip, port = _parse_port(entry)
-            if port in SENSITIVE_SERVICE_PORTS:
-                bound_locally = host_ip and str(host_ip) in LOCAL_ADDRESSES
+            host_ip, published, target = _parse_port(entry)
+            service_port = target if target in SENSITIVE_SERVICE_PORTS else published
+            if service_port in SENSITIVE_SERVICE_PORTS:
+                bound_locally = host_ip and str(host_ip).strip("[]") in LOCAL_ADDRESSES
                 exposed_sensitive.append({
-                    "port": port,
-                    "service_type": SENSITIVE_SERVICE_PORTS[port],
+                    "port": service_port,
+                    "published": published or service_port,
+                    "service_type": SENSITIVE_SERVICE_PORTS[service_port],
                     "public": not bound_locally,
                 })
         volumes = config.get("volumes")
@@ -349,7 +362,8 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                     Severity.CRITICAL.value,
                     [name],
                     ["compose-port-bound-all-interfaces", "compose-plaintext-secret-env"],
-                    f"Port {port['port']} is published with no host IP, so it binds "
+                    f"Port {port['published']} (container port {port['port']}) is "
+                    f"published with no host IP, so it binds "
                     f"0.0.0.0 and accepts connections from outside the host. The "
                     f"credential in {', '.join(data['credentials'])} is committed "
                     f"alongside it, so anyone who can read the repository can "

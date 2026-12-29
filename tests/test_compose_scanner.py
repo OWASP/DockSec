@@ -974,3 +974,41 @@ def test_variable_default_image_is_scanned(tmp_path, mocker):
     assert results["failed_services"] == []
     assert scanner_class.call_args.kwargs["image_name"] == "postgres:16"
 
+
+
+@pytest.mark.parametrize("port_entry", [
+    "15432:5432",
+    {"target": 5432, "published": "15432", "protocol": "tcp"},
+])
+def test_custom_host_port_still_flags_container_service_port(tmp_path, port_entry):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:16\n"
+        "    ports:\n"
+        f'      - {json.dumps(port_entry) if isinstance(port_entry, dict) else json.dumps(port_entry)}\n'
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    findings = [
+        f for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-port-bound-all-interfaces"
+    ]
+    assert len(findings) == 1
+    assert "PostgreSQL" in findings[0]["Description"]
+    assert "5432" in findings[0]["Description"]
+
+
+def test_custom_host_port_on_localhost_is_not_flagged(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:16\n"
+        "    ports:\n"
+        '      - "127.0.0.1:15432:5432"\n'
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    assert "compose-port-bound-all-interfaces" not in [f["VulnerabilityID"] for f in scanner.scan()]

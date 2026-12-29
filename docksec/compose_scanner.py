@@ -350,33 +350,40 @@ class ComposeScanner:
 
     @staticmethod
     def _parse_port_entry(port) -> tuple:
-        """Normalize a compose port entry to (host_ip, published_port).
+        """Normalize a compose port entry to (host_ip, published_port, target_port).
 
         Handles short syntax ("8080", "8080:80", "127.0.0.1:8080:80", with
         optional /protocol suffix) and long syntax dicts. host_ip is None when
         the entry binds all interfaces; published_port is None when it cannot
-        be determined (e.g. port ranges).
+        be determined (e.g. port ranges). target_port is the container port,
+        which identifies the service even when the host port is custom.
         """
         host_ip = None
         published = None
+        target = None
         if isinstance(port, dict):
             host_ip = port.get('host_ip')
-            published = port.get('published') or port.get('target')
+            published = port.get('published')
+            target = port.get('target')
         else:
             port_str = str(port).split('/')[0]
             parts = port_str.rsplit(':', 2)
             if len(parts) == 3:
-                host_ip, published = parts[0], parts[1]
+                host_ip, published, target = parts[0], parts[1], parts[2]
             elif len(parts) == 2:
-                published = parts[0]
+                published, target = parts[0], parts[1]
             else:
                 # Bare container port: published to a host port on 0.0.0.0.
-                published = parts[0]
+                target = parts[0]
         try:
-            published = int(str(published))
+            published = int(str(published)) if published is not None else None
         except (TypeError, ValueError):
             published = None
-        return host_ip, published
+        try:
+            target = int(str(target)) if target is not None else None
+        except (TypeError, ValueError):
+            target = None
+        return host_ip, published, target
 
     def _check_port_bound_all_interfaces(self, service: str, config: dict, default_line: int):
         ports = config.get('ports', [])
@@ -384,16 +391,21 @@ class ComposeScanner:
             return
         local_ips = {'127.0.0.1', 'localhost', '::1'}
         for port in ports:
-            host_ip, published = self._parse_port_entry(port)
+            host_ip, published, target = self._parse_port_entry(port)
             if host_ip and str(host_ip).strip('[]') in local_ips:
                 continue
-            if published in self.SENSITIVE_PORTS:
-                service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
+            service_port = target if target in self.SENSITIVE_PORTS else published
+            # An unresolved variable in the host port means the binding is unknown.
+            if isinstance(port, str) and "${" in port.split("/")[0].rsplit(":", 2)[0]:
+                continue
+            if service_port in self.SENSITIVE_PORTS:
+                service_type = SENSITIVE_SERVICE_PORTS.get(service_port, "sensitive service")
                 self._add_finding(
                     "compose-port-bound-all-interfaces", Severity.HIGH, "Sensitive Port Bound to All Interfaces",
-                    f"Port {published} ({service_type}) is published with no host IP, binding 0.0.0.0.",
+                    f"Port {published or service_port} ({service_type}, container port {service_port}) "
+                    f"is published with no host IP, binding 0.0.0.0.",
                     "Bind to 127.0.0.1, or use expose for internal-only traffic.",
-                    service, self._get_line(ports, default_line), str(published)
+                    service, self._get_line(ports, default_line), str(published or service_port)
                 )
 
     @staticmethod

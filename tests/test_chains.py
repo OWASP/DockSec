@@ -845,3 +845,27 @@ class TestPlaintextUrlCredentials(unittest.TestCase):
                     worker={"image": "worker:1", "environment": {"DATABASE_URL": url}},
                     db={"image": "postgres:16", **db},
                 ), [("chain-lateral-to-datastore", ["web", "db"])])
+
+    def test_custom_host_port_keeps_exposed_datastore_chain(self):
+        found = chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": ["15432:5432"],
+                "environment": {"POSTGRES_PASSWORD": "hunter2"},
+            },
+        }))
+        self.assertEqual(
+            [(c["chain_id"], c["severity"]) for c in found],
+            [("chain-exposed-credentialed-datastore", "CRITICAL")],
+        )
+        self.assertIn("15432", found[0]["narrative"])
+        self.assertNotIn("hunter2", str(found[0]))
+
+    def test_custom_host_port_on_localhost_has_no_public_chain(self):
+        self.assertEqual(chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": ["127.0.0.1:15432:5432"],
+                "environment": {"POSTGRES_PASSWORD": "hunter2"},
+            },
+        })), [])
