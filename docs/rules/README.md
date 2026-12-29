@@ -1,6 +1,6 @@
 # Rule reference
 
-[Compose rules](#compose-rules) · [Image signature rules](#image-signature-rules)
+[Compose rules](#compose-rules) · [Dockerfile rules](#dockerfile-rules) · [Image signature rules](#image-signature-rules)
 
 ## Compose rules
 
@@ -41,6 +41,9 @@ Hadolint and Trivy report most Dockerfile issues under their own IDs. These are 
 | Rule | Severity | Catches |
 | --- | --- | --- |
 | [`DOCKSEC-EOL-BASE`](docksec-eol-base.md) | HIGH | A base image runs a release past its end of life (MEDIUM within 90 days of it). |
+| [`dockerfile-model-api-credential`](dockerfile-model-api-credential.md) | HIGH | `ENV` or `ARG` sets `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` to a literal value. Deduplicated against Trivy secret findings (such as `DS031`) on the same line. |
+| [`dockerfile-pickle-model-file`](dockerfile-pickle-model-file.md) | MEDIUM | `COPY` or `ADD` copies `*.pt`, `*.pth`, `*.pkl`, `*.pickle`, `*.joblib`, or `*.bin` under a model directory. |
+| [`dockerfile-unverified-model-download`](dockerfile-unverified-model-download.md) | MEDIUM | `RUN` fetches from `huggingface.co`, `*.hf.co`, or model URLs via `curl`, `wget`, or `huggingface-cli` without a pinned revision or checksum. |
 
 ## Image signature rules
 

@@ -73,6 +73,14 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
+- **Static Dockerfile checks for AI model-serving images.** Adds three rules in
+  `docksec/findings.py` with remediation entries, rule reference pages under
+  `docs/rules/`, and an insecure/hardened example pair under
+  `examples/dockerfile/`: `dockerfile-pickle-model-file` (MEDIUM),
+  `dockerfile-unverified-model-download` (MEDIUM), and
+  `dockerfile-model-api-credential` (HIGH, deduplicated against Trivy `DS031`
+  on the same line). (#282)
+
 - **The website now has a page for each Docker Compose rule and a rules index.**
   Each page says what the rule checks, why it matters, shows an example and how
   to fix it. The examples page links to the index. (#344)

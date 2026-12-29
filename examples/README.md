@@ -23,6 +23,14 @@ docksec examples/dockerfile/Dockerfile.node-insecure --scan-only
 | `Dockerfile.java-hardened` | none | - |
 | `Dockerfile.golang-multistage` | 1 LOW | DS026 |
 | `Dockerfile.buildkit-secrets` | none | - |
+| `Dockerfile.ai-insecure` | 2 HIGH, 4 MEDIUM (AI rules only) | `dockerfile-model-api-credential`, `dockerfile-pickle-model-file`, `dockerfile-unverified-model-download` |
+| `Dockerfile.ai-hardened` | none | - |
+
+The `Dockerfile.ai-insecure` row lists the static AI rule findings only
+(1 `ARG` credential, 1 `ENV` credential deduplicated against Trivy `DS031`,
+2 pickle model copies, and 2 unverified downloads); run
+`docksec examples/dockerfile/Dockerfile.ai-insecure --scan-only` with Trivy and
+Hadolint installed to see any additional general Dockerfile findings.
 
 Two of these are worth a second look:
 
