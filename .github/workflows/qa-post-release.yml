@@ -74,19 +74,20 @@ jobs:
             exit 1
           fi
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: '3.13'
+          python-version: '3.12'
+          enable-cache: true
 
       - name: Wait for the release on PyPI and install it
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          python -m venv "$RUNNER_TEMP/published"
+          uv venv "$RUNNER_TEMP/published"
           for attempt in $(seq 1 30); do
-            if "$RUNNER_TEMP/published/bin/pip" install --quiet "docksec==${VERSION}"; then
+            if uv pip install --python "$RUNNER_TEMP/published/bin/python" --quiet "docksec==${VERSION}"; then
               exit 0
             fi
             echo "docksec==${VERSION} is not installable yet (attempt ${attempt}); waiting"
@@ -97,8 +98,8 @@ jobs:
 
       - name: Install the test tools and the pinned scanners
         run: |
-          python -m pip install --upgrade pip
-          pip install -r qa/requirements.txt
+          uv venv "$RUNNER_TEMP/qa-tools"
+          uv pip install --python "$RUNNER_TEMP/qa-tools/bin/python" --require-hashes --no-deps -r qa/requirements.txt
           "$RUNNER_TEMP/published/bin/python" -m docksec.setup_external_tools
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
@@ -123,7 +124,7 @@ jobs:
           DOCKSEC_QA_SPEC: docksec==${{ steps.version.outputs.version }}
           DOCKSEC_QA_EXPECT_VERSION: ${{ steps.version.outputs.version }}
           DOCKSEC_QA_IMAGE_UNDER_TEST: ghcr.io/owasp/docksec:${{ steps.version.outputs.version }}
-        run: python qa/run_qa.py --out qa-results
+        run: "$RUNNER_TEMP/qa-tools/bin/python" qa/run_qa.py --out qa-results
 
       - name: Show the summary
         if: always()

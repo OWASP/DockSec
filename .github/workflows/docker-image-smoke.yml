@@ -18,6 +18,7 @@ on:
       - 'action.yml'
       - 'docksec/**'
       - 'pyproject.toml'
+      - 'uv.lock'
       - '.github/workflows/docker-image-smoke.yml'
   pull_request:
     branches: [ main ]
@@ -28,6 +29,7 @@ on:
       - 'action.yml'
       - 'docksec/**'
       - 'pyproject.toml'
+      - 'uv.lock'
       - '.github/workflows/docker-image-smoke.yml'
   workflow_dispatch:
 

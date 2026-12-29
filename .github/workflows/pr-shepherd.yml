@@ -73,7 +73,7 @@ jobs:
           BOT_TOKEN: ${{ steps.app-token.outputs.token }}
           MAINTAINER: advaitpatel
           # Keep in step with the required checks in main's branch protection.
-          REQUIRED_CHECKS: build-and-test (3.12),build-and-test (3.13)
+          REQUIRED_CHECKS: build-and-test (3.12)
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           args=()
@@ -85,7 +85,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BOT_TOKEN: ${{ steps.app-token.outputs.token }}
           # Keep in step with the required checks in main's branch protection.
-          REQUIRED_CHECKS: build-and-test (3.12),build-and-test (3.13)
+          REQUIRED_CHECKS: build-and-test (3.12)
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           args=()

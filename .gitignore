@@ -130,14 +130,26 @@ celerybeat.pid
 # SageMath parsed files
 *.sage.py
 
-# Environments
+# Environments and local secrets
 .env
-.venv
+.env.*
+!.env.example
+.venv/
 env/
 venv/
 ENV/
 env.bak/
 venv.bak/
+.uv-cache/
+
+# Private keys, certificates, and credential files
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+.netrc
 
 # Spyder project settings
 .spyderproject
@@ -176,7 +188,17 @@ cython_debug/
 # PyPI configuration file
 .pypirc
 testfiles/1/Dockerfile
+
+# Local DockSec scan outputs, caches, and autofix backups
 results/
+docksec_results/
+self-scan-results/
+qa-results/
+smoke-workspace/
+verify-workspace/
+.docksec_eol_cache.json
+/*.sarif
+*.bak
 
 # Private code review and improvement tracking (not for public repository)
 CODE_REVIEW_AND_IMPROVEMENTS.md
@@ -193,8 +215,14 @@ CLI_TESTING_GUIDE.md
 PRIORITY_2_IMPLEMENTATION_SUMMARY.md
 SESSION_SUMMARY.md
 
-# Cursor AI configuration files (local development settings)
+# Local AI assistant configuration and context (not for public repository)
+.claude/
+.cursor/
+.cursorrules
 .cursorignore
+.codex/
+.windsurfrules
+.aider*
 CURSOR_CONFIGURATION.md
 
 # Internal/maintainer documentation (not for public repository)

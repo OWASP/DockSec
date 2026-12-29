@@ -1,4 +1,7 @@
-FROM python:3.12-slim
+FROM python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+
+# Copy pinned uv binary from the official multi-arch image for hash-verified installs.
+COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /usr/local/bin/uv
 
 # Pinned tool versions. Unpinned installs make the image non-reproducible and
 # let an upstream release change scan results without a DockSec change.
@@ -52,9 +55,12 @@ RUN trivy --version && hadolint --version
 WORKDIR /src
 COPY . .
 
-# Install DockSec with the AI extra: the image backs the GitHub Action, which
-# exposes AI analysis inputs, so a scan-only install would make those inputs fail.
-RUN pip install --no-cache-dir ".[ai]"
+# Install DockSec with the AI extra from uv.lock: every dependency is pinned
+# to an exact version and verified against its SHA-256 hash.
+RUN uv export --locked --no-dev --extra ai --no-emit-project --format requirements.txt -o /tmp/requirements.txt \
+    && uv pip install --system --no-cache --require-hashes --no-deps -r /tmp/requirements.txt \
+    && uv pip install --system --no-cache --no-deps . \
+    && rm -f /tmp/requirements.txt
 
 # Fail the build if the CLI itself is not importable and runnable.
 RUN docksec --version

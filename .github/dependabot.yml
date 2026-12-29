@@ -1,16 +1,15 @@
 version: 2
 
 updates:
-  # Python dependencies
-  - package-ecosystem: "pip"
+  # Python dependencies (managed by uv with uv.lock)
+  - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"
       time: "06:00"
-    # Only touch a requirement when the new version falls outside its range.
-    # Raising a minimum with no fix behind it only narrows what users can install.
-    versioning-strategy: increase-if-necessary
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 10
     reviewers:
       - "advaitpatel"
@@ -39,6 +38,8 @@ updates:
       interval: "weekly"
       day: "monday"
       time: "06:00"
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 5
     reviewers:
       - "advaitpatel"
@@ -64,6 +65,8 @@ updates:
       interval: "weekly"
       day: "monday"
       time: "06:00"
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 0
     labels:
       - "dependencies"
@@ -84,6 +87,8 @@ updates:
       interval: "weekly"
       day: "monday"
       time: "06:00"
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 2
     labels:
       - "dependencies"

@@ -49,6 +49,7 @@ dependencies:
       - any-glob-to-any-file:
           - requirements.txt
           - pyproject.toml
+          - uv.lock
 
 tests:
   - changed-files:

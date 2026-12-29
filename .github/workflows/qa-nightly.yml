@@ -28,20 +28,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: '3.13'
+          python-version: '3.12'
+          enable-cache: true
 
       - name: Install DockSec and the test tools
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          pip install -r qa/requirements.txt
+          uv sync --locked --extra dev
+          echo "${PWD}/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Install the pinned scanners
         run: |
-          python -m docksec.setup_external_tools
+          uv run --locked python -m docksec.setup_external_tools
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Find the latest release to compare against
@@ -57,7 +57,7 @@ jobs:
         env:
           DOCKSEC_QA_REQUIRE_SCHEMAS: '1'
           DOCKSEC_QA_COMPARE_WITH: docksec==${{ steps.previous.outputs.version }}
-        run: python qa/run_qa.py --out qa-results
+        run: uv run --locked python qa/run_qa.py --out qa-results
 
       - name: Show the summary
         if: always()
