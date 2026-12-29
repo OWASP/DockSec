@@ -4,6 +4,8 @@
 import csv
 import json
 import os
+import re
+import zlib
 
 import pytest
 
@@ -446,9 +448,9 @@ def test_html_renders_vulnerabilities_table_and_truncation(tmp_path):
     assert "Total vulnerabilities:</strong> 60" in content
     assert "Showing 50 of 60 vulnerabilities" in content
     assert "CVE-2024-1000" in content
-    assert "CVE-2024-1049" in content
-    # The 51st vulnerability (index 50, id 1050) should not appear in the table
-    assert "CVE-2024-1050" not in content
+    # All 30 CRITICAL findings are listed, so the 10 left out are HIGH.
+    assert "CVE-2024-1058" in content
+    assert "CVE-2024-1059" not in content
 
 
 def test_html_empty_vulnerabilities_renders_success_state(tmp_path):
@@ -977,3 +979,29 @@ def test_spdx_report_rejects_invalid_json(tmp_path):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
     assert rg.generate_spdx_report("not json {", tool_version="1.0") == ""
     assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.parametrize("report", ["html", "markdown", "pdf"])
+def test_short_reports_list_the_most_urgent_findings_first(tmp_path, report):
+    # Trivy orders by package name, so the worst findings can come last.
+    vulns = [
+        {"VulnerabilityID": f"CVE-2024-{1000 + i}", "Severity": "HIGH", "PkgName": "apt"}
+        for i in range(60)
+    ]
+    vulns.append({"VulnerabilityID": "CVE-2024-2000", "Severity": "CRITICAL", "PkgName": "zlib"})
+    vulns.append(
+        {"VulnerabilityID": "CVE-2024-3000", "Severity": "LOW", "PkgName": "zstd", "KEV": True}
+    )
+    scan_order = list(vulns)
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+
+    with open(getattr(rg, f"generate_{report}_report")(make_results(vulns)), "rb") as f:
+        content = f.read()
+    if report == "pdf":
+        streams = re.findall(rb"stream\n(.*?)\nendstream", content, re.DOTALL)
+        content = b"".join(zlib.decompress(s) for s in streams if s[:1] == b"x")
+
+    found = re.findall(rb"CVE-2024-\d+", content)
+    assert found[:3] == [b"CVE-2024-3000", b"CVE-2024-2000", b"CVE-2024-1000"]
+    # JSON, CSV and SARIF list everything and keep the scan order.
+    assert vulns == scan_order

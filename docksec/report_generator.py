@@ -23,6 +23,7 @@ from typing import Dict, List, Optional
 
 from docksec import output
 from docksec.config import RESULTS_DIR, TEMPLATES_DIR
+from docksec.enums import Severity
 from docksec.score_calculator import SCORE_VERSION
 from docksec.utils import get_custom_logger
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -750,7 +751,7 @@ class ReportGenerator:
 
             # Vulnerability summary
             pdf.add_section_header("Vulnerability Summary")
-            vulnerabilities = results.get("json_data", [])
+            vulnerabilities = self._most_urgent_first(results.get("json_data", []))
             unrated_note = self._unrated_note(results)
 
             pdf.set_font("helvetica", "", 10)
@@ -859,7 +860,7 @@ class ReportGenerator:
         logger.info(f"Generating HTML report: {output_file}")
 
         try:
-            vulnerabilities = results.get("json_data", [])
+            vulnerabilities = self._most_urgent_first(results.get("json_data", []))
             scan_mode = results.get("scan_mode", "full")
             severity_counts = self._count_by_severity(vulnerabilities)
 
@@ -917,7 +918,7 @@ class ReportGenerator:
         logger.info(f"Generating Markdown report: {output_file}")
 
         try:
-            vulnerabilities = results.get("json_data", [])
+            vulnerabilities = self._most_urgent_first(results.get("json_data", []))
             scan_mode = results.get("scan_mode", "full")
             severity_counts = self._count_by_severity(vulnerabilities)
 
@@ -1064,6 +1065,19 @@ class ReportGenerator:
         gaps = (results.get("completeness") or {}).get("gaps", [])
         return next((gap["message"] for gap in gaps
                      if gap["code"] == "NO_SEVERITY_RATING"), "")
+
+    @staticmethod
+    def _most_urgent_first(vulnerabilities: List[Dict]) -> List[Dict]:
+        """
+        Order findings for the reports that list only the first ones.
+
+        Known-exploited findings come first, then the most severe. Findings
+        that tie keep the scan order. The input list is not changed.
+        """
+        return sorted(
+            vulnerabilities,
+            key=lambda v: (not v.get("KEV"), -Severity.rank(v.get("Severity"))),
+        )
 
     def _count_by_severity(self, vulnerabilities: List[Dict]) -> Dict[str, int]:
         """
