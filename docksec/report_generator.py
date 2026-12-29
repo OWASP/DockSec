@@ -968,6 +968,18 @@ class ReportGenerator:
                     f"**Total vulnerabilities:** {len(vulnerabilities)}"
                 )
                 lines.append("")
+                suppressed = results.get("suppressed_count")
+                if suppressed:
+                    ignore_file = self._escape_markdown(
+                        str(results.get("ignore_file", ""))
+                    )
+                    lines.extend(
+                        [
+                            f"> **Waived:** {suppressed} triaged finding(s) "
+                            f"suppressed via ignore file `{ignore_file}`",
+                            "",
+                        ]
+                    )
                 lines.append(
                     "| ID | Severity | KEV | Package | Installed Version | "
                     "Fixed Version | Title |"
