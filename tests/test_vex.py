@@ -112,9 +112,21 @@ def test_expired_waivers_never_reach_the_document(tmp_path):
 
 def test_product_identifiers_prefer_the_image_digest():
     assert vex.product_identifiers("ghcr.io/org/app@sha256:abc123", None) == [
-        "pkg:oci/ghcr.io/org/app@sha256:abc123"
+        "pkg:oci/app@sha256:abc123?repository_url=ghcr.io/org/app"
     ]
-    assert vex.product_identifiers("nginx:1.27", None) == ["pkg:docker/nginx:1.27"]
+    assert vex.product_identifiers(
+        "curlimages/curl@sha256:653fdca9", None
+    ) == [
+        "pkg:oci/curl@sha256:653fdca9?repository_url=index.docker.io/curlimages/curl"
+    ]
+    assert vex.product_identifiers("nginx:1.27", None) == [
+        "pkg:docker/nginx@1.27",
+        "pkg:oci/nginx?repository_url=index.docker.io/library/nginx&tag=1.27",
+    ]
+    assert vex.product_identifiers("curlimages/curl:8.1.0", None) == [
+        "pkg:docker/curlimages/curl@8.1.0",
+        "pkg:oci/curl?repository_url=index.docker.io/curlimages/curl&tag=8.1.0",
+    ]
     dockerfile = vex.product_identifiers(None, "Dockerfile")
     assert dockerfile[0].startswith("file://")
     assert vex.product_identifiers(None, None) == []

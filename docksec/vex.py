@@ -50,21 +50,55 @@ def _tooling() -> str:
         return "docksec"
 
 
+def _split_image_ref(ref: str) -> tuple[str, str, Optional[str], Optional[str]]:
+    """Return ``(short_name, repository_url, tag, digest)`` for an image ref."""
+    digest: Optional[str] = None
+    name_part = ref
+    if "@" in ref:
+        name_part, digest = ref.split("@", 1)
+
+    tag: Optional[str] = None
+    last_slash = name_part.rfind("/")
+    last_colon = name_part.rfind(":")
+    if last_colon > last_slash:
+        tag = name_part[last_colon + 1:]
+        name_part = name_part[:last_colon]
+
+    short_name = name_part.rsplit("/", 1)[-1]
+    parts = name_part.split("/")
+    if len(parts) == 1:
+        repository_url = f"index.docker.io/library/{name_part}"
+    elif "." in parts[0] or ":" in parts[0] or parts[0] == "localhost":
+        repository_url = name_part
+    else:
+        repository_url = f"index.docker.io/{name_part}"
+    return short_name, repository_url, tag, digest
+
+
 def product_identifiers(image: Optional[str] = None,
                         dockerfile: Optional[str] = None) -> List[str]:
     """Return the OpenVEX product identifiers for the scanned target.
 
-    An image reference with a digest becomes an ``pkg:oci`` purl, since the
-    digest pins the exact artifact the waiver applies to. A plain image
-    reference is kept as a ``pkg:docker`` purl, and a Dockerfile becomes its
-    file URI. Falls back to an empty list when neither is known.
+    An image reference with a digest becomes an ``pkg:oci`` purl with
+    ``repository_url``, since the digest pins the exact artifact the waiver
+    applies to. A tagged reference emits both ``pkg:docker/<name>@<tag>``
+    and ``pkg:oci/<short_name>?repository_url=...&tag=<tag>`` so Docker Scout,
+    Trivy, and Grype can all match it. A Dockerfile becomes its file URI.
     """
     products: List[str] = []
     if image:
         ref = image.strip()
-        if "@" in ref:
-            name, digest = ref.split("@", 1)
-            products.append(f"pkg:oci/{name}@{digest}")
+        short_name, repository_url, tag, digest = _split_image_ref(ref)
+        if digest:
+            products.append(
+                f"pkg:oci/{short_name}@{digest}?repository_url={repository_url}"
+            )
+        elif tag:
+            name_without_tag = ref[: ref.rfind(":")]
+            products.append(f"pkg:docker/{name_without_tag}@{tag}")
+            products.append(
+                f"pkg:oci/{short_name}?repository_url={repository_url}&tag={tag}"
+            )
         else:
             products.append(f"pkg:docker/{ref}")
     if not products and dockerfile:
