@@ -28,6 +28,7 @@ docksec --image-only -i myapp:latest              # image only
 docksec --compose docker-compose.yml --scan-only  # a whole stack
 docksec Dockerfile --scan-only --fix --dry-run    # preview mechanical fixes
 docksec Dockerfile --scan-only --fail-on high     # gate a build
+docksec Dockerfile --scan-only --verify-images    # check who signed the base images
 ```
 
 ## Full options
@@ -38,8 +39,9 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--model MODEL] [--compact-output]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
                [--output-dir DIR] [--json] [--sarif] [--sbom]
-               [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
-               [--dry-run] [--force] [--no-epss]
+               [--sbom-format {cyclonedx,spdx}] [--sbom-check]
+               [--offline] [--fix] [--dry-run] [--force] [--no-eol] [--no-epss]
+               [--verify-images] [--no-kev]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
@@ -65,7 +67,7 @@ options:
   --provider {openai,anthropic,google,ollama}
                         LLM provider to use (default: openai, can also set
                         LLM_PROVIDER env var)
-  --model MODEL         Model name to use (e.g., gpt-4o, claude-haiku-4-5,
+  --model MODEL         Model name to use (e.g., gpt-6-luna, claude-haiku-4-5,
                         gemini-3.8-flash, llama3.1)
   --compact-output      Use compact output format (less verbose)
   --severity SEVERITY   Comma-separated severity levels to scan for (default:
@@ -85,6 +87,9 @@ options:
   --sbom-format {cyclonedx,spdx}
                         SBOM format to write with --sbom: cyclonedx
                         (.cdx.json, default) or spdx (.spdx.json)
+  --sbom-check          Write the SBOM and report which NTIA (2021) and CISA
+                        (2026) minimum elements it is missing (implies --sbom;
+                        CycloneDX only; does not change the exit code)
   --offline             Run without network access: use the local Trivy DB (no
                         DB update) and skip AI analysis
   --fix                 Apply the safe subset of the suggested Dockerfile
@@ -94,9 +99,19 @@ options:
   --dry-run             With --fix, print the diff without writing anything
   --force               With --fix, apply changes even when the git working
                         tree has uncommitted changes to the target file
+  --no-eol              Skip the end-of-life check of Dockerfile base images
+                        against endoflife.date (only product names such as
+                        "python" are ever sent; implied by --offline)
   --no-epss             Skip the EPSS exploitation-likelihood lookup and rank
                         findings by severity alone (only CVE IDs are ever
                         sent; implied by --offline)
+  --verify-images       Verify the signatures and build provenance of the FROM
+                        images and the -i image with cosign (needs cosign and
+                        network access; also on when .docksec.yml has a
+                        trust_policy)
+  --no-kev              Skip the CISA KEV known-exploited lookup (only the
+                        public feed is downloaded, nothing about the scan is
+                        sent; --offline uses the cached feed only)
   --incomplete-policy {warn,fail}
                         What to do when a scanner could not run: 'warn'
                         reports the gap and continues (default), 'fail' exits
@@ -177,7 +192,10 @@ Every scan writes four report files by default; `--format` picks a subset:
 - **html**: an interactive report with severity cards, the score, the full
   finding table with fixed versions, and the AI findings.
 - **pdf**: a portable, presentation-ready document.
-- **json**: full machine-readable scan data, the same shape as `--json`.
+- **json**: scan metadata, severity counts and every finding. It follows the
+  same [versioned schema](/docs/reading-output#output-schema-and-versioning) as
+  `--json`, but leaves out some blocks, such as priority counts and exploit
+  chains.
 - **csv**: one row per finding. With zero findings DockSec still writes a
   header-only file, so automation never breaks on a missing file.
 - **markdown**: opt-in. A severity summary and finding table that renders in
@@ -192,6 +210,8 @@ Two more are independent of `--format`, because they target tooling:
   skip it. Feed it to Dependency-Track or any SBOM consumer.
   Add `--sbom-format spdx` to write an SPDX JSON document (`<image>.spdx.json`)
   instead. It lists packages, not vulnerabilities.
+- `--sbom-check` writes the CycloneDX SBOM and reports which NTIA and CISA minimum
+  elements it is missing. It does not read SPDX. See [SBOM check](./sbom-check).
 
 ## AI-assistant skills
 

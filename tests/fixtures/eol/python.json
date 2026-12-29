@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.2.1",
+  "result": {
+    "name": "python",
+    "releases": [
+      {
+        "name": "3.15",
+        "codename": null,
+        "label": "3.15",
+        "isEol": false,
+        "eolFrom": "2031-10-31",
+        "isMaintained": true
+      },
+      {
+        "name": "3.14",
+        "codename": null,
+        "label": "3.14",
+        "isEol": false,
+        "eolFrom": "2030-10-31",
+        "isMaintained": true
+      },
+      {
+        "name": "3.13",
+        "codename": null,
+        "label": "3.13",
+        "isEol": false,
+        "eolFrom": "2029-10-31",
+        "isMaintained": true
+      },
+      {
+        "name": "3.12",
+        "codename": null,
+        "label": "3.12",
+        "isEol": false,
+        "eolFrom": "2028-10-31",
+        "isMaintained": true
+      },
+      {
+        "name": "3.11",
+        "codename": null,
+        "label": "3.11",
+        "isEol": false,
+        "eolFrom": "2027-10-31",
+        "isMaintained": true
+      },
+      {
+        "name": "3.10",
+        "codename": null,
+        "label": "3.10",
+        "isEol": true,
+        "eolFrom": "2026-10-01",
+        "isMaintained": false
+      },
+      {
+        "name": "3.9",
+        "codename": null,
+        "label": "3.9",
+        "isEol": true,
+        "eolFrom": "2025-10-31",
+        "isMaintained": false
+      },
+      {
+        "name": "3.8",
+        "codename": null,
+        "label": "3.8",
+        "isEol": true,
+        "eolFrom": "2024-10-07",
+        "isMaintained": false
+      }
+    ]
+  }
+}

@@ -21,13 +21,29 @@ Security Score  28.6 / 100   POOR
 
 The score is deterministic and versioned (`score_version` in `--json`). The
 same inputs always produce the same number, because a score that drifts between
-identical runs cannot be defended in a CI gate or a compliance review.
+identical runs cannot be defended in a CI gate or a compliance review. Priority
+tiers are not a scoring input: EPSS and KEV annotation change the fix order
+below, never the score, so whether the KEV feed was reachable or served from
+cache cannot move the number.
 
 Read it as **exposure**, not as a grade on your work.
 
 ## Priority
 
-The EPSS tiers. This is the block that answers "what do I do first".
+The priority tiers help determine which findings to prioritise.
+A CVE in CISA's KEV catalog of known-exploited vulnerabilities is always
+`Fix Now`, whatever its severity or EPSS score, and is marked `KEV` with
+its CISA due date in the fix plan and reports. For other findings, DockSec
+combines severity with EPSS.
+
+According to the [FIRST EPSS FAQ](https://www.first.org/epss/faq),
+the probability estimates the chance of observing exploitation activity
+over the next 30 days. The percentile ranks that probability relative
+to other scored CVEs.
+
+DockSec uses a percentile threshold of 0.90 (the 90th percentile),
+not a probability threshold of 90%. Neither value confirms current
+exploitation, and a low score does not rule it out.
 
 ```text
 Priority
@@ -37,13 +53,42 @@ Priority
 
 | Tier | Meaning |
 | --- | --- |
-| `Fix Now` | High impact **and** top-decile exploitation likelihood |
-| `Fix Soon` | High impact, but not currently being exploited widely |
-| `Monitor` | Lower impact, but exploitation is common |
-| `Low Priority` | Lower impact, exploitation uncommon |
+| `Fix Now` | Marked KEV, **or** CRITICAL or HIGH severity with EPSS percentile at least 0.90 |
+| `Fix Soon` | Not marked KEV; CRITICAL or HIGH severity, EPSS percentile below 0.90 |
+| `Monitor` | Not marked KEV; other severities or unrated, EPSS percentile at least 0.90 |
+| `Low Priority` | Not marked KEV; other severities or unrated, EPSS percentile below 0.90 |
 
-A finding with no EPSS data is left untiered rather than assigned an optimistic
-one - missing data is not evidence of low risk.
+Unless marked KEV, a finding with no EPSS data is left untiered rather than
+assigned an optimistic tier - missing data is not evidence of low risk.
+`--no-kev` turns the KEV lookup off; `--offline` uses the cached KEV feed
+only, and if no cached copy exists the gap is recorded in Coverage.
+
+## Unrated findings
+
+Some vulnerabilities have no severity rating yet, usually because they are new.
+Trivy reports them as `UNKNOWN`. DockSec always asks for them, whatever
+`--severity` is set to. The severity table counts them as Unrated, and the
+Coverage block and the HTML, PDF, JSON and Markdown reports say how many there
+are.
+
+| Unrated finding | Default | With `UNKNOWN` in `--severity` |
+| --- | --- | --- |
+| Marked KEV (any EPSS score or no score) | Listed as `Fix Now` | Listed as `Fix Now` |
+| Not marked KEV; EPSS percentile at least 0.90 | Listed as `Monitor` | Listed as `Monitor` |
+| Not marked KEV; EPSS percentile below 0.90 | Counted | Listed as `Low Priority` |
+| Not marked KEV; no EPSS score | Counted | Listed without a tier |
+
+With `--no-epss` or `--offline` there are no EPSS scores, so by default
+unrated findings are only counted unless marked KEV. KEV is independent
+of EPSS, and offline runs can still use a cached KEV catalog. To list them all:
+
+```bash
+docksec --image-only -i myapp:latest --severity CRITICAL,HIGH,UNKNOWN
+```
+
+Unrated findings do not change the score and never trip `--fail-on`, because
+there is no severity to compare. `--update-baseline` leaves them out, so one
+that gets a severity later still counts as new.
 
 ## Exploit chains
 
@@ -59,6 +104,14 @@ them there.
 Fix commands
   > apt-get install --only-upgrade -y openssl=3.5.7-1~deb13u2
       Fix Now  CRITICAL - 3.5.1 -> 3.5.7  (CVE-2025-15467, +6)
+```
+
+In a `--compose` run each command names the image it is for, because two
+images can need different versions of the same package:
+
+```text
+  > apk add --no-cache busybox=1.36.1-r31  (alpine:3.20.0)
+  > apk add --no-cache busybox=1.37.0-r24  (alpine:3.22.0)
 ```
 
 The block ends with an explicit completion claim:
@@ -84,7 +137,7 @@ Coverage
 ```
 
 A scan with a detection gap exits `3`, not `0`. Use `--incomplete-policy fail`
-to make CI treat any gap as fatal.
+to make CI treat any detection gap as fatal.
 
 ## Machine-readable output
 
@@ -93,3 +146,29 @@ to make CI treat any gap as fatal.
 | `--json` | Full payload on stdout; human output goes to stderr |
 | `--sarif` | SARIF 2.1.0, including EPSS and priority per result |
 | `--sbom` | CycloneDX SBOM of the scanned image; SPDX with `--sbom-format spdx` |
+| `--sbom-check` | The CycloneDX SBOM, plus [which minimum elements it is missing](./sbom-check) |
+
+### Output schema and versioning
+
+The `--json` payload and the JSON report file both carry a top-level
+`schema_version`, and are described by one published
+[JSON Schema](https://github.com/OWASP/DockSec/blob/main/docs/output-schema/v1.json).
+The report file leaves out some blocks that `--json` has, such as
+`priority_counts` and `exploit_chains`; the schema marks those as optional.
+
+`schema_version` is an integer that is bumped only for a breaking change:
+
+| Change | Breaking? |
+| --- | --- |
+| Removing or renaming a key, or no longer always emitting a required one | Yes |
+| Changing the type or meaning of a value | Yes |
+| Adding a value to, or removing one from, a fixed set such as `Severity` or `scan_mode` | Yes |
+| Adding a new key | No |
+| New rule IDs, different findings, or changed wording | No |
+
+Each version has its own schema file, so a published URL keeps describing the
+same version. Check `schema_version` in your automation and ignore keys you do
+not recognise.
+The contents of `ai_analysis` are model output and are not covered. A scoring
+change bumps `scan_info.score_version` instead, and every bump is recorded in
+the [changelog](https://github.com/OWASP/DockSec/blob/main/CHANGELOG.md).

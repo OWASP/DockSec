@@ -36,6 +36,16 @@ from fpdf import FPDF  # noqa: E402
 # Initialize logger
 logger = get_custom_logger(__name__)
 
+# Version of the JSON output shape, shared by the JSON report and `--json`.
+# Bumped only for a breaking change: a key removed or renamed, a type or meaning
+# changed, or a documented value set changed. A new optional key is not
+# breaking. Independent of SCORE_VERSION, which tracks how scores are computed.
+# Each version has its own file in docs/output-schema/. For a breaking change,
+# add the next one and leave the old one, so its URL keeps describing old output.
+#
+#   1: first versioned shape
+SCHEMA_VERSION = 1
+
 
 class ReportGenerator:
     """
@@ -107,6 +117,7 @@ class ReportGenerator:
 
         json_results = results.get("json_data", [])
         report_data = {
+            "schema_version": SCHEMA_VERSION,
             "scan_info": {
                 "image": self.image_name,
                 "dockerfile": results.get("dockerfile_path", "N/A"),
@@ -121,6 +132,13 @@ class ReportGenerator:
             "severity_counts": self._count_by_severity(json_results),
         }
         
+        if results.get("completeness"):
+            report_data["scan_info"]["completeness"] = results["completeness"]
+
+        # Add signature checks if they were requested
+        if "image_signatures" in results:
+            report_data["image_signatures"] = results["image_signatures"]
+
         # Add AI findings if available
         if "ai_findings" in results:
             report_data["ai_analysis"] = results["ai_findings"]
@@ -348,17 +366,21 @@ class ReportGenerator:
     @staticmethod
     def _sarif_rule(rule_id: str, vuln: Dict) -> Dict:
         """Build the SARIF rule (reportingDescriptor) for one finding type."""
+        # Left out when there is none, because GitHub expects a number here.
+        score = ReportGenerator._sarif_security_severity(vuln)
         rule = {
             "id": rule_id,
             "name": rule_id,
             "shortDescription": {"text": vuln.get("Title") or rule_id},
             "fullDescription": {"text": vuln.get("Description") or vuln.get("Title") or rule_id},
             "defaultConfiguration": {"level": ReportGenerator._sarif_level(vuln.get("Severity"))},
-            "properties": {"security-severity": ReportGenerator._sarif_security_severity(vuln)},
+            "properties": {"security-severity": score} if score else {},
         }
         primary_url = vuln.get("PrimaryURL")
         if primary_url:
             rule["helpUri"] = primary_url
+        if vuln.get("KEV"):
+            rule["properties"]["tags"] = ["kev", "known-exploited"]
         return rule
 
     @staticmethod
@@ -399,6 +421,17 @@ class ReportGenerator:
         priority = vuln.get("Priority")
         if priority:
             properties["priority"] = priority
+        # KEV is confirmed exploitation, so it travels with the result as
+        # properties and a tag Code Scanning can filter on.
+        if vuln.get("KEV") is not None:
+            properties["kev"] = bool(vuln.get("KEV"))
+        if vuln.get("KEVDateAdded"):
+            properties["kevDateAdded"] = vuln["KEVDateAdded"]
+        if vuln.get("KEVDueDate"):
+            properties["kevDueDate"] = vuln["KEVDueDate"]
+        if vuln.get("KEV"):
+            properties["kevRansomware"] = bool(vuln.get("KEVRansomware"))
+            properties["tags"] = ["kev", "known-exploited"]
         if properties:
             result["properties"] = properties
 
@@ -458,6 +491,8 @@ class ReportGenerator:
                 "Status": "Status",
                 "Target": "Target",
                 "PrimaryURL": "URL",
+                "KEV": "KEV",
+                "KEVDueDate": "KEV Due Date",
             }
 
             with open(output_file, "w", newline="") as csvfile:
@@ -708,19 +743,26 @@ class ReportGenerator:
             # Vulnerability summary
             pdf.add_section_header("Vulnerability Summary")
             vulnerabilities = results.get("json_data", [])
+            unrated_note = self._unrated_note(results)
 
-            if not vulnerabilities:
-                pdf.set_font("helvetica", "", 10)
-                pdf.cell(0, 7, "No vulnerabilities found.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            else:
+            pdf.set_font("helvetica", "", 10)
+            if not vulnerabilities and not unrated_note:
+                pdf.cell(
+                    0, 7, "No vulnerabilities found.",
+                    new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+                )
+            elif vulnerabilities:
                 severity_counts = self._count_by_severity(vulnerabilities)
 
-                pdf.set_font("helvetica", "", 10)
                 pdf.cell(0, 7, f"Total vulnerabilities: {len(vulnerabilities)}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
                 for severity, count in severity_counts.items():
                     pdf.cell(0, 7, f"{severity}: {count}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
+            if unrated_note:
+                pdf.multi_cell(0, 7, f"Unrated: {unrated_note}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+            if vulnerabilities:
                 pdf.ln(5)
 
                 # Top vulnerabilities
@@ -755,6 +797,20 @@ class ReportGenerator:
                                 0,
                                 4,
                                 f"Title: {title[:100]}{'...' if len(title) > 100 else ''}",
+                                new_x=XPos.LMARGIN,
+                                new_y=YPos.NEXT,
+                            )
+
+                        if vuln.get("KEV"):
+                            kev_line = "KEV: known exploited"
+                            if vuln.get("KEVDueDate"):
+                                kev_line += f", CISA due {vuln['KEVDueDate']}"
+                            if vuln.get("KEVRansomware"):
+                                kev_line += ", known ransomware use"
+                            pdf.multi_cell(
+                                0,
+                                4,
+                                kev_line,
                                 new_x=XPos.LMARGIN,
                                 new_y=YPos.NEXT,
                             )
@@ -819,6 +875,7 @@ class ReportGenerator:
                 severity_counts=severity_counts,
                 suppressed_count=results.get("suppressed_count"),
                 ignore_file=results.get("ignore_file"),
+                unrated_note=self._unrated_note(results),
             )
 
             # Save the HTML file
@@ -880,36 +937,44 @@ class ReportGenerator:
                 count = severity_counts.get(severity, 0)
                 if count:
                     lines.append(f"| {severity} | {count} |")
+            unrated_note = self._unrated_note(results)
+            empty = (
+                "No vulnerabilities listed" if unrated_note
+                else "No vulnerabilities found"
+            )
             if not any(severity_counts.values()):
-                lines.append("| No vulnerabilities found | 0 |")
+                lines.append(f"| {empty} | 0 |")
             lines.append("")
+            if unrated_note:
+                lines.extend([f"> **Unrated:** {unrated_note}", ""])
 
             lines.extend(["## Vulnerabilities", ""])
+            waived = []
+            suppressed = results.get("suppressed_count")
+            if suppressed:
+                ignore_file = self._escape_markdown(
+                    str(results.get("ignore_file", ""))
+                )
+                waived = [
+                    "",
+                    f"> **Waived:** {suppressed} triaged finding(s) "
+                    f"suppressed via ignore file `{ignore_file}`",
+                ]
             if not vulnerabilities:
-                lines.append("No vulnerabilities found.")
-                suppressed = results.get("suppressed_count")
-                if suppressed:
-                    ignore_file = self._escape_markdown(
-                        str(results.get("ignore_file", ""))
-                    )
-                    lines.extend(
-                        [
-                            "",
-                            f"> **Waived:** {suppressed} triaged finding(s) "
-                            f"suppressed via ignore file `{ignore_file}`",
-                        ]
-                    )
+                lines.append(f"{empty}.")
+                lines.extend(waived)
             else:
                 lines.append(
                     f"**Total vulnerabilities:** {len(vulnerabilities)}"
                 )
+                lines.extend(waived)
                 lines.append("")
                 lines.append(
-                    "| ID | Severity | Package | Installed Version | "
+                    "| ID | Severity | KEV | Package | Installed Version | "
                     "Fixed Version | Title |"
                 )
                 lines.append(
-                    "|----|----------|---------|-------------------|"
+                    "|----|----------|-----|---------|-------------------|"
                     "---------------|-------|"
                 )
 
@@ -932,8 +997,14 @@ class ReportGenerator:
                     title = self._escape_markdown(str(vuln.get("Title") or "N/A"))
                     if len(title) > 80:
                         title = title[:80] + "..."
+                    if vuln.get("KEV"):
+                        kev_marker = "KEV"
+                        if vuln.get("KEVDueDate"):
+                            kev_marker += f" (due {vuln['KEVDueDate']})"
+                    else:
+                        kev_marker = "-"
                     lines.append(
-                        f"| {vuln_id} | {severity} | {pkg_name} | "
+                        f"| {vuln_id} | {severity} | {kev_marker} | {pkg_name} | "
                         f"{installed_version} | {fixed_version} | {title} |"
                     )
 
@@ -978,6 +1049,14 @@ class ReportGenerator:
             .replace("|", "\\|")
             .replace("\n", " ")
         )
+
+    @staticmethod
+    def _unrated_note(results: Dict) -> str:
+        """The completeness note on findings without a severity rating."""
+        gaps = (results.get("completeness") or {}).get("gaps", [])
+        return next((gap["message"] for gap in gaps
+                     if gap["code"] == "NO_SEVERITY_RATING"), "")
+
     def _count_by_severity(self, vulnerabilities: List[Dict]) -> Dict[str, int]:
         """
         Count vulnerabilities by severity level.

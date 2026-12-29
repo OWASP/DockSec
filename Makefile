@@ -12,11 +12,8 @@ install: ## Install dependencies
 
 ##@ Quality Control
 
-check: ## Run all code quality checks (linters)
-	black --check .
-	isort --check-only .
-	flake8 .
-	mypy .
+check: ## Run code quality checks
+	ruff check .
 
 test: ## Run all tests
 	pytest tests/

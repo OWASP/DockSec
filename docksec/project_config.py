@@ -37,6 +37,10 @@ File format::
       disabled:
         - compose-missing-healthcheck
         - compose-no-resource-limits
+    trust_policy:
+      - image: ghcr.io/acme/*
+        issuer: https://token.actions.githubusercontent.com
+        subject: https://github.com/acme/images/.github/workflows/release.yml@refs/heads/main
 
 Unlike the ignore file - whose malformed entries are skipped with a warning
 because suppression is advisory - a malformed config file is a hard error that
@@ -46,7 +50,14 @@ wrong severity while the team believes their committed policy is in force.
 
 import os
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from docksec.enums import LLMProvider, Severity
 
@@ -75,6 +86,60 @@ class RulesConfig(BaseModel):
         default_factory=list,
         description="Rule IDs to disable entirely (compose rule IDs or vulnerability IDs).",
     )
+
+
+class TrustPolicyEntry(BaseModel):
+    """Who is expected to sign the images that match a pattern.
+
+    The identity is the one in the signing certificate, as cosign reports it:
+    the OIDC issuer that vouched for the signer, and the subject it vouched for
+    (a workflow URL for GitHub Actions, an email address for a person or a
+    service account).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    image: str = Field(
+        min_length=1,
+        description=(
+            "Repository pattern without a tag, e.g. 'ghcr.io/acme/*'. "
+            "'*' also matches '/'."
+        ),
+    )
+    issuer: str = Field(
+        min_length=1,
+        description="OIDC issuer URL of the signing certificate.",
+    )
+    subject: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Exact identity of the signer. Set this or subject_regexp.",
+    )
+    subject_regexp: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Regular expression that must match the whole signer identity. "
+            "Set this or subject."
+        ),
+    )
+
+    @field_validator("image")
+    @classmethod
+    def _check_image(cls, value: str) -> str:
+        # A pattern with a tag would never match, so the images it was meant
+        # for would silently lose their expected signer.
+        if "@" in value or ":" in value.rpartition("/")[2]:
+            raise ValueError(
+                f"invalid image pattern {value!r}; leave out the tag and digest"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _check_subject(self) -> "TrustPolicyEntry":
+        if (self.subject is None) == (self.subject_regexp is None):
+            raise ValueError("set exactly one of subject and subject_regexp")
+        return self
 
 
 class DocksecFileConfig(BaseModel):
@@ -131,6 +196,17 @@ class DocksecFileConfig(BaseModel):
     baseline: str | None = Field(
         default=None,
         description="Path to a baseline file for ratchet mode.",
+    )
+    verify_images: bool | None = Field(
+        default=None,
+        description=(
+            "Verify the signatures and build provenance of base images with "
+            "cosign. On by default when trust_policy has entries."
+        ),
+    )
+    trust_policy: list[TrustPolicyEntry] = Field(
+        default_factory=list,
+        description="The identities expected to sign your base images.",
     )
     rules: RulesConfig = Field(
         default_factory=RulesConfig,
@@ -213,8 +289,9 @@ def find_config_file(start_dir: str | None = None) -> str | None:
             if os.path.isfile(candidate):
                 return candidate
 
-        # Stop after checking the repository root itself.
-        if os.path.isdir(os.path.join(current, ".git")):
+        # Stop after checking the repository root itself (.git may be a directory
+        # or a file in Git worktrees and submodules).
+        if os.path.exists(os.path.join(current, ".git")):
             return None
 
         parent = os.path.dirname(current)
@@ -261,6 +338,16 @@ def load_config_file(path: str) -> tuple[DocksecFileConfig, list[str]]:
         config = DocksecFileConfig(**data)
     except ValidationError as exc:
         raise ConfigFileError(_format_validation_error(path, exc))
+
+    # A relative path in the file is relative to the file, not to the folder
+    # DockSec is run from. Flags stay relative to the working directory.
+    config_dir = os.path.dirname(os.path.abspath(path))
+    for name in ("ignore_file", "baseline"):
+        value = getattr(config, name)
+        if value:
+            # join() leaves an absolute value as it is; "~" has to be expanded
+            # first, or it would be taken as a folder name.
+            setattr(config, name, os.path.join(config_dir, os.path.expanduser(value)))
 
     return config, warnings
 

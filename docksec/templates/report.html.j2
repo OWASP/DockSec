@@ -552,8 +552,13 @@
             <!-- Vulnerability Summary Section -->
             <div class="section">
                 <h2>Vulnerability Summary</h2>
+                {% if unrated_note %}
+                <p><strong>Unrated:</strong> {{ unrated_note }}</p>
+                {% endif %}
                 {% if not vulnerabilities %}
+                {% if not unrated_note %}
                 <div class="no-issues">No vulnerabilities found</div>
+                {% endif %}
                 {% if suppressed_count %}
                 <p><strong>Waived:</strong> {{ suppressed_count }} triaged finding(s) suppressed via ignore file {{ ignore_file }}</p>
                 {% endif %}
@@ -575,6 +580,12 @@
                         <div class="severity-count">{{ severity_counts.get('LOW', 0) }}</div>
                         <div class="severity-label">Low</div>
                     </div>
+                    {% if severity_counts.get('UNKNOWN') %}
+                    <div class="severity-item">
+                        <div class="severity-count">{{ severity_counts['UNKNOWN'] }}</div>
+                        <div class="severity-label">Unrated</div>
+                    </div>
+                    {% endif %}
                 </div>
                 <p><strong>Total vulnerabilities:</strong> {{ vulnerabilities | length }}</p>
                 {% set fixable = vulnerabilities | selectattr('FixedVersion', 'defined') | selectattr('FixedVersion') | list | length %}
@@ -597,6 +608,7 @@
                         <tr>
                             <th>ID</th>
                             <th>Severity</th>
+                            <th>KEV</th>
                             <th>Package</th>
                             <th>Installed</th>
                             <th>Fixed In</th>
@@ -618,6 +630,7 @@
                         <tr>
                             <td><strong>{% if primary_url %}<a href="{{ primary_url }}" target="_blank" rel="noopener noreferrer">{{ vuln.get('VulnerabilityID') or 'N/A' }}</a>{% else %}{{ vuln.get('VulnerabilityID') or 'N/A' }}{% endif %}</strong></td>
                             <td><span class="severity-badge {{ severity_class }}">{{ vuln.get('Severity') or 'N/A' }}</span></td>
+                            <td>{% if vuln.get('KEV') %}<strong>KEV</strong>{% if vuln.get('KEVDueDate') %} (CISA due {{ vuln.get('KEVDueDate') }}){% endif %}{% else %}-{% endif %}</td>
                             <td>{{ vuln.get('PkgName') or 'N/A' }}</td>
                             <td>{{ vuln.get('InstalledVersion') or 'N/A' }}</td>
                             <td>{% if fixed_version %}<span class="fixed-version">{{ fixed_version }}</span>{% else %}<span class="no-fix">none yet</span>{% endif %}</td>

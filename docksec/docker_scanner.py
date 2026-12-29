@@ -2,6 +2,7 @@ import os
 import json
 import subprocess
 import hashlib
+from copy import deepcopy
 from typing import List, Tuple, Dict, Optional
 from datetime import datetime
 import re
@@ -16,7 +17,7 @@ from collections import defaultdict
 logger = get_custom_logger(__name__)
 
 class ScanResultsCache:
-    """Simple cache for scan results to avoid re-scanning same images."""
+    """Isolate raw scans from per-run filtering, EPSS and service tags."""
     
     def _load_cache(self) -> Dict:
         """Load cache from disk."""
@@ -80,7 +81,7 @@ class ScanResultsCache:
             del self.cache[key]
             self._save_cache()
             return None
-        return entry
+        return deepcopy(entry)
 
     def set(self, image_id: str, results: Dict, severity: str = "CRITICAL,HIGH", extra: str = "") -> None:
         """Cache scan results for an image scanned at a given severity."""
@@ -89,7 +90,7 @@ class ScanResultsCache:
             "image": image_id,
             "severity": severity,
             "timestamp": datetime.now().isoformat(),
-            "results": results
+            "results": deepcopy(results)
         }
         self._save_cache()
     
@@ -236,13 +237,13 @@ class DockerSecurityScanner:
         
         # Print compact single-line summary
         total = sum(severity_counts.values())
-        severity_order = [Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW]
+        severity_order = list(Severity)
         summary_parts = []
         
         for severity in severity_order:
             count = severity_counts.get(severity, 0)
             if count > 0:
-                summary_parts.append(f"{severity}: {count}")
+                summary_parts.append(f"{severity.value}: {count}")
         
         ui.detail(f"  Vulnerabilities: {' | '.join(summary_parts)} | Total: {total}")
         
@@ -471,13 +472,18 @@ class DockerSecurityScanner:
         json_success, json_data = self.scan_image_json(severity)
         if json_success:
             results['json_data'] = json_data
+        else:
+            # Findings only come from this run, so without it nothing was checked.
+            results['image_scan']['success'] = False
 
-        # Cache results
-        if self.use_cache:
+        # Cache results, but never a failed scan: the next run has to try again.
+        if self.use_cache and results['image_scan']['success']:
             self.cache.set(cache_id, results, severity)
 
         # Print final summary
-        if not json_data:
+        if not results['image_scan']['success']:
+            ui.warn(f"Image scan failed for {self.image_name}; vulnerabilities may be missing.")
+        elif not json_data:
             ui.success(f"Image scan completed for {self.image_name} (no vulnerabilities found).")
         else:
             severity_counts = defaultdict(int)
@@ -543,14 +549,16 @@ class DockerSecurityScanner:
                 "Trivy is required for vulnerability scanning. Install it:\n"
                 "  - Linux/Mac: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin\n"
                 "  - Windows: See https://aquasecurity.github.io/trivy/latest/getting-started/installation/\n"
-                "  - Or run: python setup_external_tools.py"
+                "  - Or run: python -m docksec.setup_external_tools"
             ),
             'hadolint': (
                 "Hadolint is required for Dockerfile linting. Install it:\n"
-                "  - Linux: curl -L -o hadolint https://github.com/hadolint/hadolint/releases/latest/download/hadolint-Linux-x86_64 && chmod +x hadolint && sudo mv hadolint /usr/local/bin/\n"
+                "  - Linux: download hadolint-Linux-x86_64 (x86_64) or hadolint-Linux-arm64 (arm64)\n"
+                "    from https://github.com/hadolint/hadolint/releases and check it against\n"
+                "    the release's checksums.sha256 before putting it on PATH\n"
                 "  - macOS: brew install hadolint\n"
                 "  - Windows: See https://github.com/hadolint/hadolint#install\n"
-                "  - Or run: python setup_external_tools.py"
+                "  - Or run: python -m docksec.setup_external_tools"
             )
         }
         return instructions.get(tool, f"Please install {tool} from its official documentation.")
@@ -715,8 +723,9 @@ class DockerSecurityScanner:
                 
                 progress.update(scan_task, completed=True)
             
-            if result.stderr and 'error' in result.stderr.lower() and not result.stdout:
-                ui.error(f"Trivy scan failed: {result.stderr[:200]}")
+            stderr = result.stderr or ""
+            if not result.stdout and (result.returncode != 0 or 'error' in stderr.lower()):
+                ui.error(f"Trivy scan failed: {stderr[:200] or f'exit code {result.returncode}'}")
                 return False, None
             
             if not result.stdout:
@@ -905,7 +914,7 @@ class DockerSecurityScanner:
             ui.error(f"SBOM generation failed: {e}")
             return None
 
-    def run_full_scan(self, severity: str = "CRITICAL,HIGH") -> Dict:
+    def run_full_scan(self, severity: str = "CRITICAL,HIGH", ignored_dockerfile_ids=None) -> Dict:
         """
         Run all security scans and return results.
         
@@ -926,6 +935,8 @@ class DockerSecurityScanner:
         if self.image_name and self.use_cache:
             cache_id = self._cache_image_id()
             dockerfile_fp = self._dockerfile_fingerprint()
+            if ignored_dockerfile_ids:
+                dockerfile_fp = f"{dockerfile_fp or ''}:ignored={','.join(sorted(ignored_dockerfile_ids))}"
             cached = self.cache.get(cache_id, severity, extra=dockerfile_fp)
             if cached:
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
@@ -957,7 +968,9 @@ class DockerSecurityScanner:
             from docksec import findings as findings_mod
 
             dockerfile_findings, dockerfile_errors = findings_mod.scan_dockerfile_findings(
-                self.dockerfile_path, offline=getattr(self, 'offline', False)
+                self.dockerfile_path,
+                offline=getattr(self, 'offline', False),
+                ignored_ids=ignored_dockerfile_ids,
             )
             findings_mod.report(dockerfile_findings, dockerfile_errors)
 
@@ -992,9 +1005,12 @@ class DockerSecurityScanner:
             json_success, json_data = self.scan_image_json(severity)
             if json_success:
                 results['json_data'].extend(json_data)
+            else:
+                results['image_scan']['success'] = False
+                scan_status = False
 
-            # Cache results
-            if self.use_cache:
+            # Cache results, but never a failed scan: the next run has to try again.
+            if self.use_cache and results['image_scan']['success']:
                 self.cache.set(cache_id, results, severity, extra=dockerfile_fp)
 
         # Print final summary

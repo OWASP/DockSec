@@ -1,6 +1,8 @@
 """Unit tests for DockerSecurityScanner class."""
+import importlib.util
 import unittest
 import os
+import subprocess
 import tempfile
 import json
 from unittest.mock import Mock, patch
@@ -184,6 +186,16 @@ class TestDockerSecurityScanner(unittest.TestCase):
         hadolint_instructions = scanner._get_tool_installation_instructions('hadolint')
         self.assertIn('Hadolint', hadolint_instructions)
         
+        # The hint names the asset for an arm64 host too, not just x86_64.
+        self.assertIn("hadolint-Linux-arm64", hadolint_instructions)
+        
+        # Both hints name the installer path that exists: the module, not a
+        # script at the repository root.
+        for instructions in (trivy_instructions, hadolint_instructions):
+            self.assertIn("python -m docksec.setup_external_tools", instructions)
+            self.assertNotIn("python setup_external_tools.py", instructions)
+        self.assertIsNotNone(importlib.util.find_spec("docksec.setup_external_tools"))
+        
         # Test unknown tool
         unknown_instructions = scanner._get_tool_installation_instructions('unknown')
         self.assertIn('unknown', unknown_instructions)
@@ -222,6 +234,14 @@ class TestDockerSecurityScanner(unittest.TestCase):
         mock_ui.detail.assert_called()
         combined_output = ' '.join(str(call) for call in mock_ui.detail.call_args_list)
         self.assertIn('CRITICAL', combined_output)
+
+    @patch('docksec.docker_scanner.ui')
+    def test_compact_summary_names_unrated_findings(self, mock_ui):
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner._print_compact_vulnerability_summary([{'Severity': 'HIGH'}, {'Severity': 'UNKNOWN'}])
+        mock_ui.detail.assert_any_call("  Vulnerabilities: HIGH: 1 | UNKNOWN: 1 | Total: 2")
 
     def test_scan_results_cache_initialization(self):
         """Test ScanResultsCache initialization."""
@@ -485,6 +505,36 @@ class TestDockerSecurityScanner(unittest.TestCase):
         results = scanner.run_image_only_scan()
         self.assertEqual(results['image_name'], "test:latest")
         self.assertTrue(results['image_scan']['success'])
+
+    @patch('docksec.findings.scan_dockerfile_findings', return_value=([], []))
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_failed_json_run_fails_the_image_scan(self, mock_run, _findings):
+        """The findings come from the JSON run, so its failure must not look clean."""
+        from docksec import completeness
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        failures = {
+            "exit code without output": Mock(returncode=1, stdout="", stderr=""),
+            "unreadable output": Mock(returncode=0, stdout='{"Results', stderr=""),
+            "timeout": subprocess.TimeoutExpired("trivy", 600),
+        }
+        for method in ("run_image_only_scan", "run_full_scan"):
+            for reason, json_run in failures.items():
+                with self.subTest(method=method, reason=reason), \
+                     tempfile.TemporaryDirectory() as folder:
+                    scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+                    scanner.image_name = "test:latest"
+                    scanner.dockerfile_path = None
+                    scanner.use_cache = True
+                    scanner.cache = ScanResultsCache(folder)
+                    scanner._cache_image_id = Mock(return_value="sha256:abc")
+                    mock_run.side_effect = [Mock(returncode=0, stdout="ok", stderr=""), json_run]
+
+                    results = getattr(scanner, method)()
+
+                    gaps = completeness.build(results).to_dict()
+                    self.assertTrue(gaps["has_detection_gap"])
+                    self.assertEqual(scanner.cache.cache, {})
 
     @patch('docksec.findings.scan_dockerfile_findings')
     @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
