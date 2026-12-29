@@ -654,8 +654,9 @@ def test_run_fix_pr_real_engine_commits_fixed_subdir_dockerfile(monkeypatch, tmp
     assert repo_path == os.path.join("sub", "dir", "Dockerfile")
     assert "USER appuser" in content
     assert content != original
-    # The engine writes the fix back to the file it was given.
-    assert dockerfile.read_text() == content
+    # The workspace is never modified: the fix is computed in memory (dry
+    # run) and only the committed content reaches the branch.
+    assert dockerfile.read_text() == original
     title, body, base = recorded["pr"]
     assert base == "main"
     assert "DS002" in body
@@ -817,6 +818,21 @@ def test_api_handles_empty_body(monkeypatch):
 
     assert status == 200
     assert body == {}
+
+def test_api_non_json_body_raises_runtime_error(monkeypatch):
+    class HtmlResponse:
+        status = 200
+
+        def read(self):
+            return b"<html>502 Bad Gateway</html>"
+
+    monkeypatch.setattr("docksec.fix_pr.urlopen", lambda req, timeout=None: HtmlResponse())
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+
+    fp = FixPR()
+    with pytest.raises(RuntimeError, match="non-JSON response"):
+        fp._api("GET", "/repos/owner/repo")
 
 def test_run_fix_pr_refuses_when_default_branch_moved(monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")

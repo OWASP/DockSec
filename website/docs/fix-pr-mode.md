@@ -54,6 +54,8 @@ jobs:
 
 - The token's scope comes from permissions. The action uses the workflow's GITHUB_TOKEN to create the branch, commit, and open the PR; those powers come from the permissions: block (contents: write, pull-requests: write). The token is repo-scoped and short-lived.
 
+- The fixes branch is machine-owned. Every run resets ``docksec/fixes`` to the current default branch before committing, so anything pushed to that branch by hand is discarded on the next run. Review the PR and leave comments there instead.
+
 ## Safety
 
 - A human must review and merge; DockSec never merges automatically.

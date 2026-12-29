@@ -14,6 +14,7 @@ import os
 import sys
 import json
 import base64
+import tempfile
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -114,6 +115,7 @@ class FixPR:
 
         Raises:
             HTTPError: propagated from urlopen for 4xx,5xx responses.
+            RuntimeError: when the response body is not valid JSON.
         """
 
         url = API_BASE + path
@@ -130,7 +132,12 @@ class FixPR:
         status = resp.status
         raw = resp.read()
         # An empty body would make json.loads raise on b""; treat it as {}.
-        body = json.loads(raw) if raw.strip() else {}
+        try:
+            body = json.loads(raw) if raw.strip() else {}
+        except ValueError as e:
+            raise RuntimeError(
+                f"GitHub API returned a non-JSON response from {path}"
+            ) from e
 
         return (status, body)
 
@@ -140,7 +147,9 @@ class FixPR:
 
         Creates the branch from base_sha when missing; otherwise force-resets it
         to base_sha, so fixes always apply on top of the current default branch
-        and a stale branch cannot revert newer changes.
+        and a stale branch cannot revert newer changes. The branch is owned by
+        the action: the reset discards hand-pushed commits, so review belongs on
+        the PR, not on this branch.
 
         Args:
             base_sha: SHA of the commit the branch should point at.
@@ -291,6 +300,11 @@ class FixPR:
             raise RuntimeError("Dockerfile scan incomplete: the scan reported no findings")
 
         raw_findings = results.get("json_data") or []
+        # before and after share one basis: both are unfiltered counts from
+        # findings.scan_dockerfile_findings -- this scan passes no ignored ids,
+        # and autofix.rescan calls the same function -- so the delta compares
+        # like with like. Severity filtering decides which fixes are planned,
+        # not what is counted.
         before = len(results["dockerfile_findings"])
 
         # The scanner does not severity-filter Dockerfile findings, so filter
@@ -306,7 +320,7 @@ class FixPR:
             return 0
 
         result = autofix.apply_to_dockerfile(
-            dockerfile, plan, dry_run=False, backup=False)
+            dockerfile, plan, dry_run=True, backup=False)
 
         if not result.applied:
             print("applicable fixes already in place")
@@ -323,7 +337,17 @@ class FixPR:
             )
 
         result.findings_before = before
-        result.findings_after = autofix.rescan(dockerfile)
+        # rescan reads a file from disk, so scan the fixed text through a temp
+        # file: the workspace checkout is never rewritten and a failure below
+        # leaves no modified file behind.
+        with tempfile.NamedTemporaryFile(
+                "w", suffix=".dockerfile", delete=False, encoding="utf-8") as tmp:
+            tmp.write(result.new_content)
+            tmp_path = tmp.name
+        try:
+            result.findings_after = autofix.rescan(tmp_path)
+        finally:
+            os.unlink(tmp_path)
 
         self.ensure_branch(self.github_sha)
 
