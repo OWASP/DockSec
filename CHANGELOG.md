@@ -18,6 +18,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The Compose scanner now reports `SYS_MODULE`, `SYS_RAWIO` and
+  `DAC_READ_SEARCH` in `cap_add`.** These capabilities can break container
+  isolation too, but gave no finding. (#570)
+
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
   and 4 volumes per service, and cut the rest without a note. (#531)
