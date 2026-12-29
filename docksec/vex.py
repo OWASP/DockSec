@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 OPENVEX_CONTEXT = "https://openvex.dev/ns/v0.2.0"
 
@@ -97,17 +98,29 @@ def product_identifiers(image: Optional[str] = None,
         ref = image.strip()
         registry, path, name, tag, digest = _split_image_reference(ref)
         repository_url = f"{registry}/{path}"
+        encoded_name = quote(name, safe="")
+        encoded_repo_url = quote(repository_url, safe="")
+        encoded_path = "/".join(quote(segment, safe="") for segment in path.split("/"))
         if digest:
-            products.append(f"pkg:oci/{name}@{digest}?repository_url={repository_url}")
+            # Prefer the immutable digest over any accompanying tag (e.g. nginx:1.27@sha256:...).
+            encoded_digest = quote(digest, safe="")
+            products.append(
+                f"pkg:oci/{encoded_name}@{encoded_digest}?repository_url={encoded_repo_url}"
+            )
         else:
-            oci_purl = f"pkg:oci/{name}?repository_url={repository_url}"
+            oci_purl = f"pkg:oci/{encoded_name}?repository_url={encoded_repo_url}"
             if tag:
-                oci_purl += f"&tag={tag}"
+                encoded_tag = quote(tag, safe="")
+                oci_purl += f"&tag={encoded_tag}"
             products.append(oci_purl)
 
-            docker_purl = f"pkg:docker/{path}@{tag}" if tag else f"pkg:docker/{path}"
+            if tag:
+                encoded_tag = quote(tag, safe="")
+                docker_purl = f"pkg:docker/{encoded_path}@{encoded_tag}"
+            else:
+                docker_purl = f"pkg:docker/{encoded_path}"
             if registry != "index.docker.io":
-                docker_purl += f"?repository_url={registry}"
+                docker_purl += f"?repository_url={quote(registry, safe='')}"
             products.append(docker_purl)
     if not products and dockerfile:
         products.append(Path(dockerfile).resolve().as_uri())

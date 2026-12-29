@@ -112,32 +112,35 @@ def test_expired_waivers_never_reach_the_document(tmp_path):
 
 def test_product_identifiers_prefer_the_image_digest():
     assert vex.product_identifiers("ghcr.io/org/app@sha256:abc123", None) == [
-        "pkg:oci/app@sha256:abc123?repository_url=ghcr.io/org/app"
+        "pkg:oci/app@sha256%3Aabc123?repository_url=ghcr.io%2Forg%2Fapp"
     ]
     assert vex.product_identifiers("curlimages/curl@sha256:653f", None) == [
-        "pkg:oci/curl@sha256:653f?repository_url=index.docker.io/curlimages/curl"
+        "pkg:oci/curl@sha256%3A653f?repository_url=index.docker.io%2Fcurlimages%2Fcurl"
     ]
     assert vex.product_identifiers("alpine@sha256:deadbeef", None) == [
-        "pkg:oci/alpine@sha256:deadbeef?repository_url=index.docker.io/library/alpine"
+        "pkg:oci/alpine@sha256%3Adeadbeef?repository_url=index.docker.io%2Flibrary%2Falpine"
     ]
     assert vex.product_identifiers("localhost:5000/team/svc@sha256:999", None) == [
-        "pkg:oci/svc@sha256:999?repository_url=localhost:5000/team/svc"
+        "pkg:oci/svc@sha256%3A999?repository_url=localhost%3A5000%2Fteam%2Fsvc"
+    ]
+    assert vex.product_identifiers("nginx:1.27@sha256:abc", None) == [
+        "pkg:oci/nginx@sha256%3Aabc?repository_url=index.docker.io%2Flibrary%2Fnginx"
     ]
     assert vex.product_identifiers("nginx:1.27", None) == [
-        "pkg:oci/nginx?repository_url=index.docker.io/library/nginx&tag=1.27",
+        "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27",
         "pkg:docker/library/nginx@1.27",
     ]
     assert vex.product_identifiers("curlimages/curl:8.1.0", None) == [
-        "pkg:oci/curl?repository_url=index.docker.io/curlimages/curl&tag=8.1.0",
+        "pkg:oci/curl?repository_url=index.docker.io%2Fcurlimages%2Fcurl&tag=8.1.0",
         "pkg:docker/curlimages/curl@8.1.0",
     ]
     assert vex.product_identifiers("ghcr.io/oras-project/oras:v1.0.0", None) == [
-        "pkg:oci/oras?repository_url=ghcr.io/oras-project/oras&tag=v1.0.0",
+        "pkg:oci/oras?repository_url=ghcr.io%2Foras-project%2Foras&tag=v1.0.0",
         "pkg:docker/oras-project/oras@v1.0.0?repository_url=ghcr.io",
     ]
     assert vex.product_identifiers("localhost:5000/team/svc", None) == [
-        "pkg:oci/svc?repository_url=localhost:5000/team/svc",
-        "pkg:docker/team/svc?repository_url=localhost:5000",
+        "pkg:oci/svc?repository_url=localhost%3A5000%2Fteam%2Fsvc",
+        "pkg:docker/team/svc?repository_url=localhost%3A5000",
     ]
     dockerfile = vex.product_identifiers(None, "Dockerfile")
     assert dockerfile[0].startswith("file://")
