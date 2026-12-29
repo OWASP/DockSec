@@ -4,24 +4,46 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Security
+
+- **A compromised scanner release is refused.** Trivy 0.69.4, 0.69.5 and 0.69.6
+  published compromised artifacts (GHSA-69fq-xp46-6x23). The `trivy --version`
+  probe DockSec already runs now also judges the release it reads: one of those
+  three stops the scan with exit `3`, naming the release and the advisory. A
+  Trivy whose version cannot be read is refused the same way, because the check
+  exists to keep an unknown binary from running. A release outside 0.69.4-0.69.6
+  is unaffected, including a suffix on a clean release such as `0.70.0-rc.1`,
+  while a suffixed build of a compromised release, such as `0.69.5+build1`, is
+  still refused. There is no flag to skip the check: install a supported release.
+
 ### Fixed
 
-- **The comparison pages match current tool versions.** Each page shows the date and
-  version it was checked against. Local edits, fix pull requests and verified
-  rebuilds are now separate rows, as are Compose rule checks and exploit chains,
-  and network use is described per tool. The privacy page and README now say what
-  a scan sends, including through Docker Scout and Trivy. (#312)
+- **The AI pass is now told when a service's ports, environment keys or volumes
+  are left out.** The Compose summary lists at most 6 ports, 10 environment keys
+  and 4 volumes per service, and cut the rest without a note. (#531)
 
 - **The AI pass now knows which Compose service a finding belongs to.** Package
   vulnerabilities and Dockerfile findings were sent to the model without their
   service, and Dockerfile line numbers without their file. Only the file name is
   sent, never its folder. `PROMPT_VERSION` is now 4. (#516)
 
+- **`docksec install-skill` no longer deletes your own text.** Updating the
+  `## DockSec` section of `AGENTS.md`, `GEMINI.md` or
+  `.github/copilot-instructions.md` also removed a `#` section after it, and
+  replaced sections with a similar heading, such as `## DockSec exceptions`.
+  (#553)
+
 - **DockSec no longer fails to start from a read-only working directory.** It
   created a `results` folder in the current directory on every run, even with
   `--output-dir`, so a scan in a container with the code mounted read-only
   ended with "Read-only file system: '/work/results'". Reports are written to
   `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
+
+- **The comparison pages match current tool versions.** Each page shows the date and
+  version it was checked against. Local edits, fix pull requests and verified
+  rebuilds are now separate rows, as are Compose rule checks and exploit chains,
+  and network use is described per tool. The privacy page and README now say what
+  a scan sends, including through Docker Scout and Trivy. (#312)
 
 - **Compose files that use `${VAR:-default}` or `${VAR-default}` are now scanned
   with the default value filled in.** DockSec read the text as written, so
@@ -30,7 +52,18 @@ All notable changes to DockSec are documented in this file.
   ${APP_DIR:-./app}` was reported as a missing Dockerfile. Only defaults written
   in the file are used, never `.env` or the shell environment, so the same file
   gives the same findings on every machine. A bare `${VAR}` and the `:?` and
-  `:+` forms are left as written, and `$$` becomes a literal `$`. (#497)
+  `:+` forms are left as written, and so is `$$`, a literal `$`. (#497)
+
+- **A Compose secret that comes from the environment is no longer reported as
+  written in the file.** `POSTGRES_PASSWORD: $DB_PASSWORD`, without braces, gave a
+  plaintext secret finding and capped the score at 20, and a key without a value
+  gave a CRITICAL exploit chain. A literal password that starts with an escaped
+  dollar sign, such as `postgres://user:$$hunter2@db/app`, is now reported. (#533)
+
+- **The HTML, Markdown and PDF reports now list the most urgent findings first.**
+  They show only the first 50 findings (20 in the PDF), in the order of the
+  scan, which Trivy sorts by package name. CRITICAL and known-exploited findings
+  could be left out while less severe ones were listed. (#555)
 
 ## 2026.12.29
 

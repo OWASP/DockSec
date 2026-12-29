@@ -67,7 +67,9 @@ with tags of `trivy-action` and `setup-trivy`. Aqua's advisory
 [GHSA-69fq-xp46-6x23](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)
 has the exposure windows and says the malicious artifacts were removed. It
 matters here because DockSec uses the Trivy on your `PATH`. `docksec doctor`
-fails if that is one of these versions.
+fails if that is one of these versions, and releases after 2026.12.29.1 also refuse
+to scan with one and exit `3`. See
+[configuration](/docs/configuration).
 
 ## Running both
 

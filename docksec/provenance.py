@@ -194,12 +194,12 @@ def _heredocs(instruction: str) -> List[Tuple[bool, str]]:
     return [(bool(match.group(1)), match.group(3)) for match in matches if match]
 
 
-def _instructions(content: str) -> List[Tuple[int, str]]:
-    """Split a Dockerfile into ``(line, instruction)`` pairs.
+def _instruction_records(content: str) -> List[Tuple[int, str, List[int]]]:
+    """Split a Dockerfile into ``(start_index, instruction, line_indices)`` tuples.
 
-    Joins continuation lines and skips comments and heredoc bodies. The last
-    one matters here: a SQL heredoc has lines that start with ``FROM``. Raises
-    DockerfileError rather than guess where an unclosed heredoc ends.
+    Joins continuation lines, records the 0-based index of each non-comment,
+    non-blank line that belongs to the instruction, and skips heredoc bodies.
+    Raises DockerfileError rather than guess where an unclosed heredoc ends.
     """
     lines = content.lstrip("\ufeff").splitlines()
 
@@ -211,12 +211,14 @@ def _instructions(content: str) -> List[Tuple[int, str]]:
         if not _PARSER_DIRECTIVE.match(line.strip()):
             break
 
-    result = []
+    result: List[Tuple[int, str, List[int]]] = []
     index = 0
     while index < len(lines):
         start = index
         parts: List[str] = []
+        indices: List[int] = []
         while index < len(lines):
+            line_index = index
             text = lines[index].strip()
             index += 1
             # Comments and blank lines do not end a continued instruction.
@@ -225,14 +227,18 @@ def _instructions(content: str) -> List[Tuple[int, str]]:
                     continue
                 break
             if text.endswith(escape):
-                parts.append(text[:-1].strip())
+                part = text[:-1].strip()
+                parts.append(part)
+                if part:
+                    indices.append(line_index)
                 continue
             parts.append(text)
+            indices.append(line_index)
             break
         if not parts:
             continue
         instruction = " ".join(part for part in parts if part)
-        result.append((start + 1, instruction))
+        result.append((start, instruction, indices))
 
         for strip_tabs, terminator in _heredocs(instruction):
             while index < len(lines):
@@ -245,6 +251,19 @@ def _instructions(content: str) -> List[Tuple[int, str]]:
                     f"the heredoc <<{terminator} on line {start + 1} is never closed"
                 )
     return result
+
+
+def _instructions(content: str) -> List[Tuple[int, str]]:
+    """Split a Dockerfile into ``(line, instruction)`` pairs.
+
+    Joins continuation lines and skips comments and heredoc bodies. The last
+    one matters here: a SQL heredoc has lines that start with ``FROM``. Raises
+    DockerfileError rather than guess where an unclosed heredoc ends.
+    """
+    return [
+        (start + 1, instruction)
+        for start, instruction, _ in _instruction_records(content)
+    ]
 
 
 def _expand(value: str, variables: Dict[str, str]) -> Optional[str]:

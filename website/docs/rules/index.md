@@ -23,7 +23,7 @@ guidance on fixing or suppressing the finding.
 | [compose-no-network-segmentation](compose-no-network-segmentation.md) | LOW | No service defines a `networks:` key, so every service sits on the default network. |
 | [compose-no-new-privileges](compose-no-new-privileges.md) | LOW | `security_opt` does not include `no-new-privileges:true`. |
 | [compose-no-non-root-user](compose-no-non-root-user.md) | MEDIUM | A service has no `user:` directive, so it runs as whatever the image defaults to. |
-| [compose-no-resource-limits](compose-no-resource-limits.md) | LOW | A service sets neither `deploy.resources.limits` nor `mem_limit`/`cpu_limit`. |
+| [compose-no-resource-limits](compose-no-resource-limits.md) | LOW | A service sets neither `deploy.resources.limits` nor `mem_limit`/`cpus`. |
 | [compose-plaintext-secret-env](compose-plaintext-secret-env.md) | HIGH | An `environment` entry whose key names a credential carries a literal value. |
 | [compose-port-bound-all-interfaces](compose-port-bound-all-interfaces.md) | HIGH | A sensitive port is published without a host IP, binding it to `0.0.0.0`. |
 | [compose-privileged](compose-privileged.md) | CRITICAL | A service sets `privileged: true`. |
