@@ -20,7 +20,9 @@ and Docker Scout, then turns hundreds of findings into a short, ordered list:
 which CVEs are known to have been exploited or have higher predicted
 exploitation likelihood, which findings combine into an attack path, and the
 exact change that fixes each one. An optional AI pass explains the
-results in plain English. Everything runs on your machine.
+results in plain English. Scanners run on your machine, but a default scan also
+uses the network: what it sends, and how to turn it off, is in
+[Data flow and privacy](https://owasp.github.io/DockSec/docs/privacy).
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/OWASP/DockSec/main/images/demo.gif" alt="DockSec scanning a Dockerfile, then previewing its automatic fixes" width="900">
@@ -74,6 +76,7 @@ docksec -i myapp:latest --image-only --offline     # air-gapped, local Trivy DB 
 docksec --export-vex waivers.vex.json -i myapp:latest  # waivers as an OpenVEX document
 docksec doctor                                     # check the local setup
 docksec completion bash                            # shell completion (bash, zsh, fish)
+docksec Dockerfile --scan-only --audit-log audit.ndjson  # append-only audit evidence per scan run
 docksec mcp                                        # MCP server for coding assistants
 ```
 
@@ -98,8 +101,15 @@ Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-re
   or SPDX SBOM, and an OpenVEX export of the waivers.
 - **Honest output.** A deterministic 0-100 score, and coverage notes that say
   what the scan could not check.
-- **Local first.** No telemetry. Secrets are redacted before anything reaches an
-  AI provider, and `--provider ollama` keeps the AI pass on your own hardware.
+- **Local first, not offline by default.** The scanners run on your machine and
+  DockSec collects no usage data. A default scan can still pull missing images,
+  download the Trivy database and the KEV catalog, send CVE IDs to the EPSS
+  service and base image product names to endoflife.date, and run Docker Scout on
+  `-i` images if it is installed. `--offline` turns these off. Trivy also sends its
+  own anonymous usage data, even with `--offline`, unless you set
+  `TRIVY_DISABLE_TELEMETRY=true`.
+- **AI on your terms.** Secrets are redacted before anything reaches an AI
+  provider, and `--provider ollama` keeps the AI pass on your own hardware.
 
 ## AI analysis
 
