@@ -6,7 +6,9 @@ secret-carrying Dockerfile.
 """
 
 import json
+import subprocess
 import unittest
+from unittest.mock import patch
 
 from docksec.findings import (
     HADOLINT_SEVERITY,
@@ -14,6 +16,9 @@ from docksec.findings import (
     deduplicate,
     parse_hadolint_json,
     parse_trivy_config_json,
+    report,
+    run_hadolint,
+    run_trivy_config,
     summarize,
 )
 
@@ -101,6 +106,53 @@ class TestTrivyConfigParsing(unittest.TestCase):
         for raw in ("", "not json", "{}", '{"Results": null}'):
             with self.subTest(raw=raw):
                 self.assertEqual(parse_trivy_config_json(raw, "Dockerfile"), [])
+
+
+class TestUnreadableScannerOutput(unittest.TestCase):
+    """Output that cannot be read is a failed scan, not a clean one."""
+
+    HADOLINT = json.dumps([_hadolint("DL3002")])
+    TRIVY = _trivy_result([_misconfig("DS002")])
+
+    def _run(self, scan, stdout, returncode):
+        result = subprocess.CompletedProcess([], returncode, stdout=stdout, stderr="")
+        with patch("docksec.findings.subprocess.run", return_value=result):
+            return scan("Dockerfile")
+
+    def test_incomplete_or_unexpected_output_is_a_failure(self):
+        for scan, stdout, returncode in (
+            (run_hadolint, self.HADOLINT[:-5], -9),
+            (run_hadolint, "not json", 0),
+            (run_hadolint, "{}", 0),
+            (run_trivy_config, self.TRIVY[:-5], -9),
+            (run_trivy_config, "Usage: trivy config", 0),
+            (run_trivy_config, "[]", 0),
+        ):
+            with self.subTest(scan=scan.__name__, stdout=stdout):
+                ok, findings, error = self._run(scan, stdout, returncode)
+                self.assertFalse(ok)
+                self.assertEqual(findings, [])
+                self.assertIn("not valid JSON", error)
+
+    def test_complete_output_is_read(self):
+        """Hadolint exits 1 when it finds something, which is not a failure."""
+        for scan, stdout, returncode, expected in (
+            (run_hadolint, self.HADOLINT, 1, ["DL3002"]),
+            (run_hadolint, "[]", 0, []),
+            (run_trivy_config, self.TRIVY, 0, ["DS002"]),
+            (run_trivy_config, "{}", 0, []),
+        ):
+            with self.subTest(scan=scan.__name__, stdout=stdout):
+                ok, findings, error = self._run(scan, stdout, returncode)
+                self.assertTrue(ok)
+                self.assertEqual([f["VulnerabilityID"] for f in findings], expected)
+                self.assertIsNone(error)
+
+    def test_failed_scanner_is_not_reported_as_no_issues(self):
+        for errors, said in (([], True), (["Hadolint failed"], False)):
+            with self.subTest(errors=errors), patch("docksec.findings.ui") as ui:
+                report([], errors)
+                self.assertEqual(ui.success.called, said)
 
 
 class TestDeduplication(unittest.TestCase):

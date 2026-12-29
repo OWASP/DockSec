@@ -6,6 +6,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **A Dockerfile scanner that stops halfway is no longer reported as a clean
+  scan.** When Hadolint or `trivy config` was killed while it wrote its results,
+  DockSec could not read them and said "No Dockerfile issues found". The scan
+  is now reported as incomplete, as when the scanner is not installed. (#543)
+
 - **The AI pass now knows which Compose service a finding belongs to.** Package
   vulnerabilities and Dockerfile findings were sent to the model without their
   service, and Dockerfile line numbers without their file. Only the file name is
