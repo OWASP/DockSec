@@ -39,9 +39,9 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--model MODEL] [--compact-output]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
                [--output-dir DIR] [--json] [--sarif] [--sbom]
-               [--sbom-format {cyclonedx,spdx}] [--offline] [--fix]
-               [--dry-run] [--force] [--no-epss] [--verify-images]
-               [--no-kev]
+               [--sbom-format {cyclonedx,spdx}] [--sbom-check]
+               [--offline] [--fix] [--dry-run] [--force] [--no-epss]
+               [--verify-images] [--no-kev]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
                [--config FILE] [--no-config] [--print-config-schema] [--quiet]
@@ -87,6 +87,9 @@ options:
   --sbom-format {cyclonedx,spdx}
                         SBOM format to write with --sbom: cyclonedx
                         (.cdx.json, default) or spdx (.spdx.json)
+  --sbom-check          Write the SBOM and report which NTIA (2021) and CISA
+                        (2026) minimum elements it is missing (implies --sbom;
+                        CycloneDX only; does not change the exit code)
   --offline             Run without network access: use the local Trivy DB (no
                         DB update) and skip AI analysis
   --fix                 Apply the safe subset of the suggested Dockerfile
@@ -186,7 +189,10 @@ Every scan writes four report files by default; `--format` picks a subset:
 - **html**: an interactive report with severity cards, the score, the full
   finding table with fixed versions, and the AI findings.
 - **pdf**: a portable, presentation-ready document.
-- **json**: full machine-readable scan data, the same shape as `--json`.
+- **json**: scan metadata, severity counts and every finding. It follows the
+  same [versioned schema](/docs/reading-output#output-schema-and-versioning) as
+  `--json`, but leaves out some blocks, such as priority counts and exploit
+  chains.
 - **csv**: one row per finding. With zero findings DockSec still writes a
   header-only file, so automation never breaks on a missing file.
 - **markdown**: opt-in. A severity summary and finding table that renders in
@@ -201,6 +207,8 @@ Two more are independent of `--format`, because they target tooling:
   skip it. Feed it to Dependency-Track or any SBOM consumer.
   Add `--sbom-format spdx` to write an SPDX JSON document (`<image>.spdx.json`)
   instead. It lists packages, not vulnerabilities.
+- `--sbom-check` writes the CycloneDX SBOM and reports which NTIA and CISA minimum
+  elements it is missing. It does not read SPDX. See [SBOM check](./sbom-check).
 
 ## AI-assistant skills
 

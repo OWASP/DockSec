@@ -51,6 +51,21 @@ class TestFixedVersionSelection(unittest.TestCase):
             "1.5.2-6+deb12u2",
         )
 
+    def test_digits_next_to_letters_compare_numerically(self):
+        """String comparison would rank deb12u9 above deb12u10, and r9 above r10."""
+        for lower, higher in (
+            ("7.88.1-10+deb12u4", "7.88.1-10+deb12u15"),
+            ("3.0.11-1~deb12u9", "3.0.11-1~deb12u10"),
+            ("1:9.2p1-2+deb12u9", "1:9.2p1-2+deb12u10"),
+            ("1.36.1-r9", "1.36.1-r10"),
+            ("2.0.0-beta.9", "2.0.0-beta.10"),
+            ("2.0.0b9", "2.0.0b10"),
+            ("1.2.3-4.el9", "1.2.3-4.1.el9"),
+        ):
+            with self.subTest(higher=higher):
+                self.assertEqual(_best_fixed_version(f"{lower}, {higher}"), higher)
+                self.assertEqual(_best_fixed_version(f"{higher}, {lower}"), higher)
+
 
 class TestUpgradeCommands(unittest.TestCase):
     def test_commands_are_runnable_per_ecosystem(self):
@@ -109,6 +124,19 @@ class TestFixPlan(unittest.TestCase):
         # One upgrade must satisfy every finding against the package.
         self.assertEqual(plan.package_upgrades[0]["fixed"], "7.5.21")
         self.assertEqual(plan.package_upgrades[0]["finding_count"], 3)
+
+    def test_command_uses_the_highest_distro_revision(self):
+        """deb12u4 was kept although another finding needs deb12u15."""
+        target = "python:3.12-slim (debian 12.4)"
+        findings = [
+            _vuln("curl", "7.88.1-10+deb12u1", "7.88.1-10+deb12u4", vuln_id="CVE-1", target=target),
+            _vuln("curl", "7.88.1-10+deb12u1", "7.88.1-10+deb12u15", vuln_id="CVE-2", target=target),
+        ]
+        for order in (findings, findings[::-1]):
+            command = build_plan(order).package_upgrades[0]["command"]
+            self.assertEqual(
+                command, "apt-get install --only-upgrade -y curl=7.88.1-10+deb12u15"
+            )
 
     def test_compose_images_keep_their_own_fix_commands(self):
         """Two images with BusyBox on different Alpine releases were folded into

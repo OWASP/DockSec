@@ -35,14 +35,15 @@ export default function Home(): React.ReactElement {
         terminalTitle="docksec -i node:18"
         stats={[
           {value: '2,200', label: 'findings reported'},
-          {value: '9', label: 'worth fixing today'},
+          {value: '9', label: 'distinct CVEs in Fix Now'},
           {value: '0.999', label: 'top EPSS score'},
         ]}
         link={{to: '/docs/case-studies/node-18', label: 'Read the case study'}}>
         <p>
-          CVE-2026-31431 sits at the 100th EPSS percentile - near-certain exploitation. It is
-          rated <strong>HIGH</strong>, so a severity-sorted list puts it below 226 CRITICAL
-          findings that nobody is exploiting.
+          In this historical scan, CVE-2026-31431 had an EPSS probability of 99.9% and
+          was at the 100th percentile. It is rated <strong>HIGH</strong>, so a
+          severity-only list places it below 226 CRITICAL findings. EPSS does not
+          confirm or rule out current exploitation.
         </p>
         <p>
           That inversion is the whole argument for this tool. DockSec puts it first, labels

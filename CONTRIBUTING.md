@@ -235,8 +235,10 @@ DockSec/
 │   ├── epss.py               # EPSS lookups and priority tiers
 │   ├── kev.py                # CISA KEV known-exploited signal
 │   ├── completeness.py       # What a scan could not determine
+│   ├── sbom_check.py         # --sbom-check: NTIA and CISA minimum elements
 │   ├── remediation.py        # Fix plan: upgrade commands and file edits
 │   ├── autofix.py            # --fix
+│   ├── dockerfile.py         # Build stages and the final USER
 │   ├── ai_analysis.py        # The AI pass: context, prompt, injection hardening
 │   ├── score_calculator.py   # Deterministic 0-100 score
 │   ├── report_generator.py   # JSON, CSV, PDF, HTML, Markdown, SARIF, CycloneDX

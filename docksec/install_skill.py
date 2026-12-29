@@ -39,6 +39,8 @@ Common commands:
     docksec Dockerfile --sarif
 - CycloneDX SBOM of an image for supply-chain tooling:
     docksec --image-only -i myapp:latest --sbom
+- Same SBOM, plus which NTIA/CISA minimum elements it is missing:
+    docksec --image-only -i myapp:latest --sbom-check
 - Fully offline (local Trivy DB, no network, no AI):
     docksec --image-only -i myapp:latest --offline
 

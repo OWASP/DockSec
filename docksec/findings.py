@@ -26,7 +26,7 @@ import json
 import os
 import re
 import subprocess
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from docksec import output as ui
 from docksec.enums import Severity
@@ -368,7 +368,9 @@ def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool,
 
 
 def scan_dockerfile_findings(
-    dockerfile_path: str, offline: bool = False
+    dockerfile_path: str,
+    offline: bool = False,
+    ignored_ids: Optional[Iterable[str]] = None,
 ) -> Tuple[List[Dict], List[str]]:
     """Run both Dockerfile scanners and return ``(findings, errors)``.
 
@@ -394,6 +396,10 @@ def scan_dockerfile_findings(
     findings, dropped = deduplicate(hadolint_findings, trivy_findings)
     if dropped:
         logger.debug(f"Dropped {dropped} Hadolint finding(s) duplicated by Trivy config")
+
+    if ignored_ids:
+        excluded = set(ignored_ids)
+        findings = [f for f in findings if f.get("VulnerabilityID") not in excluded]
 
     findings.sort(
         key=lambda f: (-Severity.rank(f.get("Severity")), f.get("Line") or 0,
