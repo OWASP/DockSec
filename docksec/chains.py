@@ -70,7 +70,8 @@ def _parse_port(entry) -> tuple:
     parts = text.rsplit(":", 2)
     host_ip, published = None, None
     if len(parts) == 3:
-        host_ip, published = parts[0], parts[1]
+        # An IPv6 host IP is written in brackets here: "[::1]:5432:5432".
+        host_ip, published = parts[0].strip("[]"), parts[1]
     elif len(parts) == 2:
         published = parts[0]
     else:
