@@ -212,3 +212,9 @@ def _network_guard(request: Any, monkeypatch: Any) -> Iterator[None]:
     blocked = _install_net_guard(monkeypatch, request.node.nodeid)
     yield
     _fail_if_blocked(request.node.nodeid, blocked)
+
+
+@pytest.fixture(autouse=True)
+def _reset_checks_ready(monkeypatch: Any) -> None:
+    """Make every test start as if no ``trivy config`` scan had run yet."""
+    monkeypatch.setattr("docksec.findings._checks_ready", False)

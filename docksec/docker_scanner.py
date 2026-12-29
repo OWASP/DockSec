@@ -2,6 +2,9 @@ import os
 import json
 import subprocess
 import hashlib
+import threading
+import uuid
+from contextlib import suppress
 from copy import deepcopy
 from typing import List, Tuple, Dict, Optional
 from datetime import datetime
@@ -10,6 +13,7 @@ from pathlib import Path
 from docksec import output as ui  # aliased; a local var named `output` is used below
 from docksec.config import RESULTS_DIR
 from docksec.enums import Severity
+from docksec.trivy_runner import ParallelTrivy, run_trivy
 from docksec.utils import get_custom_logger
 from collections import defaultdict
 
@@ -17,8 +21,15 @@ from collections import defaultdict
 logger = get_custom_logger(__name__)
 
 class ScanResultsCache:
-    """Isolate raw scans from per-run filtering, EPSS and service tags."""
-    
+    """Isolate raw scans from per-run filtering, EPSS and service tags.
+
+    Compose scans run several scanners at once, each with its own instance over
+    the same file. Every change is therefore merged into what is on disk at
+    that moment, under a lock shared by all instances, so none is lost.
+    """
+
+    _file_lock = threading.RLock()
+
     def _load_cache(self) -> Dict:
         """Load cache from disk."""
         if os.path.exists(self.cache_file):
@@ -30,12 +41,17 @@ class ScanResultsCache:
         return {}
     
     def _save_cache(self) -> None:
-        """Save cache to disk."""
+        """Save cache to disk, replacing the file so no reader sees half."""
+        temp_file = f"{self.cache_file}.{uuid.uuid4().hex}.tmp"
         try:
-            with open(self.cache_file, 'w') as f:
-                json.dump(self.cache, f, indent=2)
+            with self._file_lock:
+                with open(temp_file, 'w') as f:
+                    json.dump(self.cache, f, indent=2)
+                os.replace(temp_file, self.cache_file)
         except IOError as e:
             logger.warning(f"Failed to save cache: {e}")
+            with suppress(OSError):
+                os.remove(temp_file)
     
     # Default time-to-live for cache entries, in hours. Vulnerability databases
     # move daily, so even a digest-accurate scan goes stale; override with
@@ -44,7 +60,8 @@ class ScanResultsCache:
 
     def __init__(self, cache_dir: str = RESULTS_DIR):
         self.cache_file = os.path.join(cache_dir, ".docksec_cache.json")
-        self.cache = self._load_cache()
+        with self._file_lock:
+            self.cache = self._load_cache()
         try:
             self.ttl_hours = float(os.getenv("DOCKSEC_CACHE_TTL_HOURS", self.DEFAULT_TTL_HOURS))
         except ValueError:
@@ -78,21 +95,25 @@ class ScanResultsCache:
         if entry is None:
             return None
         if self._is_expired(entry):
-            del self.cache[key]
-            self._save_cache()
+            with self._file_lock:
+                self.cache.update(self._load_cache())
+                self.cache.pop(key, None)
+                self._save_cache()
             return None
         return deepcopy(entry)
 
     def set(self, image_id: str, results: Dict, severity: str = "CRITICAL,HIGH", extra: str = "") -> None:
         """Cache scan results for an image scanned at a given severity."""
         key = self.get_key(image_id, severity, extra)
-        self.cache[key] = {
-            "image": image_id,
-            "severity": severity,
-            "timestamp": datetime.now().isoformat(),
-            "results": deepcopy(results)
-        }
-        self._save_cache()
+        with self._file_lock:
+            self.cache.update(self._load_cache())
+            self.cache[key] = {
+                "image": image_id,
+                "severity": severity,
+                "timestamp": datetime.now().isoformat(),
+                "results": deepcopy(results)
+            }
+            self._save_cache()
     
     def clear_old(self, days: int = 7) -> None:
         """Clear cache entries older than specified days."""
@@ -116,6 +137,9 @@ class ScanResultsCache:
             logger.info(f"Cleared {len(keys_to_delete)} old cache entries")
 
 class DockerSecurityScanner:
+    # Set when several scanners run at the same time.
+    _parallel_trivy: Optional[ParallelTrivy] = None
+
     @staticmethod
     def _validate_file_path(file_path: str) -> Path:
         """
@@ -257,7 +281,15 @@ class DockerSecurityScanner:
                     title = title[:57] + "..."
                 ui.detail(f"    - [{vuln.get('Severity')}] {vuln.get('VulnerabilityID', 'N/A')}: {title}")
     
-    def __init__(self, dockerfile_path: Optional[str], image_name: Optional[str], results_dir: str = RESULTS_DIR, scan_only: bool = False, offline: bool = False):
+    def __init__(
+        self,
+        dockerfile_path: Optional[str],
+        image_name: Optional[str],
+        results_dir: str = RESULTS_DIR,
+        scan_only: bool = False,
+        offline: bool = False,
+        parallel_trivy: Optional[ParallelTrivy] = None,
+    ):
         """
         Initialize the Docker Security Scanner with a Dockerfile path and/or image name.
         Verifies that required tools are installed and the specified files exist.
@@ -267,6 +299,8 @@ class DockerSecurityScanner:
             image_name: Name of the Docker image to scan
             results_dir: Directory to store scan results
             scan_only: When True, skip LLM initialization and use local scoring only
+            parallel_trivy: Shared by scanners that run at the same time, to
+                keep their Trivy processes from interfering with each other
 
         Raises:
             ValueError: If required tools are missing or specified files don't exist
@@ -291,6 +325,7 @@ class DockerSecurityScanner:
         # is used (uses the already-downloaded Trivy vuln DB). Threaded into the
         # image scan calls and SBOM generation below.
         self.offline = offline
+        self._parallel_trivy = parallel_trivy
         self.analysis_score = None  # Initialize to avoid AttributeError when accessed before calculation
         
         # Scoring is deterministic. It used to ask a model to "Score Docker
@@ -663,6 +698,20 @@ class DockerSecurityScanner:
         
         return filtered_vulnerabilities
     
+    def _trivy_json_command(self, severity: str) -> List[str]:
+        """The Trivy command for a machine-readable scan of the image."""
+        cmd = [
+            'trivy',
+            'image',
+            '-f', 'json',
+            '--severity', severity,
+            '--no-progress',
+            '--skip-version-check',
+        ]
+        if getattr(self, 'offline', False):
+            cmd += ['--offline-scan', '--skip-db-update']
+        return cmd + [self.image_name or ""]
+
     def scan_image_json(self, severity: str = "CRITICAL,HIGH") -> Tuple[bool, Optional[List[Dict]]]:
         """
         Scan Docker image using Trivy and return the results as structured data (compact).
@@ -700,26 +749,11 @@ class DockerSecurityScanner:
                     total=None
                 )
                 
-                trivy_cmd = [
-                    'trivy',
-                    'image',
-                    '-f', 'json',
-                    '--severity', severity,
-                    '--no-progress',
-                    '--skip-version-check',
-                ]
-                if getattr(self, 'offline', False):
-                    trivy_cmd += ['--offline-scan', '--skip-db-update']
-                trivy_cmd.append(self.image_name)
-
-                result = subprocess.run(
-                    trivy_cmd,
-                    capture_output=True,
-                    text=True,
-                    encoding='utf-8',
-                    timeout=600,
-                    shell=False
-                )
+                trivy_cmd = self._trivy_json_command(severity)
+                if self._parallel_trivy:
+                    result = self._parallel_trivy.scan_json(trivy_cmd)
+                else:
+                    result = run_trivy(trivy_cmd)
                 
                 progress.update(scan_task, completed=True)
             
@@ -784,14 +818,12 @@ class DockerSecurityScanner:
                 trivy_cmd += ['--offline-scan', '--skip-db-update']
             trivy_cmd.append(self.image_name)
 
-            result = subprocess.run(
-                trivy_cmd,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                timeout=600,
-                shell=False
-            )
+            if self._parallel_trivy:
+                result = self._parallel_trivy.scan_table(
+                    trivy_cmd, self._trivy_json_command(severity), severity
+                )
+            else:
+                result = run_trivy(trivy_cmd)
             
             # In compact mode, we mostly rely on scan_image_json for output
             # This method is kept for backward compatibility and full text results

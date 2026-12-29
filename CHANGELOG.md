@@ -26,6 +26,13 @@ All notable changes to DockSec are documented in this file.
   gives the same findings on every machine. A bare `${VAR}` and the `:?` and
   `:+` forms are left as written, and `$$` becomes a literal `$`. (#497)
 
+### Changed
+
+- **Compose services are scanned in parallel, up to four at a time.** Findings,
+  failed services and terminal output keep the order of the compose file. Set
+  `DOCKSEC_COMPOSE_WORKERS` to change the limit; `1` scans one service after
+  another as before. (#252)
+
 ## 2026.12.29
 
 ### Fixed

@@ -1,6 +1,8 @@
 import os
 import re
-from typing import Dict, List, Any, Optional
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Dict, List, Any, Iterator, Optional
 from pathlib import Path
 
 try:
@@ -8,6 +10,7 @@ try:
 except ImportError:
     raise ImportError("ruamel.yaml is required for compose scanning. Install with: pip install ruamel.yaml")
 
+from docksec import output as ui
 from docksec.chains import (
     SENSITIVE_SERVICE_PORTS,
     _normalize_posix_path,
@@ -15,12 +18,16 @@ from docksec.chains import (
 )
 from docksec.enums import Severity
 from docksec.redact import has_url_password
+from docksec.trivy_runner import ParallelTrivy
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
 
 logger = get_custom_logger(__name__)
 
 RULE_DOC_BASE_URL = "https://github.com/OWASP/DockSec/blob/main/docs/rules"
+
+# How many services are scanned at once. Override with DOCKSEC_COMPOSE_WORKERS.
+DEFAULT_COMPOSE_WORKERS = 4
 
 
 _VARIABLE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
@@ -579,6 +586,43 @@ def _image_is_latest_or_untagged(image: str) -> bool:
     return ':' not in last or last.endswith(':latest')
 
 
+@dataclass
+class _ServiceTarget:
+    """A compose service with something to scan."""
+    name: str
+    dockerfile_path: Optional[str]
+    image_name: Optional[str]
+    has_healthcheck: bool = False
+
+
+@dataclass
+class _ServiceResult:
+    """What scanning one service contributes to the combined results."""
+    findings: List[Dict] = field(default_factory=list)
+    failures: List[Dict] = field(default_factory=list)
+    dockerfile_output: Optional[str] = None
+    image_output: Optional[str] = None
+    terminal_output: ui.DeferredOutput = field(default_factory=list)
+
+
+def _worker_limit() -> int:
+    """Read DOCKSEC_COMPOSE_WORKERS, or use the default if it is unusable."""
+    raw = os.getenv("DOCKSEC_COMPOSE_WORKERS", "").strip()
+    if not raw:
+        return DEFAULT_COMPOSE_WORKERS
+    try:
+        workers = int(raw)
+    except ValueError:
+        workers = 0
+    if workers < 1:
+        ui.warn(
+            f"Ignoring DOCKSEC_COMPOSE_WORKERS={raw!r}: expected a whole "
+            f"number of 1 or more. Using {DEFAULT_COMPOSE_WORKERS}."
+        )
+        return DEFAULT_COMPOSE_WORKERS
+    return workers
+
+
 class ComposeOrchestrator:
     def __init__(self, compose_path: str, scan_only: bool = False, offline: bool = False):
         self.compose_path = compose_path
@@ -607,17 +651,70 @@ class ComposeOrchestrator:
         
         dockerfile_outputs = []
         image_outputs = []
-        all_success = True
         failed_services = []
+
         missing_dockerfiles: List[Dict[str, str]] = []
-        
+
+        targets = self._service_targets(services, missing_dockerfiles)
+        results = self._scan_targets(targets, severity)
+        for target, result in zip(targets, results):
+            header = f"--- Service: {target.name} ---"
+            if result.dockerfile_output:
+                dockerfile_outputs.append(
+                    f"{header}\n{result.dockerfile_output}"
+                )
+            if result.image_output:
+                image_outputs.append(f"{header}\n{result.image_output}")
+            all_findings.extend(result.findings)
+            failed_services.extend(result.failures)
+        all_success = not failed_services
+
+        from datetime import datetime
+        return {
+            'dockerfile_scan': {
+                'success': all_success,
+                'output': (
+                    "\n\n".join(dockerfile_outputs)
+                    or "No Dockerfile issues found or scanned."
+                ),
+                'skipped': not bool(dockerfile_outputs)
+            },
+            'image_scan': {
+                'success': all_success,
+                'output': (
+                    "\n\n".join(image_outputs)
+                    or "No image issues found or scanned."
+                ),
+                'skipped': not bool(image_outputs)
+            },
+            'json_data': all_findings,
+            'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            'image_name': "Multiple Services",
+            'missing_dockerfiles': missing_dockerfiles,
+            'dockerfile_path': self.compose_path,
+            'scan_mode': 'compose',
+            'failed_services': failed_services,
+            'total_services': len(services),
+            'included_files': self.scanner.get_included_files()
+        }
+
+    def _service_targets(
+        self,
+        services: Dict[str, Dict],
+        missing_dockerfiles: List[Dict[str, str]],
+    ) -> List[_ServiceTarget]:
+        """Resolve what to scan for each service, in compose-file order.
+
+        Local Dockerfiles that do not exist are added to missing_dockerfiles.
+        """
+        targets = []
         for service_name, config in services.items():
             if not isinstance(config, dict):
                 continue
-                
+
             dockerfile_path = None
             image_name = config.get('image')
-            
+
             build = config.get('build')
             if build:
                 if isinstance(build, str):
@@ -628,7 +725,7 @@ class ComposeOrchestrator:
                     dockerfile_path = os.path.join(context, dockerfile)
                 if dockerfile_path:
                     dockerfile_path = os.path.expanduser(dockerfile_path)
-                    
+
             if dockerfile_path and not os.path.isfile(dockerfile_path):
                 # Try relative to compose file
                 compose_dir = os.path.dirname(self.compose_path)
@@ -644,110 +741,134 @@ class ComposeOrchestrator:
                             "path": os.path.normpath(dockerfile_path)
                         })
                     dockerfile_path = None
-                    
+
             if not dockerfile_path and not image_name:
                 continue
-                
-            logger.info(f"Scanning service {service_name} (Dockerfile: {dockerfile_path}, Image: {image_name})")
-            
+            targets.append(_ServiceTarget(
+                service_name, dockerfile_path, image_name,
+                has_healthcheck=_service_defines_healthcheck(config)
+            ))
+        return targets
+
+    def _scan_targets(
+        self, targets: List[_ServiceTarget], severity: str
+    ) -> Iterator[_ServiceResult]:
+        """Scan every target and yield the results in the order of ``targets``.
+
+        Services that share an image are scanned one after another by the same
+        worker, so the later ones reuse the cached result of the first instead
+        of pulling and scanning the image again.
+        """
+        groups: Dict[Any, List[int]] = {}
+        for index, target in enumerate(targets):
+            key = str(target.image_name) if target.image_name else index
+            groups.setdefault(key, []).append(index)
+
+        workers = min(_worker_limit(), len(groups))
+        if workers <= 1:
+            for target in targets:
+                yield self._scan_service(target, severity)
+            return
+
+        ui.info(f"Scanning {len(targets)} services, up to {workers} at a time")
+        trivy = ParallelTrivy(offline=self.offline)
+
+        def scan_group(indexes: List[int]) -> Dict[int, _ServiceResult]:
+            results = {}
+            for index in indexes:
+                target = targets[index]
+                trivy.raise_if_stopped()
+                with ui.deferred() as terminal_output:
+                    result = self._scan_service(target, severity, trivy)
+                result.terminal_output = terminal_output
+                results[index] = result
+            return results
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {}
+            for indexes in groups.values():
+                future = pool.submit(scan_group, indexes)
+                futures.update(dict.fromkeys(indexes, future))
             try:
-                service_scanner = DockerSecurityScanner(
-                    dockerfile_path=dockerfile_path,
-                    image_name=image_name,
-                    scan_only=self.scan_only,
-                    offline=self.offline
-                )
-                
-                # Disable cache for service scans to ensure fresh results?
-                # service_scanner.use_cache = False
-                
-                if dockerfile_path and not image_name:
-                    # Only dockerfile
-                    df_success, df_output = service_scanner.scan_dockerfile()
-                    if not df_success:
-                        all_success = False
-                        failed_services.append({
-                            "service": service_name,
-                            "reason": "Dockerfile scan failed"
-                        })
-                    if df_output:
-                        dockerfile_outputs.append(f"--- Service: {service_name} ---\n{df_output}")
-                elif image_name and not dockerfile_path:
-                    # Only image
-                    res = service_scanner.run_image_only_scan(severity)
-                    if not res['image_scan']['success']:
-                        all_success = False
-                        failed_services.append({
-                            "service": service_name,
-                            "reason": "Image scan failed"
-                        })
-                    if res['image_scan']['output']:
-                        image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
-                    if res.get('json_data'):
-                        # Tag findings with service name, and with the image so
-                        # the fix plan keeps each image's upgrades apart (#388)
-                        for f in res['json_data']:
-                            f['Target'] = f"{service_name} ({f.get('Target', '')})"
-                            f['Image'] = image_name
-                        all_findings.extend(res['json_data'])
+                for index in range(len(targets)):
+                    result = futures[index].result()[index]
+                    ui.replay(result.terminal_output)
+                    yield result
+            except BaseException:
+                # Ctrl-C: end the running Trivy commands and start no others.
+                # Leaving the pool still waits for the workers. That is quick,
+                # unless the signal reached only DockSec, not its process
+                # group, during an image pull or a Dockerfile scan.
+                trivy.stop()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+
+    def _scan_service(
+        self,
+        target: _ServiceTarget,
+        severity: str,
+        trivy: Optional[ParallelTrivy] = None,
+    ) -> _ServiceResult:
+        """Scan one service, recording a failure instead of raising it."""
+        result = _ServiceResult()
+
+        def fail(reason: str) -> None:
+            result.failures.append({"service": target.name, "reason": reason})
+
+        logger.info(
+            f"Scanning service {target.name} "
+            f"(Dockerfile: {target.dockerfile_path}, "
+            f"Image: {target.image_name})"
+        )
+        try:
+            scanner = DockerSecurityScanner(
+                dockerfile_path=target.dockerfile_path,
+                image_name=target.image_name,
+                scan_only=self.scan_only,
+                offline=self.offline,
+                parallel_trivy=trivy
+            )
+
+            if not target.image_name:
+                # Only dockerfile
+                success, dockerfile_output = scanner.scan_dockerfile()
+                if not success:
+                    fail("Dockerfile scan failed")
+                result.dockerfile_output = dockerfile_output
+                return result
+
+            if target.dockerfile_path:
+                # Both
+                if target.has_healthcheck:
+                    # The Dockerfile does not need its own HEALTHCHECK (#397)
+                    res = scanner.run_full_scan(
+                        severity, ignored_dockerfile_ids={"DS026"}
+                    )
                 else:
-                    # Both
-                    ignored_df_ids = {"DS026"} if _service_defines_healthcheck(config) else None
-                    if ignored_df_ids:
-                        res = service_scanner.run_full_scan(severity, ignored_dockerfile_ids=ignored_df_ids)
-                    else:
-                        res = service_scanner.run_full_scan(severity)
-                    if not res['dockerfile_scan']['success'] or not res['image_scan']['success']:
-                        all_success = False
+                    res = scanner.run_full_scan(severity)
+                dockerfile_scan = res['dockerfile_scan']
+                if not dockerfile_scan['success']:
+                    fail("Dockerfile scan failed")
+                if not dockerfile_scan.get('skipped'):
+                    result.dockerfile_output = dockerfile_scan.get('output')
+            else:
+                # Only image
+                res = scanner.run_image_only_scan(severity)
 
-                        if not res['dockerfile_scan']['success']:
-                            failed_services.append({
-                                "service": service_name,
-                                "reason": "Dockerfile scan failed"
-                            })
+            image_scan = res['image_scan']
+            if not image_scan['success']:
+                fail("Image scan failed")
+            if not image_scan.get('skipped'):
+                result.image_output = image_scan.get('output')
 
-                        if not res['image_scan']['success']:
-                            failed_services.append({
-                                "service": service_name,
-                                "reason": "Image scan failed"
-                            })
-
-                    if res['dockerfile_scan'].get('output') and not res['dockerfile_scan'].get('skipped'):
-                        dockerfile_outputs.append(f"--- Service: {service_name} ---\n{res['dockerfile_scan']['output']}") # type: ignore
-                    if res['image_scan'].get('output') and not res['image_scan'].get('skipped'):
-                        image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
-                    if res.get('json_data'):
-                        for f in res['json_data']:
-                            f['Target'] = f"{service_name} ({f.get('Target', '')})"
-                            f['Image'] = image_name
-                        all_findings.extend(res['json_data'])
-            except Exception as e:
-                logger.error(f"Failed to scan service {service_name}: {e}")
-                all_success = False
-                failed_services.append({
-                    "service": service_name,
-                    "reason": str(e)
-                })
-                
-        from datetime import datetime
-        return {
-            'dockerfile_scan': {
-                'success': all_success,
-                'output': "\n\n".join(dockerfile_outputs) if dockerfile_outputs else "No Dockerfile issues found or scanned.",
-                'skipped': not bool(dockerfile_outputs)
-            },
-            'image_scan': {
-                'success': all_success,
-                'output': "\n\n".join(image_outputs) if image_outputs else "No image issues found or scanned.",
-                'skipped': not bool(image_outputs)
-            },
-            'json_data': all_findings,
-            'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            'image_name': "Multiple Services",
-            'missing_dockerfiles': missing_dockerfiles,
-            'dockerfile_path': self.compose_path,
-            'scan_mode': 'compose',
-            'failed_services': failed_services,
-            'total_services': len(services),
-            'included_files': self.scanner.get_included_files()
-        }
+            for finding in res.get('json_data') or []:
+                # Tag findings with service name, and with the image so the fix
+                # plan keeps each image's upgrades apart (#388)
+                source = finding.get('Target', '')
+                finding['Target'] = f"{target.name} ({source})"
+                finding['Image'] = target.image_name
+                result.findings.append(finding)
+        except Exception as e:
+            logger.error(f"Failed to scan service {target.name}: {e}")
+            fail(str(e))
+        return result

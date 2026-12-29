@@ -17,8 +17,11 @@ Design notes:
   box-drawing table borders only.
 """
 
+import io
 import sys
-from typing import Dict, Iterable, List, Optional
+import threading
+from contextlib import contextmanager
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from rich.box import SQUARE
 from rich.console import Console
@@ -28,6 +31,11 @@ from rich.text import Text
 # Module-level state configured once by the CLI.
 _state = {"quiet": False, "no_color": False, "json_mode": False}
 _console: Optional[Console] = None
+
+# Set per thread by deferred(), so a worker's output can be held back.
+_thread = threading.local()
+
+DeferredOutput = List[Tuple[Tuple[Any, ...], Dict[str, Any]]]
 
 # Severity display order and colors used across the summary.
 _SEVERITY_STYLES = [
@@ -55,12 +63,55 @@ def configure(quiet: bool = False, no_color: bool = False, json_mode: bool = Fal
 
 
 def get_console() -> Console:
-    """Return the shared console, creating a default one if needed."""
+    """Return the shared console, creating a default one if needed.
+
+    Inside deferred() this is the calling thread's recording console instead.
+    """
+    recording = getattr(_thread, "console", None)
+    if recording is not None:
+        return recording
     global _console
     if _console is None:
         stream = sys.stderr if _state["json_mode"] else sys.stdout
         _console = Console(file=stream, no_color=_state["no_color"], highlight=False)
     return _console
+
+
+class _RecordingConsole(Console):
+    """Keeps print() calls instead of rendering them.
+
+    Recording the calls rather than rendered text means replay() goes through
+    the real console, so color, width and --json routing apply as usual.
+    """
+
+    def __init__(self) -> None:
+        # Not a terminal, so live spinners stay off.
+        super().__init__(file=io.StringIO(), force_terminal=False)
+        self.calls: DeferredOutput = []
+
+    def print(self, *args: Any, **kwargs: Any) -> None:
+        self.calls.append((args, kwargs))
+
+
+@contextmanager
+def deferred() -> Iterator[DeferredOutput]:
+    """Hold back everything the current thread prints, for a later replay().
+
+    Workers that run at the same time would otherwise interleave their lines.
+    """
+    console = _RecordingConsole()
+    _thread.console = console
+    try:
+        yield console.calls
+    finally:
+        _thread.console = None
+
+
+def replay(calls: DeferredOutput) -> None:
+    """Print output collected by deferred()."""
+    console = get_console()
+    for args, kwargs in calls:
+        console.print(*args, **kwargs)
 
 
 def is_json_mode() -> bool:

@@ -52,6 +52,10 @@ docksec --compose examples/compose/docker-compose-insecure.yml --scan-only
 | `docker-compose-insecure.yml` | 6 CRITICAL/HIGH config findings | 3 exploit chains, score 0 |
 | `docker-compose-secure.yml` | 0 config findings | base-image CVEs only |
 
+Services are scanned in parallel, up to four at a time, and reported in the
+order the compose file lists them. Set `DOCKSEC_COMPOSE_WORKERS` to change the
+limit, for example to `1` on a small CI runner.
+
 The insecure stack is the best demonstration of what DockSec does that a
 per-file scanner cannot: it reports **exploit chains** across services -
 a socket mount plus a published port is one path to host compromise, not two

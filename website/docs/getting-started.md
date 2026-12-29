@@ -16,7 +16,8 @@ pip install docksec
 ```
 
 DockSec shells out to [Trivy](https://github.com/aquasecurity/trivy) and
-[Hadolint](https://github.com/hadolint/hadolint). Install both:
+[Hadolint](https://github.com/hadolint/hadolint), and needs Trivy 0.63.0 or later.
+Install both:
 
 ```bash
 python -m docksec.setup_external_tools
