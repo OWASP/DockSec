@@ -18,6 +18,13 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **Secrets passed as command arguments no longer reach the AI provider.**
+  Redaction matched `--password=value` but not `--password value`,
+  `docker login -p`, `curl -u user:value`, a header such as
+  `Authorization: Bearer value`, the same options in an exec-form `CMD`, or an
+  `ENV KEY` with its value on the next line. References such as `$TOKEN` and
+  `$(cat /run/secrets/token)` stay visible. (#568)
+
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
   and 4 volumes per service, and cut the rest without a note. (#531)
