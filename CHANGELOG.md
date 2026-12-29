@@ -17,6 +17,19 @@ All notable changes to DockSec are documented in this file.
   ended with "Read-only file system: '/work/results'". Reports are written to
   `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
 
+- **Compose files that use `${VAR:-default}` or `${VAR-default}` are now scanned
+  with the default value filled in.** DockSec read the text as written, so
+  values that came from a default were missed, `image:
+  postgres:${PG_VERSION:-16}` failed with an invalid image name, and `build:
+  ${APP_DIR:-./app}` was reported as a missing Dockerfile. Only defaults written
+  in the file are used, never `.env` or the shell environment, so the same file
+  gives the same findings on every machine. A bare `${VAR}` and the `:?` and
+  `:+` forms are left as written, and `$$` becomes a literal `$`. (#497)
+
+## 2026.12.29
+
+### Fixed
+
 - **Exploit chains no longer treat a port bound to `[::1]` as public.** A
   database published as `[::1]:5432:5432` was reported as reachable from any
   host, although the IPv6 loopback address only accepts connections from the
