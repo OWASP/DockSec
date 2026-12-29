@@ -184,6 +184,23 @@ services:
 
 
 @pytest.mark.parametrize(
+    ("setting", "expected_finding"),
+    [
+        ("cpus: 0.5", False),
+        ("mem_limit: 512m", False),
+        ("cpu_shares: 512", True),  # a weight, not a limit
+    ],
+)
+def test_resource_limits_with_top_level_keys(tmp_path, setting, expected_finding):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  app:\n    image: myapp:1.0\n    {setting}\n")
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    rule_ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-no-resource-limits" in rule_ids) is expected_finding
+
+
+@pytest.mark.parametrize(
     ("image", "expected_finding"),
     [
         ("registry:5000/app", True),

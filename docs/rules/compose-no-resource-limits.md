@@ -4,7 +4,7 @@
 
 ## What it catches
 
-A service sets neither `deploy.resources.limits` nor `mem_limit`/`cpu_limit`.
+A service sets neither `deploy.resources.limits` nor `mem_limit`/`cpus`.
 
 ## Example
 
