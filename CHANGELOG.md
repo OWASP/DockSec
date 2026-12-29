@@ -18,6 +18,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The end-of-life check now sees the Alpine version in `eclipse-temurin` tags.**
+  These tags write it with a dash, as in `21-jre-alpine-3.20`, so an end-of-life
+  Alpine was not reported. (#566)
+
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
   and 4 volumes per service, and cut the rest without a note. (#531)

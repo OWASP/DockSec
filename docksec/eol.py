@@ -284,7 +284,10 @@ def releases_for(reference: str) -> Tuple[List[Release], Optional[str]]:
     elif product in ("debian", "ubuntu") and CODENAME_PRODUCTS.get(words[0]) == product:
         releases.append(Release(product, codename=words[0]))
 
-    for word in words[1:]:
+    for word, following in zip(words[1:], words[2:] + [""]):
+        if word == "alpine":
+            # eclipse-temurin writes "alpine-3.20", the other images "alpine3.20".
+            word += following
         alpine = _ALPINE_SUFFIX.match(word)
         if alpine and product != "alpine-linux":
             releases.append(Release("alpine-linux", version=alpine.group(1)))

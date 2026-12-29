@@ -268,6 +268,13 @@ class TestTagMapping(unittest.TestCase):
                 eol.Release("eclipse-temurin", version="17"),
                 eol.Release("ubuntu", codename="jammy"),
             ],
+            "eclipse-temurin:21-jre-alpine-3.20": [
+                eol.Release("eclipse-temurin", version="21"),
+                eol.Release("alpine-linux", version="3.20"),
+            ],
+            "eclipse-temurin:21-jre-alpine": [
+                eol.Release("eclipse-temurin", version="21"),
+            ],
         }
         for reference, expected in cases.items():
             with self.subTest(reference=reference):
