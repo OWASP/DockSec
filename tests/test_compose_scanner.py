@@ -1052,3 +1052,26 @@ def test_variable_default_image_is_scanned(tmp_path, mocker):
 
     assert results["failed_services"] == []
     assert scanner_class.call_args.kwargs["image_name"] == "postgres:16"
+
+
+EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples" / "compose"
+
+
+def _example_findings(name):
+    scanner = ComposeScanner(str(EXAMPLES_DIR / name))
+    assert scanner.parse() is True
+    findings = scanner.scan()
+    # An unparsed or empty file also yields no findings.
+    assert set(scanner.get_services()) == {"web", "db"}
+    return [
+        (f["VulnerabilityID"], f["Severity"], f["Target"]) for f in findings
+    ]
+
+
+def test_secure_example_has_no_findings():
+    """The docs promise "0 config findings", which covers LOW severity too."""
+    assert _example_findings("docker-compose-secure.yml") == []
+
+
+def test_insecure_example_has_findings():
+    assert _example_findings("docker-compose-insecure.yml")
