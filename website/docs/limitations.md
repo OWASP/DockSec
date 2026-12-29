@@ -31,6 +31,13 @@ Compose file. A single-service Compose file has no cross-service chain to find.
 them. The default policy only warns, so add `--incomplete-policy fail` to exit
 `3` in CI.
 
+## Compose variables use only defaults written in the file
+
+`--compose` resolves `${VAR:-default}` and `${VAR-default}` from the file, not
+from `.env` or the shell environment. A bare `${VAR}` is left as written, since
+its value is not known without running Compose somewhere else. The same file
+therefore gives the same findings on every machine.
+
 ## Offline mode has a precondition
 
 `--offline` uses the Trivy database already on disk and skips the update. There

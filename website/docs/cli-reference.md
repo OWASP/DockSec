@@ -40,7 +40,7 @@ usage: docksec [-h] [-i IMAGE] [-c [COMPOSE]] [--ai-only] [--scan-only]
                [--severity SEVERITY] [--fail-on SEVERITY] [--format FORMAT]
                [--output-dir DIR] [--json] [--sarif] [--sbom]
                [--sbom-format {cyclonedx,spdx}] [--sbom-check]
-               [--offline] [--fix] [--dry-run] [--force] [--no-epss]
+               [--offline] [--fix] [--dry-run] [--force] [--no-eol] [--no-epss]
                [--verify-images] [--no-kev]
                [--incomplete-policy {warn,fail}] [--no-redact] [--no-cache]
                [--ignore-file FILE] [--baseline FILE] [--update-baseline]
@@ -99,6 +99,9 @@ options:
   --dry-run             With --fix, print the diff without writing anything
   --force               With --fix, apply changes even when the git working
                         tree has uncommitted changes to the target file
+  --no-eol              Skip the end-of-life check of Dockerfile base images
+                        against endoflife.date (only product names such as
+                        "python" are ever sent; implied by --offline)
   --no-epss             Skip the EPSS exploitation-likelihood lookup and rank
                         findings by severity alone (only CVE IDs are ever
                         sent; implied by --offline)
@@ -189,7 +192,10 @@ Every scan writes four report files by default; `--format` picks a subset:
 - **html**: an interactive report with severity cards, the score, the full
   finding table with fixed versions, and the AI findings.
 - **pdf**: a portable, presentation-ready document.
-- **json**: full machine-readable scan data, the same shape as `--json`.
+- **json**: scan metadata, severity counts and every finding. It follows the
+  same [versioned schema](/docs/reading-output#output-schema-and-versioning) as
+  `--json`, but leaves out some blocks, such as priority counts and exploit
+  chains.
 - **csv**: one row per finding. With zero findings DockSec still writes a
   header-only file, so automation never breaks on a missing file.
 - **markdown**: opt-in. A severity summary and finding table that renders in
