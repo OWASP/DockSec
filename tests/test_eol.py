@@ -177,6 +177,31 @@ class TestSeverity(_DockerfileTestCase):
 
         self.assertEqual([f["Severity"] for f in findings], ["MEDIUM"])
 
+    def test_a_heredoc_line_starting_with_from_is_not_a_stage(self):
+        # Read as a stage, it would make the shipped image look like a build
+        # stage, and its HIGH finding would pass --fail-on high as MEDIUM.
+        cases = {
+            "python": "RUN python3 <<EOF\nfrom os import path\nEOF\n",
+            "sql": "RUN psql <<-'SQL'\n\tSELECT id\n\tFROM users;\n\tSQL\n",
+            "copy": "COPY <<EOF /app/main.py\nfrom flask import Flask\nEOF\n",
+        }
+        for name, heredoc in cases.items():
+            with self.subTest(heredoc=name):
+                findings, summary = self.scan(f"FROM python:3.8-slim\n{heredoc}USER 1000\n")
+
+                self.assertEqual([f["Severity"] for f in findings], ["HIGH"])
+                self.assertNotIn("build stage", findings[0]["Description"])
+                self.assertEqual(summary["skipped"], {})
+
+    def test_an_arg_default_built_from_another_arg_is_checked(self):
+        findings, summary = self.scan(
+            "ARG PY=3.8\nARG TAG=${PY}-slim\nFROM python:${TAG}\n"
+        )
+
+        self.assertEqual([f["Severity"] for f in findings], ["HIGH"])
+        self.assertIn("python:3.8-slim", findings[0]["Title"])
+        self.assertEqual(summary["skipped"], {})
+
     def test_the_nearest_supported_release_skips_releases_that_are_also_eol(self):
         findings, _ = self.scan("FROM node:18-alpine\n")
 
@@ -309,6 +334,24 @@ class TestDockerfileParsing(unittest.TestCase):
         )
 
         self.assertEqual([image.reference for image in images], ["python:3.13"])
+        self.assertEqual(unresolved, 1)
+
+    def test_an_instruction_after_a_heredoc_keeps_its_line(self):
+        images, _ = eol.parse_base_images(
+            "FROM python:3.8 AS build\nRUN <<EOF\nfrom x\nEOF\nFROM debian:bookworm\n"
+        )
+
+        self.assertEqual(
+            [(image.reference, image.line, image.final) for image in images],
+            [("python:3.8", 1, False), ("debian:bookworm", 5, True)],
+        )
+
+    def test_an_arg_default_that_uses_an_unset_arg_is_unresolved(self):
+        images, unresolved = eol.parse_base_images(
+            "ARG PY\nARG TAG=${PY}-slim\nFROM python:${TAG}\n"
+        )
+
+        self.assertEqual(images, [])
         self.assertEqual(unresolved, 1)
 
 
@@ -466,6 +509,14 @@ class TestCliWiring(_DockerfileTestCase):
     def test_an_unexpected_eol_failure_does_not_abort_the_scan(self):
         with patch("docksec.eol.scan", side_effect=RuntimeError("boom")):
             results = self._main()
+
+        self.assertEqual(results["json_data"], [])
+        self.assertEqual(
+            results["eol_check"]["failed_products"], ["the base images"]
+        )
+
+    def test_an_unclosed_heredoc_is_reported_as_not_checked(self):
+        results = self._main(dockerfile="FROM python:3.8-slim\nRUN <<EOF\necho hi\n")
 
         self.assertEqual(results["json_data"], [])
         self.assertEqual(

@@ -34,6 +34,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from docksec.enums import Severity
 from docksec.findings import _finding
+from docksec.provenance import _instructions
 from docksec.utils import get_custom_logger
 
 logger = get_custom_logger(__name__)
@@ -144,30 +145,6 @@ class Release(NamedTuple):
     codename: Optional[str] = None
 
 
-def _logical_lines(text: str) -> List[Tuple[int, str]]:
-    """Join backslash continuations, keeping the line each instruction starts on."""
-    lines: List[Tuple[int, str]] = []
-    start = 0
-    parts: List[str] = []
-    for number, raw in enumerate(text.splitlines(), start=1):
-        stripped = raw.strip()
-        if not parts:
-            if not stripped or stripped.startswith("#"):
-                continue
-            start = number
-        elif stripped.startswith("#"):
-            continue
-        if stripped.endswith("\\"):
-            parts.append(stripped[:-1])
-            continue
-        parts.append(stripped)
-        lines.append((start, " ".join(parts)))
-        parts = []
-    if parts:
-        lines.append((start, " ".join(parts)))
-    return lines
-
-
 def _substitute(value: str, args: Dict[str, str]) -> Optional[str]:
     """Expand ``$VAR``, ``${VAR}`` and ``${VAR:-default}``, or None if one is unset."""
     unresolved = False
@@ -196,12 +173,14 @@ def _substitute(value: str, args: Dict[str, str]) -> Optional[str]:
 def parse_base_images(text: str) -> Tuple[List[BaseImage], int]:
     """Return the base images a Dockerfile pulls, and how many have unresolved ARGs.
 
-    ``ARG`` defaults declared before the first ``FROM`` are substituted. A
+    ``ARG`` defaults declared before the first ``FROM`` are substituted, also in
+    the defaults of later ones. Lines in a heredoc body are not instructions. A
     ``FROM`` that names an earlier stage, or ``scratch``, pulls no image and is
     left out. The image the last stage is built on, directly or through earlier
     stages, is the final one. When that stage's image is an unresolved ARG, the
     shipped image is unknown, so every image is treated as final rather than
-    downgrading one that may ship.
+    downgrading one that may ship. Raises DockerfileError when the file cannot be
+    split into instructions.
     """
     args: Dict[str, str] = {}
     stage_names: Dict[str, int] = {}
@@ -211,18 +190,20 @@ def parse_base_images(text: str) -> Tuple[List[BaseImage], int]:
     unresolved_stages = set()
     unresolved = 0
 
-    for line, instruction in _logical_lines(text):
-        keyword, _, rest = instruction.partition(" ")
-        keyword = keyword.upper()
+    for line, instruction in _instructions(text):
+        words = instruction.split()
+        if not words:  # a line with only the escape character
+            continue
+        keyword = words[0].upper()
         if keyword == "ARG" and not stages:
-            for declaration in rest.split():
+            for declaration in words[1:]:
                 name, _, default = declaration.partition("=")
-                args[name] = default.strip("\"'")
+                args[name] = _substitute(default.strip("\"'"), args) or ""
             continue
         if keyword != "FROM":
             continue
 
-        tokens = [token for token in rest.split() if not token.startswith("--")]
+        tokens = [token for token in words[1:] if not token.startswith("--")]
         if not tokens:
             continue
         reference = _substitute(tokens[0], args)
