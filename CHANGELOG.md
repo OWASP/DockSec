@@ -6,6 +6,23 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **An image scan no longer passes when Trivy fails to return its findings.**
+  DockSec runs Trivy twice per image and only looked at whether the first run
+  worked. When the second one timed out, exited with an error or returned
+  unreadable output, the image was reported as clean. This is now a detection
+  gap, so `--incomplete-policy fail` exits with 3. Failed image scans are no
+  longer cached. (#493)
+
+- **`--baseline` no longer accepts more than what was saved.** After one
+  dangerous capability, host mount, published port or plaintext secret of a
+  service was in the baseline, every other one in that service passed
+  `--fail-on` too. The same happened for a second match of a rule in a
+  Dockerfile, and for an accepted finding that later got a higher severity. All
+  of these now count as new. Older baseline files work as before; review the
+  findings and save the file again with `--update-baseline` to get the stricter
+  check. Older DockSec versions cannot read the new file. In `--json`, compose
+  findings have a new key, `Subject`, with what the rule matched. (#468)
+
 - **Compose checks now read every spelling of capabilities and security
   options.** `CAP_SYS_ADMIN`, `seccomp=unconfined` and `apparmor=unconfined` now
   give findings, and `no-new-privileges=true` or `no-new-privileges` without a
@@ -24,6 +41,13 @@ All notable changes to DockSec are documented in this file.
   reported when the compose service had an active healthcheck. It is now
   suppressed unless the healthcheck is set to `disable: true`. Standalone
   Dockerfile scans are unchanged. (#399)
+
+- **`--update-baseline` no longer overwrites an existing baseline when the scan
+  was incomplete.** Before, the baseline was saved even when Compose services
+  failed to scan, images stayed unverified or detection gaps were reported,
+  which could erase recorded finding fingerprints. The existing baseline is now
+  kept in those cases, and gaps that only concern remediation still allow the
+  update. (#426)
 
 ### Added
 
@@ -153,6 +177,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
+- **The JSON output is now versioned.** `--json` and the JSON report carry a
+  top-level `schema_version`, and the shape is published as a JSON Schema in
+  [`docs/output-schema/v1.json`](docs/output-schema/v1.json). The
+  version only changes when the output changes in a breaking way. (#253)
 - **`--verify-images` checks who signed your base images.** It verifies the cosign
   signature and SLSA provenance of every `FROM` image and of the `-i` image
   against a `trust_policy` in `.docksec.yml`. A signer outside the policy is HIGH

@@ -472,13 +472,18 @@ class DockerSecurityScanner:
         json_success, json_data = self.scan_image_json(severity)
         if json_success:
             results['json_data'] = json_data
+        else:
+            # Findings only come from this run, so without it nothing was checked.
+            results['image_scan']['success'] = False
 
-        # Cache results
-        if self.use_cache:
+        # Cache results, but never a failed scan: the next run has to try again.
+        if self.use_cache and results['image_scan']['success']:
             self.cache.set(cache_id, results, severity)
 
         # Print final summary
-        if not json_data:
+        if not results['image_scan']['success']:
+            ui.warn(f"Image scan failed for {self.image_name}; vulnerabilities may be missing.")
+        elif not json_data:
             ui.success(f"Image scan completed for {self.image_name} (no vulnerabilities found).")
         else:
             severity_counts = defaultdict(int)
@@ -718,8 +723,9 @@ class DockerSecurityScanner:
                 
                 progress.update(scan_task, completed=True)
             
-            if result.stderr and 'error' in result.stderr.lower() and not result.stdout:
-                ui.error(f"Trivy scan failed: {result.stderr[:200]}")
+            stderr = result.stderr or ""
+            if not result.stdout and (result.returncode != 0 or 'error' in stderr.lower()):
+                ui.error(f"Trivy scan failed: {stderr[:200] or f'exit code {result.returncode}'}")
                 return False, None
             
             if not result.stdout:
@@ -999,9 +1005,12 @@ class DockerSecurityScanner:
             json_success, json_data = self.scan_image_json(severity)
             if json_success:
                 results['json_data'].extend(json_data)
+            else:
+                results['image_scan']['success'] = False
+                scan_status = False
 
-            # Cache results
-            if self.use_cache:
+            # Cache results, but never a failed scan: the next run has to try again.
+            if self.use_cache and results['image_scan']['success']:
                 self.cache.set(cache_id, results, severity, extra=dockerfile_fp)
 
         # Print final summary
