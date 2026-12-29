@@ -24,6 +24,19 @@ Exploit chain detection reasons over a Docker Compose topology. It does not
 cover Kubernetes manifests, Helm charts, or chains spanning a Dockerfile and a
 Compose file. A single-service Compose file has no cross-service chain to find.
 
+## Compose extends is not resolved
+
+DockSec reads each Compose service as written in the YAML file and does not
+resolve `extends` (same-file or `extends.file`). Because inherited settings
+such as `read_only: true` or `networks` are not merged, DockSec skips
+absence-based Compose rule checks (and the cross-service default-network check)
+for any service that uses `extends` instead of reporting findings that may be
+wrong. Presence-based checks that read only keys declared directly on the
+service (such as `privileged: true` or socket mounts) still run. Extended
+services are recorded in `extended_services` and flagged with a
+`COMPOSE_EXTENDS_UNRESOLVED` detection gap so the scan does not appear fully
+evaluated.
+
 ## Included Compose files are not scanned
 
 `--compose` reads only the file you give it. Files pulled in by a top-level

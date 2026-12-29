@@ -219,6 +219,23 @@ def build(
             f"could not be found ({paths}); their builds were not inspected.",
         )
 
+    extended_services = results.get("extended_services") or []
+    if extended_services:
+        details = ", ".join(
+            f"{e['service']} ({e['file']}:{e['extends_service']})"
+            if e.get("file") and e.get("extends_service")
+            else f"{e['service']} ({e.get('file') or e.get('extends_service')})"
+            if e.get("file") or e.get("extends_service")
+            else e["service"]
+            for e in extended_services
+        )
+        completeness.detection_gap(
+            "COMPOSE_EXTENDS_UNRESOLVED",
+            f"{len(extended_services)} compose service(s) use 'extends' "
+            f"({details}); DockSec does not resolve 'extends' so absence-based rule checks were skipped.",
+        )
+
+
     failed_services = results.get("failed_services") or []
     if failed_services:
         names = []

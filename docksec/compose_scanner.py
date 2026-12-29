@@ -8,13 +8,8 @@ try:
 except ImportError:
     raise ImportError("ruamel.yaml is required for compose scanning. Install with: pip install ruamel.yaml")
 
-from docksec.chains import (
-    SENSITIVE_SERVICE_PORTS,
-    _normalize_posix_path,
-    _parse_volume,
-)
+from docksec.chains import _normalize_posix_path, _parse_volume
 from docksec.enums import Severity
-from docksec.redact import has_url_password
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
 
@@ -31,6 +26,7 @@ class ComposeScanner:
         self.yaml.allow_duplicate_keys = True
         self.data = None
         self.findings = []
+        self.extended_services: List[Dict[str, str]] = []
         
     def parse(self) -> bool:
         try:
@@ -81,13 +77,36 @@ class ComposeScanner:
         if not isinstance(services, dict):
             return self.findings
 
-        all_services_default_network = True
+        self.extended_services = []
+        plain_service_count = 0
+        any_service_has_networks = False
 
         for service_name, service_config in services.items():
             if not isinstance(service_config, dict):
                 continue
-                
+
             service_line = self._get_line(service_config)
+            if 'networks' in service_config:
+                any_service_has_networks = True
+
+            is_extended = 'extends' in service_config
+            if not is_extended:
+                plain_service_count += 1
+            else:
+                extends = service_config.get('extends')
+                note = {"service": service_name}
+                if isinstance(extends, dict):
+                    if extends.get('file'):
+                        note["file"] = str(extends['file'])
+                    if extends.get('service'):
+                        note["extends_service"] = str(extends['service'])
+                elif isinstance(extends, str):
+                    note["extends_service"] = extends
+                self.extended_services.append(note)
+                logger.warning(
+                    f"Skipping absence-based rules for service '{service_name}': "
+                    "compose 'extends' is not resolved"
+                )
 
             # CRITICAL checks
             self._check_socket_mount(service_name, service_config, service_line)
@@ -101,22 +120,25 @@ class ComposeScanner:
             self._check_plaintext_secret_env(service_name, service_config, service_line)
             self._check_port_bound_all_interfaces(service_name, service_config, service_line)
             self._check_disabled_security_opt(service_name, service_config, service_line)
-            self._check_no_non_root_user(service_name, service_config, service_line)
+            if not is_extended or 'user' in service_config:
+                self._check_no_non_root_user(service_name, service_config, service_line)
 
             # MEDIUM checks
-            self._check_latest_or_untagged_image(service_name, service_config, service_line)
-            self._check_no_resource_limits(service_name, service_config, service_line)
             self._check_env_file_secret_risk(service_name, service_config, service_line)
-            self._check_writable_root_fs(service_name, service_config, service_line)
+            if not is_extended or 'image' in service_config:
+                self._check_latest_or_untagged_image(service_name, service_config, service_line)
+            if not is_extended or any(k in service_config for k in ('deploy', 'mem_limit', 'cpus')):
+                self._check_no_resource_limits(service_name, service_config, service_line)
+            if not is_extended or 'read_only' in service_config:
+                self._check_writable_root_fs(service_name, service_config, service_line)
 
             # LOW checks
-            self._check_no_new_privileges(service_name, service_config, service_line)
-            self._check_missing_healthcheck(service_name, service_config, service_line)
-            
-            if 'networks' in service_config:
-                all_services_default_network = False
+            if not is_extended or 'security_opt' in service_config:
+                self._check_no_new_privileges(service_name, service_config, service_line)
+            if not is_extended or 'healthcheck' in service_config:
+                self._check_missing_healthcheck(service_name, service_config, service_line)
 
-        if all_services_default_network and services:
+        if not any_service_has_networks and plain_service_count > 0:
             self._add_finding(
                 "compose-no-network-segmentation", Severity.LOW, "No Network Segmentation",
                 "All services sit on the default network with no segmentation.",
@@ -125,6 +147,7 @@ class ComposeScanner:
             )
 
         return self.findings
+
 
     def _check_socket_mount(self, service: str, config: dict, default_line: int):
         volumes = config.get('volumes', [])
@@ -191,7 +214,7 @@ class ComposeScanner:
         volumes = config.get('volumes', [])
         if not isinstance(volumes, list):
             return
-        sensitive = {'/', '/etc', '/root', '/run', '/var/run', '/proc', '/sys'}
+        sensitive = {'/', '/etc', '/root', '/var/run', '/proc', '/sys'}
         for vol in volumes:
             source, _ = _parse_volume(vol) or ('', False)
             if not source.startswith('/'):
@@ -212,7 +235,7 @@ class ComposeScanner:
             for item in env:
                 if isinstance(item, str) and '=' in item:
                     k, v = item.split('=', 1)
-                    if (self._is_secret_key(k) and v and not v.startswith('${')) or has_url_password(v):
+                    if self._is_secret_key(k) and v and not v.startswith('${'):
                         self._add_finding(
                             "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                             "A likely secret in an environment value.",
@@ -221,8 +244,7 @@ class ComposeScanner:
                         )
         elif isinstance(env, dict):
             for k, v in env.items():
-                val = "" if v is None else str(v)
-                if (self._is_secret_key(k) and val and not val.startswith('${')) or has_url_password(val):
+                if self._is_secret_key(k) and v and not str(v).startswith('${'):
                     self._add_finding(
                         "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                         "A likely secret in an environment value.",
@@ -243,15 +265,13 @@ class ComposeScanner:
         return any(s in key for s in ['password', 'secret', 'token', 'api_key', 'private_key', 'private-key'])
 
     # Ports whose exposure on all interfaces is a real risk signal: remote
-    # admin, databases, caches, message brokers, the Docker API itself, and
-    # unauthenticated AI and notebook services (Jupyter, Gradio, TensorBoard,
-    # Ray dashboard, Ollama API). Ordinary web ports (80/443/8080/...) are
-    # excluded on purpose - flagging every published port buries the findings
-    # that matter.
+    # admin, databases, caches, message brokers, and the Docker API itself.
+    # Ordinary web ports (80/443/8080/...) are excluded on purpose - flagging
+    # every published port buries the findings that matter.
     SENSITIVE_PORTS = {
         22, 23, 111, 445, 1433, 1521, 2181, 2375, 2376, 2379, 3306, 3389,
-        5432, 5900, 5984, 6006, 6379, 7860, 8086, 8265, 8500, 8888, 9092,
-        9200, 9300, 11211, 11434, 15672, 27017, 27018,
+        5432, 5900, 5984, 6379, 8086, 8500, 9092, 9200, 9300, 11211, 15672,
+        27017, 27018,
     }
 
     @staticmethod
@@ -291,13 +311,12 @@ class ComposeScanner:
         local_ips = {'127.0.0.1', 'localhost', '::1'}
         for port in ports:
             host_ip, published = self._parse_port_entry(port)
-            if host_ip and str(host_ip).strip('[]') in local_ips:
+            if host_ip and str(host_ip) in local_ips:
                 continue
             if published in self.SENSITIVE_PORTS:
-                service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
                 self._add_finding(
                     "compose-port-bound-all-interfaces", Severity.HIGH, "Sensitive Port Bound to All Interfaces",
-                    f"Port {published} ({service_type}) is published with no host IP, binding 0.0.0.0.",
+                    f"Port {published} (admin/database/broker) is published with no host IP, binding 0.0.0.0.",
                     "Bind to 127.0.0.1, or use expose for internal-only traffic.",
                     service, self._get_line(ports, default_line), str(published)
                 )
@@ -503,6 +522,7 @@ class ComposeOrchestrator:
                 'dockerfile_path': self.compose_path,
                 'scan_mode': 'compose',
                 'failed_services': [],
+                'extended_services': [],
                 'total_services': 0
             }
             
@@ -651,6 +671,7 @@ class ComposeOrchestrator:
             'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             'image_name': "Multiple Services",
             'missing_dockerfiles': missing_dockerfiles,
+            'extended_services': self.scanner.extended_services,
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,

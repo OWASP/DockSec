@@ -407,6 +407,68 @@ def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
     assert all('--offline forbids pulling' in r for r in reasons.values())
 
 
+
+def test_extends_same_file_skips_false_read_only_finding(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+            """
+            services:
+                base:
+                    image: alpine:3.20
+                    read_only: true
+                app:
+                    extends:
+                        service: base
+            """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+
+    app_findings = [f for f in findings if f["Target"].startswith(f"{compose.name}:app:")]
+    assert app_findings == []
+    assert any(s["service"] == "app" and s.get("extends_service") == "base" for s in scanner.extended_services)
+
+
+def test_extends_with_file_recorded_as_gap(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+        services:
+            app:
+                extends:
+                    file: base.yml
+                    service: base
+        """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+
+    assert [f for f in findings if f["Target"].startswith(f"{compose.name}:app:")] == []
+    assert scanner.extended_services == [
+        {"service": "app", "file": "base.yml", "extends_service": "base"}
+    ]
+
+
+def test_service_without_extends_still_flags_missing_read_only(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+        services:
+            app:
+                image: alpine:3.20
+        """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+
+    rule_ids = [f["VulnerabilityID"] for f in findings if f["Target"].startswith(f"{compose.name}:app:")]
+    assert "compose-writable-root-fs" in rule_ids
+    assert scanner.extended_services == []
+
+    
 INCLUDE_ENTRY = "include:\n  - ./worker.yml\n"
 
 
@@ -508,6 +570,204 @@ def test_compose_image_findings_name_their_image(tmp_path, mocker):
     assert tagged == {("db", "postgres:15-alpine"), ("app", "umami:latest")}
 
 
+def test_extends_string_shorthand_recorded(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+        services:
+            app:
+                extends: base
+        """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    scanner.scan()
+    assert scanner.extended_services == [{"service": "app", "extends_service": "base"}]
+
+
+def test_completeness_records_compose_extends_gap():
+    from docksec.completeness import build
+
+    comp = build({
+        "extended_services": [
+            {"service": "app", "file": "base.yml", "extends_service": "base"},
+            {"service": "api", "extends_service": "base"},
+            {"service": "worker"},
+        ]
+    })
+    (gap,) = [g for g in comp.to_dict()["gaps"] if g["code"] == "COMPOSE_EXTENDS_UNRESOLVED"]
+    assert gap["impact"] == "detection"
+    assert "app (base.yml:base)" in gap["message"]
+    assert "api (base)" in gap["message"]
+    assert "worker" in gap["message"]
+
+
+@pytest.mark.parametrize("policy,expected_exit", [("warn", 0), ("fail", 3)])
+def test_cli_reports_extends_as_a_gap(tmp_path, mocker, capsys, policy, expected_exit):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  base:\n"
+        "    image: alpine:3.20\n"
+        "    read_only: true\n"
+        "  app:\n"
+        "    image: nginx:1.27\n"
+        "    extends:\n"
+        "      service: base\n"
+    )
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
+    ok = {"success": True, "output": ""}
+    scanner.scan_dockerfile.return_value = (True, "")
+    scanner.run_image_only_scan.return_value = {"image_scan": ok, "json_data": []}
+    scanner.run_full_scan.return_value = {
+        "dockerfile_scan": ok, "image_scan": ok, "json_data": []
+    }
+    mocker.patch.dict("os.environ")
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-epss", "--json", "--fail-on", "critical"]
+    argv += ["--incomplete-policy", policy, "--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    assert exit_code == expected_exit
+    (gap,) = [g for g in completeness["gaps"] if g["code"] == "COMPOSE_EXTENDS_UNRESOLVED"]
+    assert gap["impact"] == "detection"
+    assert "app (base)" in gap["message"]
+
+
+
+def test_extends_suppresses_no_network_segmentation_finding(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+services:
+  app:
+    extends:
+      file: base.yml
+      service: base
+"""
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+    ids = {f["VulnerabilityID"] for f in findings}
+    assert "compose-no-network-segmentation" not in ids
+
+
+
+
+def test_extends_still_flags_explicit_privileged(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+        services:
+            base:
+                image: alpine:3.20
+                read_only: true
+            app:
+                extends:
+                    service: base
+                privileged: true
+        """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+
+    app_ids = {
+        f["VulnerabilityID"]
+        for f in findings
+        if f["Target"].startswith(f"{compose.name}:app:")
+    }
+    assert "compose-privileged" in app_ids
+    assert "compose-writable-root-fs" not in app_ids
+    assert any(s["service"] == "app" for s in scanner.extended_services)
+
+
+
+
+
+
+def test_extends_with_plain_default_network_service_still_flags_segmentation(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+services:
+  app:
+    extends:
+      file: base.yml
+      service: base
+  db:
+    image: postgres:15-alpine
+"""
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+    ids = {f["VulnerabilityID"] for f in findings}
+    assert "compose-no-network-segmentation" in ids
+
+
+def test_extends_with_explicit_latest_image_is_still_flagged(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+services:
+  base:
+    image: alpine:3.20
+    read_only: true
+  app:
+    extends:
+      service: base
+    image: nginx:latest
+"""
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+    app_ids = {
+        f["VulnerabilityID"]
+        for f in findings
+        if f["Target"].startswith(f"{compose.name}:app:")
+    }
+    assert "compose-latest-or-untagged-image" in app_ids
+    assert "compose-writable-root-fs" not in app_ids
+
+
+
+
+def test_segmentation_check_runs_once_after_all_services(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+services:
+  web:
+    image: nginx:1.27
+  api:
+    image: alpine:3.20
+    networks:
+      - internal
+networks:
+  internal: {}
+"""
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+    seg = [f for f in findings if f["VulnerabilityID"] == "compose-no-network-segmentation"]
+    assert seg == []
 def _rule_ids(tmp_path, service_yaml):
     compose_file = tmp_path / "docker-compose.yml"
     compose_file.write_text("services:\n  app: " + service_yaml + "\n")
@@ -654,6 +914,53 @@ def test_plaintext_secret_env_detects_url_passwords(tmp_path, env_block, expecte
         assert "hunter2" not in str(findings[0])
 
 
+def test_extends_with_local_networks_satisfies_segmentation(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+        services:
+            web:
+                image: nginx:1.27
+            app:
+                extends:
+                file: base.yml
+                service: base
+                networks:
+                - internal
+        networks:
+            internal: {}
+        """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+    ids = {f["VulnerabilityID"] for f in findings}
+    assert "compose-no-network-segmentation" not in ids
+
+
+def test_extends_with_explicit_root_user_and_read_only_false_are_flagged(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        """
+        services:
+            app:
+                extends:
+                file: base.yml
+                service: base
+                user: "0"
+                read_only: false
+        """
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    findings = scanner.scan()
+    app_ids = {
+        f["VulnerabilityID"]
+        for f in findings
+        if f["Target"].startswith(f"{compose.name}:app:")
+    }
+    assert "compose-writable-root-fs" in app_ids
+    assert "compose-no-non-root-user" in app_ids
 @pytest.mark.parametrize(
     "hc_block, expect_ds026",
     [
