@@ -14,7 +14,7 @@ from docksec.chains import (
     _parse_volume,
 )
 from docksec.enums import Severity
-from docksec.redact import has_url_password
+from docksec.redact import has_url_password, starts_with_variable
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
 from docksec.errors import CompromisedScannerError
@@ -73,8 +73,8 @@ def _expand_defaults(text: str) -> str:
 
     ``${VAR:-default}`` and ``${VAR-default}`` become the default, nested ones
     included. A variable without a default, and the ``:?`` / ``:+`` forms, are
-    left as written. ``$$`` is a literal dollar sign in Compose, so it becomes
-    one ``$``.
+    left as written. So is ``$$``, a literal dollar sign in Compose: as a single
+    ``$`` it would read as the start of a variable.
     """
     if '$' not in text:
         return text
@@ -84,7 +84,7 @@ def _expand_defaults(text: str) -> str:
         if text[index] == '$' and index + 1 < len(text):
             following = text[index + 1]
             if following == '$':
-                parts.append('$')
+                parts.append('$$')
                 index += 2
                 continue
             if following == '{':
@@ -111,8 +111,7 @@ def expand_compose_defaults(text: str) -> str:
     DockSec has no environment to read and does not read .env or the shell, so
     only a default written in the file is used: the same file gives the same
     result on every machine. A variable without a default and the ``:?`` /
-    ``:+`` forms stay as written. ``$$`` is a literal dollar sign in Compose,
-    so it becomes one ``$``.
+    ``:+`` forms stay as written, and so does ``$$``, a literal dollar sign.
     """
     return _expand_defaults(text)
 
@@ -307,7 +306,7 @@ class ComposeScanner:
             for item in env:
                 if isinstance(item, str) and '=' in item:
                     k, v = item.split('=', 1)
-                    if (self._is_secret_key(k) and v and not v.startswith('${')) or has_url_password(v):
+                    if (self._is_secret_key(k) and v and not starts_with_variable(v)) or has_url_password(v):
                         self._add_finding(
                             "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                             "A likely secret in an environment value.",
@@ -317,7 +316,7 @@ class ComposeScanner:
         elif isinstance(env, dict):
             for k, v in env.items():
                 val = "" if v is None else str(v)
-                if (self._is_secret_key(k) and val and not val.startswith('${')) or has_url_password(val):
+                if (self._is_secret_key(k) and val and not starts_with_variable(val)) or has_url_password(val):
                     self._add_finding(
                         "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                         "A likely secret in an environment value.",

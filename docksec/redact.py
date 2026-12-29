@@ -96,6 +96,14 @@ def _is_placeholder(value: str) -> bool:
     return not stripped or _PURE_REFERENCE.fullmatch(stripped) is not None
 
 
+def starts_with_variable(value: str) -> bool:
+    """Whether value starts with a Compose variable, $NAME or ${NAME}.
+
+    The escaped $$ is a literal dollar sign, so it does not count.
+    """
+    return re.match(r"\$[A-Za-z_{]", value) is not None
+
+
 def url_password_hosts(value: str) -> List[str]:
     """The hosts of every URL in value that embeds a literal (non-placeholder) password.
 

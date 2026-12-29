@@ -848,8 +848,9 @@ def test_expand_compose_defaults_variants():
     assert expand_compose_defaults("${VAR:?required}") == "${VAR:?required}"
     assert expand_compose_defaults("${VAR:+alternative}") == "${VAR:+alternative}"
     assert expand_compose_defaults("${VAR:-unterminated") == "${VAR:-unterminated"
-    # $$ is a literal dollar sign, so it does not start an interpolation.
-    assert expand_compose_defaults("$${VAR:-default}") == "${VAR:-default}"
+    # $$ is a literal dollar sign, so it does not start an interpolation. It is
+    # kept, because a single $ would read as one.
+    assert expand_compose_defaults("$${VAR:-default}") == "$${VAR:-default}"
 
 
 def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
@@ -981,6 +982,35 @@ def test_variable_default_secret_env_is_flagged(tmp_path, env_block):
     ]
     assert len(findings) == 1
     assert "hunter2" not in str(findings[0])
+
+
+@pytest.mark.parametrize(("env_block", "in_file"), [
+    # The value comes from the shell or .env.
+    ("POSTGRES_PASSWORD: $DB_PASSWORD", False),
+    ("- POSTGRES_PASSWORD=$DB_PASSWORD", False),
+    ("POSTGRES_PASSWORD: ${DB_PASSWORD}", False),
+    ("POSTGRES_PASSWORD:", False),
+    ("- POSTGRES_PASSWORD", False),
+    # $$ is a literal dollar sign, so the value is in the file.
+    ("POSTGRES_PASSWORD: $$hunter2", True),
+    ("- POSTGRES_PASSWORD=$${hunter2}", True),
+    ("POSTGRES_PASSWORD: ${DB_PASSWORD:-$$hunter2}", True),
+    ("DATABASE_URL: postgres://user:$$hunter2@db/app", True),
+])
+def test_only_a_secret_written_in_the_file_is_reported(tmp_path, env_block, in_file):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n  db:\n    image: postgres:16\n    ports:\n      - 5432:5432\n"
+        f"    environment:\n      {env_block}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    chain_ids = {
+        c["chain_id"] for c in chains.detect(cli._load_compose_topology(str(compose)))
+    }
+    assert ("compose-plaintext-secret-env" in ids) is in_file
+    assert ("chain-exposed-credentialed-datastore" in chain_ids) is in_file
 
 
 def test_variable_default_image_is_scanned(tmp_path, mocker):
