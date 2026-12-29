@@ -218,6 +218,9 @@ def _format_compose_topology(compose_data: Optional[Dict]) -> str:
         ports = config.get("ports")
         if ports:
             rendered = ", ".join(str(p) for p in ports[:6])
+            omitted = len(ports) - 6
+            if omitted > 0:
+                rendered += f", ... and {omitted} more not listed"
             attributes.append(f"published_ports=[{rendered}]")
         else:
             attributes.append("published_ports=none")
@@ -235,9 +238,15 @@ def _format_compose_topology(compose_data: Optional[Dict]) -> str:
                 str(item).split("=", 1)[0] for item in env
             ]
             attributes.append(f"env_keys={keys[:10]}")
+            omitted = len(keys) - 10
+            if omitted > 0:
+                attributes.append(f"... and {omitted} more env keys not listed")
 
         if config.get("volumes"):
             attributes.append(f"volumes={[str(v) for v in config['volumes'][:4]]}")
+            omitted = len(config["volumes"]) - 4
+            if omitted > 0:
+                attributes.append(f"... and {omitted} more volumes not listed")
         if config.get("privileged"):
             attributes.append("privileged=true")
         if config.get("network_mode"):

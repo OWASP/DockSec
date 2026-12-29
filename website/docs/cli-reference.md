@@ -189,8 +189,8 @@ installed version, so print a saved one again after an upgrade.
 
 Every scan writes four report files by default; `--format` picks a subset:
 
-- **html**: an interactive report with severity cards, the score, the full
-  finding table with fixed versions, and the AI findings.
+- **html**: an interactive report with severity cards, the score, a finding
+  table with fixed versions, and the AI findings.
 - **pdf**: a portable, presentation-ready document.
 - **json**: scan metadata, severity counts and every finding. It follows the
   same [versioned schema](/docs/reading-output#output-schema-and-versioning) as
@@ -200,6 +200,9 @@ Every scan writes four report files by default; `--format` picks a subset:
   header-only file, so automation never breaks on a missing file.
 - **markdown**: opt-in. A severity summary and finding table that renders in
   pull request comments and CI job summaries.
+
+The HTML and Markdown reports list up to 50 findings and the PDF up to 20:
+known-exploited findings first, then by severity. JSON and CSV list all of them.
 
 Two more are independent of `--format`, because they target tooling:
 
@@ -225,7 +228,9 @@ knows how to run DockSec:
 - `.github/copilot-instructions.md` (GitHub Copilot)
 
 The files are plain text you can review and commit; nothing is executed.
-Re-running the command updates the DockSec section in place.
+Re-running the command updates the DockSec section in place. In the last three
+files that is the text from `## DockSec` to the next `#` or `##` heading, so
+keep your own notes under another heading.
 
 ## MCP server
 
