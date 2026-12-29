@@ -6,6 +6,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The GitHub Action can scan a Compose file or an image in a repository
+  without a Dockerfile.** `dockerfile` defaults to `Dockerfile` and was always
+  passed on, so `compose` and `image_only` stopped with "Dockerfile not found"
+  and exit code 2 when there was none. (#528)
+
 - **The AI pass now knows which Compose service a finding belongs to.** Package
   vulnerabilities and Dockerfile findings were sent to the model without their
   service, and Dockerfile line numbers without their file. Only the file name is
