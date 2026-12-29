@@ -9,7 +9,7 @@ sidebar_position: 0
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: OWASP/DockSec@v2026.12.28
+- uses: OWASP/DockSec@v2026.12.29
   with:
     dockerfile: Dockerfile
     scan_only: 'true'
@@ -29,7 +29,7 @@ request and in the Security tab:
 
 ```yaml
 - name: Run DockSec
-  uses: OWASP/DockSec@v2026.12.28
+  uses: OWASP/DockSec@v2026.12.29
   with:
     dockerfile: Dockerfile
     scan_only: 'true'
