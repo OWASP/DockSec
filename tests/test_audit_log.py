@@ -127,6 +127,9 @@ def test_normal_scan_appends_one_record_per_run(tmp_path, monkeypatch):
         "test:latest",
         "--no-config",
         "--offline",
+        # No KEV lookup: an unavailable catalog is a completeness gap,
+        # and this test asserts a complete record.
+        "--no-kev",
         "--audit-log",
         str(audit_path),
     ]

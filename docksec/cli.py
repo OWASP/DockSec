@@ -1452,10 +1452,6 @@ def _main_impl(audit_state: _AuditState) -> int:
 
     # Exit codes (CI-friendly): 0 clean, 1 findings at/above --fail-on,
     # 2 usage error, 3 tool/runtime error.
-    if not run_ai and not run_scan:
-        output.warn("No analysis performed. Use --help for usage information.")
-        return 2
-
     if scan_ok is False or ai_ok is False:
         return 3
 
