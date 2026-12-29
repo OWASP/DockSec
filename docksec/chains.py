@@ -473,13 +473,17 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 "compose-docker-socket-mount" if target["socket_mounted"]
                 else "compose-privileged"
             )
+            finding_ids = [escape_finding]
+            # That finding is only reported when no service sets networks.
+            if not any("networks" in s["config"] for s in view.values()):
+                finding_ids.append("compose-no-network-segmentation")
             chains.append(_chain(
                 "chain-lateral-to-escape",
                 f"'{entry_name}' is internet-facing and can reach '{target_name}', "
                 f"which {mechanism}",
                 Severity.CRITICAL.value,
                 [entry_name, target_name],
-                [escape_finding, "compose-no-network-segmentation"],
+                finding_ids,
                 f"'{entry_name}' accepts connections from outside the host and shares "
                 f"network '{sorted(shared)[0]}' with '{target_name}', which {mechanism}. "
                 f"Compromising '{entry_name}' and then '{target_name}' leads to control "

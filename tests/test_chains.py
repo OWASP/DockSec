@@ -315,6 +315,17 @@ class TestLateralEscape(unittest.TestCase):
             {**self.WEB, "privileged": True}, self.WORKER,
         ), [])
 
+    def test_segmentation_finding_only_when_no_service_sets_networks(self):
+        rule = "compose-no-network-segmentation"
+        self.assertIn(rule, self._found(self.WEB, self.WORKER)[0]["finding_ids"])
+        for network in ("app", "default"):
+            found = self._found(
+                {**self.WEB, "networks": [network]},
+                {**self.WORKER, "networks": [network]},
+            )
+            self.assertEqual(len(found), 1)
+            self.assertNotIn(rule, found[0]["finding_ids"])
+
 
 class TestExposedHostMount(unittest.TestCase):
     """An internet-facing service that bind-mounts a sensitive host path."""
