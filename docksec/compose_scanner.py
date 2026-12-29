@@ -444,7 +444,7 @@ class ComposeScanner:
             if 'resources' in config['deploy'] and isinstance(config['deploy']['resources'], dict):
                 if 'limits' in config['deploy']['resources']:
                     has_limits = True
-        if 'mem_limit' in config or 'cpu_limit' in config:
+        if 'mem_limit' in config or 'cpus' in config:
             has_limits = True
             
         if not has_limits:
