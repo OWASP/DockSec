@@ -80,6 +80,8 @@ def test_image_scan_validates_the_image_name(workdir):
     for bad in ["nginx; rm -rf /", "../nginx", "--fix", ""]:
         with pytest.raises(ValueError):
             mcp_server.scan_args("image", bad, workdir)
+    with pytest.raises(ValueError, match="Unknown scan kind"):
+        mcp_server.scan_args("helm", "chart", workdir)
 
 
 def test_scan_output_is_redacted(monkeypatch, workdir):
@@ -126,48 +128,114 @@ def test_only_complete_scans_are_results(
             mcp_server.run_scan("dockerfile", "Dockerfile", workdir)
 
 
+def test_failed_scan_reports_a_timeout(monkeypatch, workdir):
+    def fake_run(args, **kwargs):
+        raise mcp_server.subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(mcp_server.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match="timed out after 900 seconds"):
+        mcp_server.run_scan("dockerfile", "Dockerfile", workdir)
+
+
 def test_explain_finding():
     assert mcp_server.explain_finding("DL3007")["remediation"].startswith(
         "Pin the base image"
+    )
+    compose_id = next(iter(mcp_server.COMPOSE_FIXES))
+    assert mcp_server.explain_finding(f" {compose_id} ")["documentation"] == (
+        f"{mcp_server.RULE_DOC_BASE_URL}/{compose_id}.md"
     )
     with pytest.raises(ValueError, match="NOPE"):
         mcp_server.explain_finding("NOPE")
 
 
-def run_client(workdir, use_session):
+def call_tools(workdir, *calls):
+    """Call tools on the server in this process, so coverage sees the tool code."""
     pytest.importorskip("mcp")
     import anyio
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
+    from mcp import Client
+
+    async def main():
+        async with Client(mcp_server.build_server(workdir)) as client:
+            return [await client.call_tool(name, args) for name, args in calls]
+
+    return anyio.run(main)
+
+
+def test_each_tool_runs_its_scan(monkeypatch, workdir):
+    seen = []
+
+    def fake_run(args, **kwargs):
+        seen.append(args[3:])
+        return mcp_server.subprocess.CompletedProcess(args, 0, '{"ok": true}', "")
+
+    monkeypatch.setattr(mcp_server.subprocess, "run", fake_run)
+    results = call_tools(
+        workdir,
+        ("scan_dockerfile", {"path": "Dockerfile"}),
+        ("scan_compose", {"path": "svc/compose.yml"}),
+        ("scan_image", {"image": "nginx:1.27"}),
+        ("explain_finding", {"id": "DL3007"}),
+    )
+    assert [r.is_error for r in results] == [False] * 4
+    assert [json.loads(r.content[0].text) for r in results[:3]] == [{"ok": True}] * 3
+    assert seen == [
+        [str(workdir / "Dockerfile"), "--scan-only", "--json"],
+        ["--compose", str(workdir / "svc" / "compose.yml"), "--scan-only", "--json"],
+        ["--image-only", "-i", "nginx:1.27", "--json"],
+    ]
+    assert "Pin the base image" in results[3].content[0].text
+
+
+def test_client_sees_why_a_call_failed(workdir):
+    rejected, unknown = call_tools(
+        workdir,
+        ("scan_dockerfile", {"path": "../etc/passwd"}),
+        ("explain_finding", {"id": "NOPE"}),
+    )
+    assert rejected.is_error and "working directory" in rejected.content[0].text
+    assert unknown.is_error and "No remediation" in unknown.content[0].text
+
+
+def test_missing_sdk_names_the_extra(monkeypatch, workdir):
+    monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)
+    with pytest.raises(ImportError, match=r'pip install "docksec\[mcp\]"'):
+        mcp_server.build_server(workdir)
+
+
+def test_docksec_mcp_serves_stdio_from_the_working_directory(monkeypatch, workdir):
+    from docksec import cli
+
+    started = []
+
+    class FakeServer:
+        def run(self, transport):
+            started.append(transport)
+
+    monkeypatch.setattr(
+        mcp_server, "build_server", lambda root: started.append(root) or FakeServer()
+    )
+    monkeypatch.setattr(sys, "argv", ["docksec", "mcp"])
+    cli.main()
+    assert started == [workdir, "stdio"]
+
+
+def test_docksec_mcp_answers_over_stdio(workdir):
+    """The real command: anything printed to stdout first would break the protocol."""
+    pytest.importorskip("mcp")
+    import anyio
+    from mcp import Client, StdioServerParameters
 
     async def main():
         params = StdioServerParameters(
             command=sys.executable, args=["-m", "docksec.cli", "mcp"], cwd=str(workdir)
         )
-        async with stdio_client(params) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                return await use_session(session)
+        async with Client(params) as client:
+            return sorted(tool.name for tool in (await client.list_tools()).tools)
 
-    return anyio.run(main)
-
-
-def test_server_lists_the_four_tools(workdir):
-    async def list_tools(session):
-        return sorted(tool.name for tool in (await session.list_tools()).tools)
-
-    assert run_client(workdir, list_tools) == [
+    assert anyio.run(main) == [
         "explain_finding",
         "scan_compose",
         "scan_dockerfile",
         "scan_image",
     ]
-
-
-def test_client_sees_why_a_path_was_rejected(workdir):
-    async def scan_outside(session):
-        return await session.call_tool("scan_dockerfile", {"path": "../etc/passwd"})
-
-    result = run_client(workdir, scan_outside)
-    assert result.is_error
-    assert "working directory" in result.content[0].text
