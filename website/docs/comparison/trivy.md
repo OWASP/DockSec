@@ -6,7 +6,7 @@ description: How OWASP DockSec relates to Trivy - which it runs internally rathe
 
 # DockSec vs Trivy
 
-Last checked: December 2026, against Trivy 0.77.0. DockSec 2026.12.28.1 bundles Trivy 0.74.0.
+Last checked: December 2026, against Trivy 0.77.0. DockSec 2026.12.29.1 bundles Trivy 0.74.0.
 
 **Short answer: DockSec runs Trivy.** They are not alternatives in the usual
 sense, and any comparison that treats them as rivals is misleading.

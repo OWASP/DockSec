@@ -75,7 +75,7 @@ behaviour instead of a tick.
 
 | Tool | Network use in a default scan | Usage data | Without a network |
 |---|---|---|---|
-| DockSec 2026.12.28.1 | Pulls missing images, downloads the Trivy database and CISA's KEV catalog, and sends CVE IDs to the EPSS service. The AI pass sends the redacted file and findings to the provider you choose. Runs Docker Scout on `-i` images if it is installed | DockSec collects none. The Trivy it runs sends Trivy's anonymous usage data unless you set `TRIVY_DISABLE_TELEMETRY=true` | `--offline`, with the Trivy database and the image already on disk |
+| DockSec 2026.12.29.1 | Pulls missing images, downloads the Trivy database and CISA's KEV catalog, and sends CVE IDs to the EPSS service and base image product names to endoflife.date. The AI pass sends the redacted file and findings to the provider you choose. Runs Docker Scout on `-i` images if it is installed | DockSec collects none. The Trivy it runs sends Trivy's anonymous usage data, even with `--offline`, unless you set `TRIVY_DISABLE_TELEMETRY=true` | `--offline`, with the Trivy database and the image already on disk |
 | Trivy 0.77.0 | Downloads its databases and checks bundle, and checks for updates | Anonymous, on by default. `--disable-telemetry` turns it off | `--offline-scan --skip-db-update`, with the database on disk |
 | Grype 0.124.0 | Updates its database and checks for a new version | None documented | Turn off `db.auto-update` and `check-for-app-update`, with the database on disk |
 | Snyk CLI 1.1310.0 | Sends package and image metadata to Snyk | On by default. The `disable-analytics` CLI setting turns it off | Not supported |

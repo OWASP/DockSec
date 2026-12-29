@@ -51,12 +51,12 @@ docker run --rm -v "$PWD":/work -w /work ghcr.io/owasp/docksec:latest Dockerfile
 The image is multi-arch (amd64, arm64), also published as `owasp/docksec`, and
 carries a build provenance attestation
 (`gh attestation verify oci://ghcr.io/owasp/docksec:latest --repo OWASP/DockSec`).
-Pin a version such as `ghcr.io/owasp/docksec:2026.12.28` in CI.
+Pin a version such as `ghcr.io/owasp/docksec:2026.12.29` in CI.
 
 Or add the GitHub Action:
 
 ```yaml
-- uses: OWASP/DockSec@v2026.12.28
+- uses: OWASP/DockSec@v2026.12.29
   with:
     dockerfile: Dockerfile
     scan_only: 'true'
@@ -102,8 +102,9 @@ Every flag is in the [CLI reference](https://owasp.github.io/DockSec/docs/cli-re
 - **Local first, not offline by default.** The scanners run on your machine and
   DockSec collects no usage data. A default scan can still pull missing images,
   download the Trivy database and the KEV catalog, send CVE IDs to the EPSS
-  service, and run Docker Scout on `-i` images if it is installed. `--offline`
-  turns these off. Trivy also sends its own anonymous usage data unless you set
+  service and base image product names to endoflife.date, and run Docker Scout on
+  `-i` images if it is installed. `--offline` turns these off. Trivy also sends its
+  own anonymous usage data, even with `--offline`, unless you set
   `TRIVY_DISABLE_TELEMETRY=true`.
 - **AI on your terms.** Secrets are redacted before anything reaches an AI
   provider, and `--provider ollama` keeps the AI pass on your own hardware.

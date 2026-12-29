@@ -152,6 +152,24 @@ def coverage_notes(results: Dict, ai_ran: bool = False) -> List[str]:
             "or contextual remediation in this report."
         )
 
+    # Skipped base images are a limit of the mapping, not a failure, so they
+    # are stated here rather than recorded as a gap that would fail
+    # --incomplete-policy fail on every scan of a private base image.
+    eol_check = results.get("eol_check")
+    if eol_check is not None:
+        if not eol_check.get("enabled"):
+            notes.append(
+                "The end-of-life check of base images did not run (--offline or "
+                "--no-eol)."
+            )
+        elif eol_check.get("skipped"):
+            from docksec.eol import describe_skipped
+            skipped = eol_check["skipped"]
+            notes.append(
+                f"{sum(skipped.values())} base image reference(s) could not be "
+                f"checked for end of life: {describe_skipped(skipped)}."
+            )
+
     notes.append("Secrets committed elsewhere in the build context are not scanned.")
 
     # Results depend on the scanner versions, and the published image pins
@@ -180,6 +198,7 @@ def build(
     kev_enabled: bool = True,
     kev_available: bool = True,
     kev_candidates: int = 0,
+    eol_summary: Optional[Dict] = None,
 ) -> ScanCompleteness:
     """Derive the completeness record from a finished scan."""
     completeness = ScanCompleteness()
@@ -214,6 +233,15 @@ def build(
             f"{scope} compose service(s) could not be scanned "
             f"({', '.join(names)}); their images were not inspected.",
         )
+
+    if eol_summary and eol_summary.get("enabled"):
+        failed = eol_summary.get("failed_products") or []
+        if failed:
+            completeness.detection_gap(
+                "EOL_LOOKUP_FAILED",
+                f"End-of-life dates could not be retrieved for {', '.join(failed)}, "
+                f"so those base images were not checked.",
+            )
 
     included_files = results.get("included_files") or []
     if included_files:

@@ -12,6 +12,11 @@ DockSec is designed so you always know what leaves your machine.
 - **EPSS sends CVE IDs only.** The exploitation-likelihood lookup sends the CVE
   identifiers found, and nothing else, to FIRST's EPSS API. `--no-epss` turns
   it off; `--offline` implies it.
+- **The end-of-life check sends product names only.** To check whether a
+  Dockerfile's base images are past their end of life, DockSec asks
+  endoflife.date for the support dates of each product, such as `python` or
+  `debian`. No image names, tags, file contents or paths are sent. Responses
+  are cached for 24 hours. `--no-eol` turns it off; `--offline` implies it.
 - **Image verification asks the registry and Sigstore.** `--verify-images` is off
   by default. When it is on, cosign requests the signatures of your base images
   from their registries, with your Docker credentials for that registry, and
@@ -40,13 +45,17 @@ DockSec is designed so you always know what leaves your machine.
 
 ## Offline mode
 
-`--offline` runs a scan that needs no network access. It uses the Trivy vulnerability
-database already on disk (no DB update) and skips the AI pass, EPSS and the
-Docker Scout scan, all of which need the network. KEV uses its cached feed
-if one exists and otherwise records a coverage gap:
+With `--offline`, DockSec itself makes no network calls. It uses the Trivy
+vulnerability database already on disk (no DB update) and skips the AI pass,
+EPSS, the end-of-life check, image verification, image pulls and the Docker Scout
+scan. KEV uses its cached feed if one exists and otherwise records a coverage gap.
+
+The Trivy it runs still tries to send its anonymous usage data. The scan does not
+need that request to succeed, so it works on a machine with no network. To stop
+the request as well, set `TRIVY_DISABLE_TELEMETRY=true`:
 
 ```bash
-docksec --image-only -i myapp:latest --offline
+TRIVY_DISABLE_TELEMETRY=true docksec --image-only -i myapp:latest --offline
 ```
 
 Download the Trivy DB at least once (any online scan does this) before relying
