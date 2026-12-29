@@ -403,6 +403,60 @@ class TestAddToCopy(unittest.TestCase):
         self.assertEqual(result, lines)
         self.assertIsNone(description)
 
+    def _converts(self, line):
+        lines = [f"{line}\n"]
+        result, description = autofix._add_to_copy(lines)
+        self.assertEqual(description is not None, result != lines)
+        return result != lines
+
+    def test_variable_source_is_left_alone(self):
+        """The variable can hold a URL or an archive name, which COPY cannot handle."""
+        for line in (
+            "ADD ${APP_URL} /app.jar",
+            "ADD $ROOTFS /",
+            "ADD --chown=1:1 dist/$APP /app",
+            "ADD app.py ${EXTRA} /app/",
+            'ADD ["${APP_URL}", "/app.jar"]',
+            'ADD ["${APP_URL}","/app.jar"]',
+        ):
+            with self.subTest(line):
+                self.assertFalse(self._converts(line))
+
+    def test_every_remote_source_is_left_alone(self):
+        for line in (
+            "ADD HTTPS://example.com/tool /tool",
+            "ADD git://example.com/a.git /src",
+            "ADD ssh://git@example.com/a.git /src",
+            "ADD git@example.com:a/b.git /src",
+            "ADD deploy@example.com:a/b.git /src",
+            'ADD ["https://example.com/tool","/tool"]',
+        ):
+            with self.subTest(line):
+                self.assertFalse(self._converts(line))
+
+    def test_every_archive_name_is_left_alone(self):
+        for name in ("a.tar", "a.tar.zst", "a.tgz", "a.tbz2", "a.txz", "a.TXZ", "a.tzst", "a.gz", "a.tar*"):
+            for line in (f"ADD {name} /", f'ADD ["{name}","/"]', f'ADD "{name}" /'):
+                with self.subTest(line):
+                    self.assertFalse(self._converts(line))
+
+    def test_option_that_copy_does_not_have_is_left_alone(self):
+        for option in ("--unpack=true", "--unpack", "--checksum=sha256:0", "--keep-git-dir=true"):
+            with self.subTest(option):
+                self.assertFalse(self._converts(f"ADD {option} app /app"))
+
+    def test_only_the_sources_decide(self):
+        """A variable or an archive name in the destination does not matter."""
+        for line in (
+            "ADD app.py $HOME/",
+            "ADD --chown=$USER:$USER app.py /app/",
+            "ADD app.py /backup.tar",
+            'ADD ["app.py", "$HOME/"]',
+            'ADD ["my app.py","/app/"]',
+        ):
+            with self.subTest(line):
+                self.assertTrue(self._converts(line))
+
 
 class TestPlanFiltering(unittest.TestCase):
     def test_base_image_pin_is_never_applied(self):

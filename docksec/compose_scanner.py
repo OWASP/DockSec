@@ -1,7 +1,7 @@
 import copy
 import os
 import re
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 from pathlib import Path
 
 try:
@@ -24,6 +24,99 @@ logger = get_custom_logger(__name__)
 RULE_DOC_BASE_URL = "https://github.com/OWASP/DockSec/blob/main/docs/rules"
 
 
+_VARIABLE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+
+def _closing_brace(text: str, start: int) -> Optional[int]:
+    """Index of the ``}`` that closes a ``${`` opened just before ``start``.
+
+    A nested ``${...}`` inside a default is counted, so the outer expression
+    ends at its own closing brace.
+    """
+    depth = 1
+    index = start
+    while index < len(text):
+        if text.startswith('${', index):
+            depth += 1
+            index += 2
+            continue
+        if text[index] == '}':
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _default_value(expression: str) -> Optional[str]:
+    """The default of an expression like ``VAR:-default``, or None.
+
+    Only the ``:-`` and ``-`` forms carry a default. A bare variable and the
+    ``:?`` / ``:+`` forms need a value DockSec does not have, so they return
+    None and the text is kept as written.
+    """
+    match = _VARIABLE_NAME.match(expression)
+    if not match:
+        return None
+    rest = expression[match.end():]
+    if rest.startswith(':-'):
+        default = rest[2:]
+    elif rest.startswith('-'):
+        default = rest[1:]
+    else:
+        return None
+    return _expand_defaults(default)
+
+
+def _expand_defaults(text: str) -> str:
+    """Use the defaults written in a Compose value.
+
+    ``${VAR:-default}`` and ``${VAR-default}`` become the default, nested ones
+    included. A variable without a default, and the ``:?`` / ``:+`` forms, are
+    left as written. ``$$`` is a literal dollar sign in Compose, so it becomes
+    one ``$``.
+    """
+    if '$' not in text:
+        return text
+    parts: List[str] = []
+    index = 0
+    while index < len(text):
+        if text[index] == '$' and index + 1 < len(text):
+            following = text[index + 1]
+            if following == '$':
+                parts.append('$')
+                index += 2
+                continue
+            if following == '{':
+                close = _closing_brace(text, index + 2)
+                if close is not None:
+                    default = _default_value(text[index + 2:close])
+                    if default is None:
+                        parts.append(text[index:close + 1])
+                    else:
+                        parts.append(default)
+                    index = close + 1
+                    continue
+        parts.append(text[index])
+        index += 1
+    return ''.join(parts)
+
+
+def expand_compose_defaults(text: str) -> str:
+    """Expand Compose variable defaults in the text of a Compose file.
+
+    Compose interpolates the file before parsing it as YAML, so expanding the
+    defaults at that point keeps a value's type as written: ``${RO:-true}``
+    becomes a boolean and ``${DB_PORT:-5432}`` a number, as a literal would.
+    DockSec has no environment to read and does not read .env or the shell, so
+    only a default written in the file is used: the same file gives the same
+    result on every machine. A variable without a default and the ``:?`` /
+    ``:+`` forms stay as written. ``$$`` is a literal dollar sign in Compose,
+    so it becomes one ``$``.
+    """
+    return _expand_defaults(text)
+
+
 class ComposeScanner:
     def __init__(self, compose_path: str):
         self.compose_path = Path(compose_path).resolve()
@@ -35,8 +128,9 @@ class ComposeScanner:
         
     def parse(self) -> bool:
         try:
-            with open(self.compose_path, 'r') as f:
-                self.data = self.yaml.load(f)
+            with open(self.compose_path, 'r', encoding='utf-8') as f:
+                text = f.read()
+            self.data = self.yaml.load(expand_compose_defaults(text))
             if not isinstance(self.data, dict):
                 logger.error("Invalid compose file: not a dictionary")
                 return False

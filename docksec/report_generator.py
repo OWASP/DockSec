@@ -36,6 +36,16 @@ from fpdf import FPDF  # noqa: E402
 # Initialize logger
 logger = get_custom_logger(__name__)
 
+# Version of the JSON output shape, shared by the JSON report and `--json`.
+# Bumped only for a breaking change: a key removed or renamed, a type or meaning
+# changed, or a documented value set changed. A new optional key is not
+# breaking. Independent of SCORE_VERSION, which tracks how scores are computed.
+# Each version has its own file in docs/output-schema/. For a breaking change,
+# add the next one and leave the old one, so its URL keeps describing old output.
+#
+#   1: first versioned shape
+SCHEMA_VERSION = 1
+
 
 class ReportGenerator:
     """
@@ -107,6 +117,7 @@ class ReportGenerator:
 
         json_results = results.get("json_data", [])
         report_data = {
+            "schema_version": SCHEMA_VERSION,
             "scan_info": {
                 "image": self.image_name,
                 "dockerfile": results.get("dockerfile_path", "N/A"),
@@ -956,24 +967,25 @@ class ReportGenerator:
                 lines.extend([f"> **Unrated:** {unrated_note}", ""])
 
             lines.extend(["## Vulnerabilities", ""])
+            waived = []
+            suppressed = results.get("suppressed_count")
+            if suppressed:
+                ignore_file = self._escape_markdown(
+                    str(results.get("ignore_file", ""))
+                )
+                waived = [
+                    "",
+                    f"> **Waived:** {suppressed} triaged finding(s) "
+                    f"suppressed via ignore file `{ignore_file}`",
+                ]
             if not vulnerabilities:
                 lines.append(f"{empty}.")
-                suppressed = results.get("suppressed_count")
-                if suppressed:
-                    ignore_file = self._escape_markdown(
-                        str(results.get("ignore_file", ""))
-                    )
-                    lines.extend(
-                        [
-                            "",
-                            f"> **Waived:** {suppressed} triaged finding(s) "
-                            f"suppressed via ignore file `{ignore_file}`",
-                        ]
-                    )
+                lines.extend(waived)
             else:
                 lines.append(
                     f"**Total vulnerabilities:** {len(vulnerabilities)}"
                 )
+                lines.extend(waived)
                 lines.append("")
                 lines.append(
                     "| ID | Severity | KEV | Package | Installed Version | "

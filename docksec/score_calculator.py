@@ -31,6 +31,10 @@ logger = get_custom_logger(__name__)
 #      which lowers the configuration score for stacks that publish them
 #   4: the root and base image checks read the build stages instead of matching
 #      single lines
+#   5: end-of-life base image findings (DOCKSEC-EOL-BASE) are scored, so a
+#      Dockerfile on an end-of-life base scores lower than before
+#   6: sensitive port exposure checks inspect every port on EXPOSE lines,
+#      including line continuations and /tcp or /udp suffixes
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -38,7 +42,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 4
+SCORE_VERSION = 6
 
 
 class SecurityScoreCalculator:
@@ -302,6 +306,65 @@ class SecurityScoreCalculator:
             logger.debug("Could not read Dockerfile for config scoring: %s", e)
             return ''
 
+    _SENSITIVE_PORTS = frozenset({'22', '23', '3306', '5432', '27017', '6379', '9200'})
+    _MAX_EXPANDED_PORT_RANGE = 1024
+
+    @classmethod
+    def _exposed_ports(cls, dockerfile_content: str) -> set[str]:
+        """Extract all port numbers from Dockerfile ``EXPOSE`` instructions.
+
+        Handles multiple ports per line, port ranges (e.g. ``5400-5500``),
+        ``/tcp`` and ``/udp`` suffixes, backslash line continuations, and
+        full-line or trailing comments. Huge ranges are checked via interval
+        overlap against ``_SENSITIVE_PORTS`` to avoid unbounded allocation.
+        """
+        ports: set[str] = set()
+        logical_lines: list[str] = []
+        current = ""
+        for raw_line in dockerfile_content.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.endswith("\\"):
+                current += stripped[:-1] + " "
+            else:
+                logical_lines.append(current + stripped)
+                current = ""
+        if current:
+            logical_lines.append(current)
+
+        for line in logical_lines:
+            match = re.match(r"^EXPOSE\s+(.*)$", line, re.IGNORECASE)
+            if not match:
+                continue
+            tokens_part = re.split(r"\s+#", match.group(1), maxsplit=1)[0]
+            for token in tokens_part.split():
+                port_match = re.fullmatch(
+                    r"(\d+)(?:-(\d+))?(?:/(?:tcp|udp))?", token, re.IGNORECASE
+                )
+                if not port_match:
+                    continue
+                start_num = int(port_match.group(1))
+                end_raw = port_match.group(2)
+                if end_raw is None:
+                    if 1 <= start_num <= 65535:
+                        ports.add(str(start_num))
+                    continue
+                end_num = int(end_raw)
+                if start_num > end_num:
+                    continue
+                lo = max(1, start_num)
+                hi = min(65535, end_num)
+                if lo > hi:
+                    continue
+                if hi - lo <= cls._MAX_EXPANDED_PORT_RANGE:
+                    ports.update(str(p) for p in range(lo, hi + 1))
+                else:
+                    for sensitive in cls._SENSITIVE_PORTS:
+                        if lo <= int(sensitive) <= hi:
+                            ports.add(sensitive)
+        return ports
+
     @staticmethod
     def _has_exposed_credentials(dockerfile_content: str) -> bool:
         """Check whether the Dockerfile sets a credential-looking ENV var."""
@@ -470,11 +533,11 @@ class SecurityScoreCalculator:
         # Exposing ports associated with remote access or databases increases
         # the attack surface significantly.
         # ------------------------------------------------------------------
-        sensitive_ports = {'22', '23', '3306', '5432', '27017', '6379', '9200'}
         if dockerfile_content:
-            exposed = set(re.findall(r'^\s*EXPOSE\s+(\d+)', dockerfile_content, re.MULTILINE | re.IGNORECASE))
-            if exposed & sensitive_ports:
-                logger.debug("Config score: sensitive ports exposed %s (-10)", exposed & sensitive_ports)
+            exposed = self._exposed_ports(dockerfile_content)
+            matched = exposed & self._SENSITIVE_PORTS
+            if matched:
+                logger.debug("Config score: sensitive ports exposed %s (-10)", matched)
                 score -= 10
 
         # ------------------------------------------------------------------

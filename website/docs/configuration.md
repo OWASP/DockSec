@@ -53,6 +53,9 @@ repository.
 - `--config FILE` uses a specific file instead of searching.
 - `--no-config` ignores any config file, for reproducible CI runs.
 
+Relative `ignore_file` and `baseline` paths are read from the folder of the config
+file. Paths given as flags are read from the working directory.
+
 The config file in force is shown in the scan banner, so it is always clear
 which policy was applied.
 
@@ -280,3 +283,6 @@ ignores:
     justification: vulnerable_code_not_in_execute_path
     expires: 2027-01-31
 ```
+
+If no waiver qualifies, DockSec writes nothing, leaves an existing `FILE` as it
+is and exits 2, because an OpenVEX document needs at least one statement.

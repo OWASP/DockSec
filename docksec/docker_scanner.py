@@ -491,17 +491,26 @@ class DockerSecurityScanner:
         json_success, json_data = self.scan_image_json(severity)
         if json_success:
             results['json_data'] = list(json_data) + [dict(f) for f in getattr(self, "last_license_findings", [])]
+        else:
+            # Findings only come from this run, so without it nothing was checked.
+            results['image_scan']['success'] = False
         self._record_license_result(results)
 
-        # Cache results. A failed or skipped licence scan is never cached:
+        # Cache results, but never a failed scan: the next run has to try
+        # again. A failed or skipped licence scan is likewise never cached:
         # serving it later would report an unenforced policy as a clean
         # result (and, for explicit --licenses, hide a must-fail run).
-        # With licences off this is the pre-licence behaviour exactly.
-        if self.use_cache and self._licenses_cacheable():
+        if (
+            self.use_cache
+            and results['image_scan']['success']
+            and self._licenses_cacheable()
+        ):
             self.cache.set(cache_id, results, severity, extra=self._license_cache_extra())
 
         # Print final summary
-        if not json_data:
+        if not results['image_scan']['success']:
+            ui.warn(f"Image scan failed for {self.image_name}; vulnerabilities may be missing.")
+        elif not json_data:
             ui.success(f"Image scan completed for {self.image_name} (no vulnerabilities found).")
         else:
             severity_counts = defaultdict(int)
@@ -1134,8 +1143,9 @@ class DockerSecurityScanner:
                 
                 progress.update(scan_task, completed=True)
             
-            if result.stderr and 'error' in result.stderr.lower() and not result.stdout:
-                ui.error(f"Trivy scan failed: {result.stderr[:200]}")
+            stderr = result.stderr or ""
+            if not result.stdout and (result.returncode != 0 or 'error' in stderr.lower()):
+                ui.error(f"Trivy scan failed: {stderr[:200] or f'exit code {result.returncode}'}")
                 return False, None
             
             if not result.stdout:
@@ -1429,13 +1439,23 @@ class DockerSecurityScanner:
             if json_success:
                 results['json_data'].extend(json_data)
                 results['json_data'].extend(dict(f) for f in getattr(self, "last_license_findings", []))
+            else:
+                # Findings only come from this run, so without it nothing
+                # was checked.
+                results['image_scan']['success'] = False
+                scan_status = False
             self._record_license_result(results)
             if getattr(self, "last_license_scan_failed", False):
                 scan_status = False
 
-            # Cache results, but never a failed/skipped licence scan.
-            # With licences off this is the pre-licence behaviour exactly.
-            if self.use_cache and self._licenses_cacheable():
+            # Cache results, but never a failed scan or a failed/skipped
+            # licence scan: the next run has to try again, and serving an
+            # unenforced licence policy later would report it as clean.
+            if (
+                self.use_cache
+                and results['image_scan']['success']
+                and self._licenses_cacheable()
+            ):
                 self.cache.set(cache_id, results, severity, extra=f"{dockerfile_fp}|{self._license_cache_extra()}")
 
         if getattr(self, "licenses_enabled", False) and not self.image_name:
