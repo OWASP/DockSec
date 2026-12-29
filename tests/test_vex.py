@@ -112,20 +112,35 @@ def test_expired_waivers_never_reach_the_document(tmp_path):
 
 def test_product_identifiers_prefer_the_image_digest():
     assert vex.product_identifiers("ghcr.io/org/app@sha256:abc123", None) == [
-        "pkg:oci/app@sha256:abc123?repository_url=ghcr.io/org/app"
+        "pkg:oci/app@sha256:abc123?repository_url=ghcr.io%2Forg%2Fapp"
     ]
     assert vex.product_identifiers(
         "curlimages/curl@sha256:653fdca9", None
     ) == [
-        "pkg:oci/curl@sha256:653fdca9?repository_url=index.docker.io/curlimages/curl"
+        "pkg:oci/curl@sha256:653fdca9?repository_url=index.docker.io%2Fcurlimages%2Fcurl"
+    ]
+    assert vex.product_identifiers("nginx:1.27@sha256:abc123", None) == [
+        "pkg:oci/nginx@sha256:abc123?repository_url=index.docker.io%2Flibrary%2Fnginx"
     ]
     assert vex.product_identifiers("nginx:1.27", None) == [
         "pkg:docker/nginx@1.27",
-        "pkg:oci/nginx?repository_url=index.docker.io/library/nginx&tag=1.27",
+        "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27",
     ]
     assert vex.product_identifiers("curlimages/curl:8.1.0", None) == [
         "pkg:docker/curlimages/curl@8.1.0",
-        "pkg:oci/curl?repository_url=index.docker.io/curlimages/curl&tag=8.1.0",
+        "pkg:oci/curl?repository_url=index.docker.io%2Fcurlimages%2Fcurl&tag=8.1.0",
+    ]
+    assert vex.product_identifiers("localhost:5000/app:1.0", None) == [
+        "pkg:docker/localhost%3A5000/app@1.0",
+        "pkg:oci/app?repository_url=localhost%3A5000%2Fapp&tag=1.0",
+    ]
+    assert vex.product_identifiers("localhost:5000/app", None) == [
+        "pkg:docker/localhost%3A5000/app",
+        "pkg:oci/app?repository_url=localhost%3A5000%2Fapp",
+    ]
+    assert vex.product_identifiers("nginx", None) == [
+        "pkg:docker/nginx",
+        "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx",
     ]
     dockerfile = vex.product_identifiers(None, "Dockerfile")
     assert dockerfile[0].startswith("file://")
