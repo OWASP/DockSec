@@ -292,12 +292,17 @@ class SecurityScoreCalculator:
             logger.debug("Could not read Dockerfile for config scoring: %s", e)
             return ''
 
-    @staticmethod
-    def _exposed_ports(dockerfile_content: str) -> set[str]:
+    _SENSITIVE_PORTS = frozenset({'22', '23', '3306', '5432', '27017', '6379', '9200'})
+    _MAX_EXPANDED_PORT_RANGE = 1024
+
+    @classmethod
+    def _exposed_ports(cls, dockerfile_content: str) -> set[str]:
         """Extract all port numbers from Dockerfile ``EXPOSE`` instructions.
 
-        Handles multiple ports per line, ``/tcp`` and ``/udp`` suffixes,
-        backslash line continuations, and full-line or trailing comments.
+        Handles multiple ports per line, port ranges (e.g. ``5400-5500``),
+        ``/tcp`` and ``/udp`` suffixes, backslash line continuations, and
+        full-line or trailing comments. Huge ranges are checked via interval
+        overlap against ``_SENSITIVE_PORTS`` to avoid unbounded allocation.
         """
         ports: set[str] = set()
         logical_lines: list[str] = []
@@ -320,9 +325,30 @@ class SecurityScoreCalculator:
                 continue
             tokens_part = re.split(r"\s+#", match.group(1), maxsplit=1)[0]
             for token in tokens_part.split():
-                port_match = re.fullmatch(r"(\d+)(?:/(?:tcp|udp))?", token, re.IGNORECASE)
-                if port_match:
-                    ports.add(port_match.group(1))
+                port_match = re.fullmatch(
+                    r"(\d+)(?:-(\d+))?(?:/(?:tcp|udp))?", token, re.IGNORECASE
+                )
+                if not port_match:
+                    continue
+                start_num = int(port_match.group(1))
+                end_raw = port_match.group(2)
+                if end_raw is None:
+                    if 1 <= start_num <= 65535:
+                        ports.add(str(start_num))
+                    continue
+                end_num = int(end_raw)
+                if start_num > end_num:
+                    continue
+                lo = max(1, start_num)
+                hi = min(65535, end_num)
+                if lo > hi:
+                    continue
+                if hi - lo <= cls._MAX_EXPANDED_PORT_RANGE:
+                    ports.update(str(p) for p in range(lo, hi + 1))
+                else:
+                    for sensitive in cls._SENSITIVE_PORTS:
+                        if lo <= int(sensitive) <= hi:
+                            ports.add(sensitive)
         return ports
 
     @staticmethod
@@ -493,11 +519,11 @@ class SecurityScoreCalculator:
         # Exposing ports associated with remote access or databases increases
         # the attack surface significantly.
         # ------------------------------------------------------------------
-        sensitive_ports = {'22', '23', '3306', '5432', '27017', '6379', '9200'}
         if dockerfile_content:
             exposed = self._exposed_ports(dockerfile_content)
-            if exposed & sensitive_ports:
-                logger.debug("Config score: sensitive ports exposed %s (-10)", exposed & sensitive_ports)
+            matched = exposed & self._SENSITIVE_PORTS
+            if matched:
+                logger.debug("Config score: sensitive ports exposed %s (-10)", matched)
                 score -= 10
 
         # ------------------------------------------------------------------

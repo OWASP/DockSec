@@ -418,6 +418,13 @@ class TestExposedPortsConfigScore(unittest.TestCase):
             ("comment-only", "# EXPOSE 5432\n", 100.0),
             ("inline-comment", "EXPOSE 8080 # 5432\n", 100.0),
             ("safe-multi-port", "EXPOSE 8080 8443/tcp\n", 100.0),
+            ("range-covering-postgres", "EXPOSE 5400-5500\n", 90.0),
+            ("safe-range-with-proto", "EXPOSE 3000-3010/tcp\n", 100.0),
+            ("range-covering-ssh-with-proto", "EXPOSE 20-25/tcp\n", 90.0),
+            ("reversed-range-ignored", "EXPOSE 5500-5400\n", 100.0),
+            ("huge-range-overlap-no-oom", "EXPOSE 1-65535\n", 90.0),
+            ("huge-safe-range-no-oom", "EXPOSE 40000-65535\n", 100.0),
+            ("out-of-bounds-range-clamped", "EXPOSE 1-999999999\n", 90.0),
         ]
         for label, expose_block, expected in cases:
             with self.subTest(label=label):
