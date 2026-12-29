@@ -46,13 +46,13 @@ jobs:
 
 ## Threat model
 
-- It refuses pull_request events. That trigger runs the workflow against code from a pull request - possibly from an untrusted fork. Run with write permissions on someone else's code and a malicious PR could abuse the token. So fix-PR only runs on trusted events: a push, the schedule, or a manual dispatch - and only when the run is on the repository's default branch, so the fixes are always computed from the same tree the PR is based on.
+- It refuses pull_request events: that trigger runs with write permissions against code from a pull request, possibly from an untrusted fork, where a malicious PR could abuse the token. Fix-PR runs only on trusted events - push, schedule, or manual dispatch - and only on the default branch, so fixes are computed from the tree the PR is based on.
 
 - It commits only the safe subset. Only the deterministic mechanical fixes - the same list as ``--fix``. No judgement calls, no model output. The diff is entirely predictable and reviewable.
 
 - A human still merges. The action opens or updates the PR but never merges it. A person reviews the diff and runs the build.
 
-- The token's scope comes from permissions. The action uses the workflow's GITHUB_TOKEN to create the branch, commit, and open the PR. Those powers come from the permissions: block (contents: write, pull-requests: write); without them the API calls fail. The token is repo-scoped and short-lived.
+- The token's scope comes from permissions. The action uses the workflow's GITHUB_TOKEN to create the branch, commit, and open the PR; those powers come from the permissions: block (contents: write, pull-requests: write). The token is repo-scoped and short-lived.
 
 ## Safety
 
