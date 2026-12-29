@@ -4,6 +4,10 @@ import sys
 import os
 import argparse
 
+# Named here so the handler below is always bound, even when the
+# scanner module is the thing that failed to import.
+from docksec.errors import CompromisedScannerError
+
 
 def get_version() -> str:
     """Return the installed package version.
@@ -967,6 +971,10 @@ def main() -> None:
                         f"{suffix} (--fail-on {args.fail_on}) -> exit 1"
                     )
 
+        except CompromisedScannerError as e:
+            # Refused, not run: the installed scanner release is compromised.
+            output.error(str(e))
+            sys.exit(3)
         except ValueError as e:
             # Expected, actionable failures (missing image, missing tools, bad input).
             output.error(str(e))

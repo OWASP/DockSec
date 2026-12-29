@@ -2,6 +2,8 @@
 
 import os
 
+import pytest
+
 from docksec.install_skill import install_skill, SKILL_CONTENT, _SECTION_MARKER
 
 
@@ -73,6 +75,31 @@ def test_install_skill_replaces_stale_section_in_place(tmp_path):
     assert "## Other tool" in content
     assert "keep me" in content
     assert content.count(_SECTION_MARKER) == 1
+
+
+@pytest.mark.parametrize("existing", [
+    f"# Project\n\n{_SECTION_MARKER}\n\nOLD CONTENT\n\n# Release steps\n\nkeep me\n",
+    f"# Project\n\n{_SECTION_MARKER} exceptions\n\nkeep me\n",
+    f"# Project\n\n#{_SECTION_MARKER} rules of our team\n\nkeep me\n",
+    f"{_SECTION_MARKER} exceptions\n\nkeep me\n\n{_SECTION_MARKER}\n\nOLD CONTENT\n",
+], ids=["top-level heading after", "longer heading", "subheading", "longer heading before"])
+def test_install_skill_keeps_the_users_own_sections(tmp_path, existing):
+    agents_path = tmp_path / "AGENTS.md"
+    agents_path.write_text(existing, encoding="utf-8")
+    own_headings = [
+        line for line in existing.splitlines()
+        if line.startswith("#") and line != _SECTION_MARKER
+    ]
+
+    install_skill(str(tmp_path))
+    content = agents_path.read_text(encoding="utf-8")
+    assert "keep me" in content
+    assert "OLD CONTENT" not in content
+    assert content.count(SKILL_CONTENT) == 1
+    assert [line for line in content.splitlines() if line in own_headings] == own_headings
+
+    install_skill(str(tmp_path))
+    assert agents_path.read_text(encoding="utf-8") == content
 
 
 def test_skill_content_mentions_new_features():
