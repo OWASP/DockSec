@@ -808,17 +808,17 @@ class TestUnratedFindings(unittest.TestCase):
         findings = [dict(f) for f in (self.LIKELY, self.UNLIKELY, self.RATED)]
         payloads = []
         with tempfile.TemporaryDirectory() as folder, \
-             patch.dict(os.environ, DOCKSEC_USE_CACHE='true'), \
-             patch('sys.argv', ['docksec', '--image-only', '-i', 'test:latest', '--json',
+            patch.dict(os.environ, DOCKSEC_USE_CACHE='true'), \
+            patch('sys.argv', ['docksec', '--image-only', '-i', 'test:latest', '--json',
                                 '--output-dir', folder]), \
-             patch('subprocess.run', return_value=Mock(returncode=0, stdout='sha256:abc', stderr='')), \
-             patch('docksec.epss.fetch_scores', return_value=self.SCORES), \
-             patch('docksec.kev.load_catalog', return_value=({}, False)), \
-             patch.object(DockerSecurityScanner, '_check_tools', return_value=[]), \
-             patch.object(DockerSecurityScanner, 'scan_image', return_value=(True, '')), \
-             patch.object(DockerSecurityScanner, 'scan_image_json',
-                          return_value=(True, findings)) as trivy, \
-             patch('builtins.print') as printed:
+            patch('subprocess.run', return_value=Mock(returncode=0, stdout='sha256:abc', stderr='')), \
+            patch('docksec.epss.fetch_scores', return_value=self.SCORES), \
+            patch('docksec.kev.load_catalog', return_value=({}, False)), \
+            patch.object(DockerSecurityScanner, '_check_tools', return_value=[]), \
+            patch.object(DockerSecurityScanner, 'scan_image', return_value=(True, '')), \
+            patch.object(DockerSecurityScanner, 'scan_image_json',
+                        return_value=(True, findings)) as trivy, \
+            patch('builtins.print') as printed:
             for _ in range(2):
                 main()
                 payloads.append(json.loads(printed.call_args.args[0]))
@@ -930,7 +930,7 @@ class TestJsonOutput(unittest.TestCase):
 
         argv = ['docksec', '--image-only', '-i', 'test:latest', '--json'] + (extra_argv or [])
         with patch('sys.argv', argv), \
-             patch('docksec.docker_scanner.DockerSecurityScanner') as cls:
+            patch('docksec.docker_scanner.DockerSecurityScanner') as cls:
             scanner = Mock()
             cls.return_value = scanner
             scanner.image_name = "test:latest"
@@ -1196,6 +1196,80 @@ class TestBaselineGate(unittest.TestCase):
         self.assertEqual(code, 3)
         with open(self.baseline_path, "rb") as f:
             self.assertEqual(f.read(), original_baseline)
+
+    def _run_compose_with_content(self, content):
+        from docksec.cli import main
+
+        with tempfile.TemporaryDirectory() as folder:
+            compose_path = os.path.join(folder, "compose.yml")
+            with open(compose_path, "w", encoding="utf-8") as f:
+                f.write(content)
+
+            argv = [
+                "docksec", "--compose", compose_path,
+                "--no-epss", "--no-kev",
+            ]
+
+            with (
+                patch("sys.argv", argv),
+                patch("docksec.compose_scanner.ComposeOrchestrator") as compose_cls,
+                patch("docksec.docker_scanner.DockerSecurityScanner") as scanner_cls,
+                patch("docksec.cli._load_compose_topology", return_value={}),
+                patch("docksec.chains.detect", return_value=[]),
+                patch("docksec.config_manager.get_config", return_value=Mock(llm_provider="test", default_severity="HIGH")),
+                patch("docksec.cli._render_scan_summary"),
+                patch("docksec.cli._run_ai_correlation", return_value=([], True)) as ai_call,
+            ):
+
+                compose_cls.return_value.run_full_scan.return_value = {
+                    "json_data": [],
+                    "failed_services": [],
+                    "total_services": 1,
+                    "scan_mode": "compose",
+                }
+
+                scanner = scanner_cls.return_value
+                scanner.get_security_score.return_value = 80.0
+                scanner.generate_all_reports.return_value = {}
+                scanner.RESULTS_DIR = folder
+
+                code = 0
+                try:
+                    main()
+                except SystemExit as exc:
+                    code = exc.code
+
+                return code, compose_cls, ai_call
+
+    def test_malformed_compose_skips_ai_analysis(self):
+        content = "services:\n  web: [\n    image: nginx:latest\n"
+
+        code, compose_cls, ai_call = self._run_compose_with_content(content)
+
+        self.assertEqual(code, 0)
+        compose_cls.return_value.run_full_scan.assert_called_once()
+        ai_call.assert_not_called()
+
+    def test_compose_secret_is_redacted_before_ai_analysis(self):
+        secret = "super-secret-password"
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    image: nginx:latest\n"
+            "    environment:\n"
+            "      DB_PASSWORD: " + secret + "\n"
+        )
+
+        code, compose_cls, ai_call = self._run_compose_with_content(content)
+
+        self.assertEqual(code, 0)
+        compose_cls.return_value.run_full_scan.assert_called_once()
+        ai_call.assert_called_once()
+
+        ai_content = ai_call.call_args.args[1]
+        self.assertNotIn(secret, ai_content)
+        self.assertIn("DB_PASSWORD", ai_content)
+        self.assertIn("[REDACTED-BY-DOCKSEC]", ai_content)
 
     def test_incomplete_compose_scan_does_not_overwrite_baseline(self):
         from docksec import baseline as baseline_mod

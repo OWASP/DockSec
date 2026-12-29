@@ -14,6 +14,10 @@ values and full-fidelity analysis is preferred).
 import re
 from typing import List, Tuple
 
+from ruamel.yaml import YAML
+from ruamel.yaml.scanner import RoundTripScanner
+from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
+
 REDACTED = "[REDACTED-BY-DOCKSEC]"
 
 # Key names that suggest the assigned value is a secret.
@@ -108,6 +112,198 @@ def url_password_hosts(value: str) -> List[str]:
 def has_url_password(value: str) -> bool:
     """Return True if value embeds a literal (non-placeholder) password in a URL."""
     return bool(url_password_hosts(value))
+
+
+
+
+class _TrackingRoundTripScanner(RoundTripScanner):
+    """Capture exact source spans for YAML comments."""
+
+    def __init__(self, loader=None):
+        super().__init__(loader)
+        self.comment_spans = []
+
+    def fetch_comment(self, comment):
+        if comment is not None:
+            _, start, end = comment
+            self.comment_spans.append((start.index, end.index))
+        return super().fetch_comment(comment)
+
+
+def _scan_compose_comments(content: str) -> List[Tuple[int, int]]:
+    """Return exact source spans of comments in a YAML document."""
+    yaml = YAML(typ="rt")
+    yaml.Scanner = _TrackingRoundTripScanner
+    list(yaml.scan(content))
+    return yaml.scanner.comment_spans
+
+
+def _compose_scalar_tokens(content: str):
+    """Return scalar tokens with exact source positions."""
+    yaml = YAML(typ="rt")
+    return list(yaml.scan(content))
+
+
+def _compose_yaml_nodes(content: str):
+    """Parse and validate Compose YAML, rejecting duplicate keys."""
+    validator = YAML(typ="rt")
+    validator.allow_duplicate_keys = False
+    validator.load(content)
+
+    parser = YAML(typ="rt")
+    return parser.compose(content)
+
+
+def redact_compose_content(content: str) -> Tuple[str, int]:
+    """Redact Compose secrets using YAML source positions.
+
+    Raises ValueError when YAML is malformed or source positions are
+    ambiguous. Original formatting is preserved.
+    """
+    try:
+        root = _compose_yaml_nodes(content)
+        tokens = _compose_scalar_tokens(content)
+        comments = _scan_compose_comments(content)
+    except Exception as exc:
+        raise ValueError("Cannot safely parse Compose YAML for redaction") from exc
+
+    if not isinstance(root, MappingNode):
+        raise ValueError("Compose YAML root must be a mapping")
+
+    replacements = []
+    known_secrets = set()
+    secret_lines = set()
+
+    def scalar_span(node):
+        candidates = [
+            token
+            for token in tokens
+            if token.__class__.__name__ == "ScalarToken"
+            and token.value == node.value
+            and token.style == node.style
+            and token.start_mark.index >= node.start_mark.index
+            and token.end_mark.index <= node.end_mark.index
+        ]
+
+        if len(candidates) != 1:
+            raise ValueError("Ambiguous YAML scalar source position")
+
+        token = candidates[0]
+        return token.start_mark.index, token.end_mark.index
+
+    def add_replacement(start, end, secret, yaml_scalar=False):
+        if start >= end:
+            return
+        replacement = REDACTED
+        if yaml_scalar:
+            raw = content[start:end]
+            quote = raw[0] if raw.startswith(("'", '"')) and raw.endswith(raw[0]) else '"'
+            replacement = f"{quote}{REDACTED}{quote}"
+        replacements.append((start, end, replacement))
+        secret_lines.add(content.count("\n", 0, start))
+        if secret:
+            known_secrets.add(secret)
+
+    def inspect_scalar(node, secret_key=False, assignment=False):
+        start, end = scalar_span(node)
+        raw = content[start:end]
+        value = node.value
+
+        if secret_key:
+            if _is_placeholder(value):
+                return
+            add_replacement(start, end, value, yaml_scalar=True)
+            return
+
+        if assignment:
+            match = re.match(
+                r"^([A-Za-z_][A-Za-z0-9_.-]*)=(.*)$",
+                value,
+                re.DOTALL,
+            )
+            if match and _SECRET_KEY.search(match.group(1)):
+                secret = match.group(2)
+                if not _is_placeholder(secret):
+                    value_start = start + len(raw) - len(raw.lstrip())
+                    quote_offset = 1 if node.style in ("'", '"') else 0
+                    value_start += quote_offset + len(match.group(1)) + 1
+                    value_end = end - quote_offset
+                    add_replacement(value_start, value_end, secret)
+                    return
+
+        if _PRIVATE_KEY_BLOCK.search(value):
+            add_replacement(start, end, value, yaml_scalar=True)
+            return
+
+        updated = value
+        for pattern in _SECRET_VALUE_PATTERNS:
+            updated = pattern.sub(REDACTED, updated)
+
+        updated = _URL_CREDENTIALS.sub(
+            lambda m: f"{m.group('prefix')}{REDACTED}{m.group('at')}",
+            updated,
+        )
+
+        if updated != value:
+            add_replacement(start, end, value, yaml_scalar=True)
+
+    def walk(node):
+        if isinstance(node, MappingNode):
+            for key, value in node.value:
+                if isinstance(key, ScalarNode) and isinstance(value, ScalarNode):
+                    inspect_scalar(
+                        value,
+                        secret_key=bool(_SECRET_KEY.search(str(key.value))),
+                    )
+                elif isinstance(value, ScalarNode):
+                    inspect_scalar(value)
+                elif isinstance(value, (MappingNode, SequenceNode)):
+                    walk(value)
+
+        elif isinstance(node, SequenceNode):
+            for child in node.value:
+                if isinstance(child, ScalarNode):
+                    inspect_scalar(child, assignment=True)
+                else:
+                    walk(child)
+
+    try:
+        walk(root)
+
+        for start, end in comments:
+            comment = content[start:end]
+            comment_line = content.count("\n", 0, start)
+
+            if comment_line in secret_lines:
+                replacements.append((start, end, "# " + REDACTED))
+                continue
+
+            redacted_comment, _ = redact_content(comment)
+
+            for secret in known_secrets:
+                if secret and secret in redacted_comment:
+                    redacted_comment = redacted_comment.replace(secret, REDACTED)
+
+            if redacted_comment != comment:
+                replacements.append((start, end, redacted_comment))
+
+        replacements = list(dict.fromkeys(replacements))
+        replacements.sort(key=lambda item: item[0])
+
+        for previous, current in zip(replacements, replacements[1:]):
+            if previous[1] > current[0]:
+                raise ValueError("Overlapping YAML redaction spans")
+
+        result = content
+        for start, end, replacement in reversed(replacements):
+            result = result[:start] + replacement + result[end:]
+
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("Cannot safely redact Compose YAML") from exc
+
+    return result, len(replacements)
 
 
 def redact_content(content: str) -> Tuple[str, int]:
