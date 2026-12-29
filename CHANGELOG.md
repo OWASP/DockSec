@@ -6,6 +6,13 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **Compose findings are tagged on copies, and a service is listed once
+  in `failed_services`.** Tagging previously mutated the (possibly cached)
+  per-service findings, so repeat runs re-prefixed `Target`; a service
+  whose Dockerfile and image scans both failed was also counted twice.
+  Cache entries are likewise copied in and out so callers cannot mutate
+  a stored result. (#285)
+
 - **The AI pass now knows which Compose service a finding belongs to.** Package
   vulnerabilities and Dockerfile findings were sent to the model without their
   service, and Dockerfile line numbers without their file. Only the file name is
@@ -16,6 +23,43 @@ All notable changes to DockSec are documented in this file.
   `--output-dir`, so a scan in a container with the code mounted read-only
   ended with "Read-only file system: '/work/results'". Reports are written to
   `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
+
+- **Compose files that use `${VAR:-default}` or `${VAR-default}` are now scanned
+  with the default value filled in.** DockSec read the text as written, so
+  values that came from a default were missed, `image:
+  postgres:${PG_VERSION:-16}` failed with an invalid image name, and `build:
+  ${APP_DIR:-./app}` was reported as a missing Dockerfile. Only defaults written
+  in the file are used, never `.env` or the shell environment, so the same file
+  gives the same findings on every machine. A bare `${VAR}` and the `:?` and
+  `:+` forms are left as written, and `$$` becomes a literal `$`. (#497)
+
+### Added
+
+- **Opt-in licence reporting and policy.** `--licenses` (or a `licenses`
+  section in `.docksec.yml`) runs Trivy's licence scanner for image scans.
+  Denied SPDX identifiers become `DOCKSEC-LICENSE-DENIED` findings that take
+  part in `--fail-on`; warned identifiers are reported in the licence summary
+  in JSON, Markdown, HTML and `--json` output. Matching is exact, including
+  case and `-only` / `-or-later` suffixes. Compound SPDX expressions are
+  evaluated once against both lists (`AND` takes the worse component, `OR`
+  the better, `WITH` keeps the base licence's outcome; malformed expressions
+  fall back to their worst component). Denied findings are HIGH and honour
+  `--severity`; a config-only policy is skipped with a note when no image is
+  scanned, while explicit `--licenses` with no image exits 3. An explicit
+  `--licenses` flag also overrides `licenses.enabled: false` in
+  `.docksec.yml` (CLI wins over the config file) and still applies the
+  committed deny/warn lists. Denied findings do not affect the security
+  score. With licences off the default scan is unchanged, including SARIF
+  output (denied licences get their own SARIF rule with `license`/`policy`
+  tags and no fabricated `security-severity`; no `partialFingerprints`
+  are added). A failed licence scan exits 3, is never cached, and blocks
+  `--update-baseline` and `--fix` (with a printed reason) so neither acts
+  on findings the policy should have produced; other incomplete scans
+  keep their previous `--fix`/baseline behaviour. (#285)
+
+## 2026.12.29
+
+### Fixed
 
 - **Exploit chains no longer treat a port bound to `[::1]` as public.** A
   database published as `[::1]:5432:5432` was reported as reachable from any
@@ -74,13 +118,6 @@ All notable changes to DockSec are documented in this file.
   port other than the first loses 10 configuration points, so `score_version` is
   now 6 and such scores are lower than before. (#507)
 
-- **Compose findings are tagged on copies, and a service is listed once
-  in `failed_services`.** Tagging previously mutated the (possibly cached)
-  per-service findings, so repeat runs re-prefixed `Target`; a service
-  whose Dockerfile and image scans both failed was also counted twice.
-  Cache entries are likewise copied in and out so callers cannot mutate
-  a stored result. (#285)
-
 ### Added
 
 - **End-of-life base images are reported.** Each `FROM` in a Dockerfile is
@@ -101,28 +138,6 @@ All notable changes to DockSec are documented in this file.
   breaking change. The version is bumped only for breaking changes; new keys do
   not change it. The rule is described on the "Reading the output" page of the
   documentation site. (#305)
-
-- **Opt-in licence reporting and policy.** `--licenses` (or a `licenses`
-  section in `.docksec.yml`) runs Trivy's licence scanner for image scans.
-  Denied SPDX identifiers become `DOCKSEC-LICENSE-DENIED` findings that take
-  part in `--fail-on`; warned identifiers are reported in the licence summary
-  in JSON, Markdown, HTML and `--json` output. Matching is exact, including
-  case and `-only` / `-or-later` suffixes. Compound SPDX expressions are
-  evaluated once against both lists (`AND` takes the worse component, `OR`
-  the better, `WITH` keeps the base licence's outcome; malformed expressions
-  fall back to their worst component). Denied findings are HIGH and honour
-  `--severity`; a config-only policy is skipped with a note when no image is
-  scanned, while explicit `--licenses` with no image exits 3. An explicit
-  `--licenses` flag also overrides `licenses.enabled: false` in
-  `.docksec.yml` (CLI wins over the config file) and still applies the
-  committed deny/warn lists. Denied findings do not affect the security
-  score. With licences off the default scan is unchanged, including SARIF
-  output (denied licences get their own SARIF rule with `license`/`policy`
-  tags and no fabricated `security-severity`; no `partialFingerprints`
-  are added). A failed licence scan exits 3, is never cached, and blocks
-  `--update-baseline` and `--fix` (with a printed reason) so neither acts
-  on findings the policy should have produced; other incomplete scans
-  keep their previous `--fix`/baseline behaviour. (#285)
 
 ## 2026.12.28.1
 
