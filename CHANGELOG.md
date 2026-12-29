@@ -6,6 +6,30 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **Exploit chains no longer treat a port bound to `[::1]` as public.** A
+  database published as `[::1]:5432:5432` was reported as reachable from any
+  host, although the IPv6 loopback address only accepts connections from the
+  host itself. `[::]` is still reported. (#511)
+
+- **The fix plan no longer merges packages of different package managers that
+  share a name.** Debian and npm both have a package called `tar`. An image with
+  a fixable finding for each got one command with the wrong version, such as
+  `apt-get install tar=6.2.1`, and the plan claimed that it fixed both. Each
+  package manager now gets its own command. (#503)
+
+- **Relative `ignore_file` and `baseline` paths in `.docksec.yml` are now read
+  from the folder of the config file.** Before, a scan run from a subfolder did
+  not find them, so waivers were skipped and `--update-baseline` wrote a second
+  file. With `--config` pointing at another folder, relative paths are now read
+  from that folder, not from the working directory. (#495)
+
+- **An image scan no longer passes when Trivy fails to return its findings.**
+  DockSec runs Trivy twice per image and only looked at whether the first run
+  worked. When the second one timed out, exited with an error or returned
+  unreadable output, the image was reported as clean. This is now a detection
+  gap, so `--incomplete-policy fail` exits with 3. Failed image scans are no
+  longer cached. (#493)
+
 - **`--baseline` no longer accepts more than what was saved.** After one
   dangerous capability, host mount, published port or plaintext secret of a
   service was in the baseline, every other one in that service passed
@@ -35,12 +59,22 @@ All notable changes to DockSec are documented in this file.
   suppressed unless the healthcheck is set to `disable: true`. Standalone
   Dockerfile scans are unchanged. (#399)
 
+- **`--fix` no longer converts an `ADD` that `COPY` cannot replace.** `ADD ${APP_URL} /app.jar`
+  became `COPY`, which cannot download, so the build failed. `ADD rootfs.txz /` was copied
+  instead of unpacked. Sources with a variable, `git://` and `ssh://` sources, more archive
+  names, and options that only `ADD` has are now left alone. (#454)
+
 - **`--update-baseline` no longer overwrites an existing baseline when the scan
   was incomplete.** Before, the baseline was saved even when Compose services
   failed to scan, images stayed unverified or detection gaps were reported,
   which could erase recorded finding fingerprints. The existing baseline is now
   kept in those cases, and gaps that only concern remediation still allow the
   update. (#426)
+
+- **The Markdown report now says how many findings were waived when others
+  remain.** The note was only written when no findings were left, so a report in
+  a pull request comment did not show that the ignore file had removed some. The
+  terminal output and the HTML report already did. (#508)
 
 ### Added
 
@@ -50,6 +84,18 @@ All notable changes to DockSec are documented in this file.
 
 - **The bug report template and CLI reference now name `gpt-6-luna` as the
   default OpenAI model.** This follows the default model change. (#385)
+
+- **End-of-life base images are reported.** Each `FROM` in a Dockerfile is
+  checked against endoflife.date, including `ARG` defaults and every build
+  stage. A base past its end of life is `DOCKSEC-EOL-BASE` at HIGH, and one
+  within 90 days of it is MEDIUM, with the date and the nearest supported
+  release in the remediation. A stage that does not ship is one level lower.
+  Only product names are sent, responses are cached for 24 hours, and
+  `--offline` or the new `--no-eol` turns it off. Images that cannot be mapped,
+  such as private or digest-only ones, are counted in the coverage notes, and a
+  failed lookup is a detection gap. These findings are scored, so
+  `score_version` is now 5: a Dockerfile on an end-of-life base scores lower
+  than it did for the same scanner output. (#278)
 
 ### Changed
 
@@ -158,6 +204,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
+- **The JSON output is now versioned.** `--json` and the JSON report carry a
+  top-level `schema_version`, and the shape is published as a JSON Schema in
+  [`docs/output-schema/v1.json`](docs/output-schema/v1.json). The
+  version only changes when the output changes in a breaking way. (#253)
 - **`--verify-images` checks who signed your base images.** It verifies the cosign
   signature and SLSA provenance of every `FROM` image and of the `-i` image
   against a `trust_policy` in `.docksec.yml`. A signer outside the policy is HIGH
@@ -373,6 +423,11 @@ All notable changes to DockSec are documented in this file.
   plan named only the first, and the total below counted one finding. A reader
   could fix one service and be told that everything was resolved. The line now
   lists them all, and the total counts every finding. (#391)
+
+- **`--export-vex` no longer writes an empty OpenVEX document.** When no waiver
+  qualified, it wrote a file with no statements, which the OpenVEX schema
+  rejects, and exited 0. It now prints a message, leaves any existing file alone
+  and exits 2. (#361)
 
 - **Findings without a severity rating are no longer dropped without a word.**
   DockSec now always asks Trivy for `UNKNOWN` findings. Those with a high EPSS

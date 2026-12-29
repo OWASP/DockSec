@@ -582,6 +582,43 @@ def test_markdown_report_empty_vulnerabilities(tmp_path, sample_scan_info):
     assert "No vulnerabilities found." in content
 
 
+def _markdown_with_waivers(tmp_path, vulns, suppressed):
+    results = make_results(vulns)
+    if suppressed:
+        results["suppressed_count"] = suppressed
+        results["ignore_file"] = ".docksec-ignore.yml"
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    with open(rg.generate_markdown_report(results), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_markdown_waiver_note_shown_when_findings_remain(
+    tmp_path, sample_vulnerabilities
+):
+    content = _markdown_with_waivers(tmp_path, sample_vulnerabilities, 3)
+    # Above the table, with the blank lines that Markdown needs around a quote.
+    assert (
+        f"**Total vulnerabilities:** {len(sample_vulnerabilities)}\n\n"
+        "> **Waived:** 3 triaged finding(s) suppressed via ignore file "
+        "`.docksec-ignore.yml`\n\n"
+        "| ID | Severity |"
+    ) in content
+
+
+def test_markdown_waiver_note_shown_when_all_findings_suppressed(tmp_path):
+    content = _markdown_with_waivers(tmp_path, [], 5)
+    assert (
+        "No vulnerabilities found.\n\n"
+        "> **Waived:** 5 triaged finding(s) suppressed via ignore file "
+        "`.docksec-ignore.yml`\n"
+    ) in content
+
+
+def test_markdown_has_no_waiver_note_without_waivers(tmp_path, sample_vulnerabilities):
+    for vulns in (sample_vulnerabilities, []):
+        assert "Waived" not in _markdown_with_waivers(tmp_path, vulns, 0)
+
+
 # ---------- FORMAT SELECTION TESTS ----------
 
 

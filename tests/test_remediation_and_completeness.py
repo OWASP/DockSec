@@ -158,6 +158,46 @@ class TestFixPlan(unittest.TestCase):
         })
         self.assertEqual(plan.resolved_count, 3)
 
+    def test_same_name_in_two_ecosystems_keeps_two_commands(self):
+        """Debian and npm both have a package called tar. One command for both
+        carried the npm version to apt-get, and claimed to fix both."""
+        debian = _vuln("tar", "1.34+dfsg-1.2", "1.34+dfsg-1.2+deb12u1", vuln_id="CVE-1",
+                       target="app:1 (debian 12.4)")
+        npm = _vuln("tar", "6.1.11", "6.2.1", vuln_id="CVE-2", target="Node.js")
+        expected = {
+            "apt-get install --only-upgrade -y tar=1.34+dfsg-1.2+deb12u1": ["CVE-1"],
+            "npm install tar@6.2.1": ["CVE-2"],
+        }
+        for order in ([debian, npm], [npm, debian]):
+            with self.subTest(first=order[0]["Target"]):
+                plan = build_plan(order)
+                self.assertEqual(
+                    {item["command"]: item["ids"] for item in plan.package_upgrades}, expected
+                )
+                self.assertEqual(plan.resolved_count, 2)
+
+    def test_order_of_same_name_commands_does_not_depend_on_the_findings(self):
+        findings = [
+            _vuln("tar", "1.34", "1.35", vuln_id="CVE-1", target="app:1 (debian 12.4)"),
+            _vuln("tar", "6.1.11", "6.2.1", vuln_id="CVE-2", target="Node.js"),
+        ]
+        first, second = (
+            [item["command"] for item in build_plan(order).package_upgrades]
+            for order in (findings, findings[::-1])
+        )
+        self.assertEqual(first, second)
+
+    def test_compose_service_keeps_a_command_per_ecosystem(self):
+        debian = dict(_vuln("tar", "1.34", "1.35", vuln_id="CVE-1",
+                            target="web (app:1 (debian 12.4))"), Image="app:1")
+        npm = dict(_vuln("tar", "6.1.11", "6.2.1", vuln_id="CVE-2",
+                         target="web (Node.js)"), Image="app:1")
+        plan = build_plan([debian, npm])
+        self.assertEqual(
+            sorted(item["command"] for item in plan.package_upgrades),
+            ["apt-get install --only-upgrade -y tar=1.35", "npm install tar@6.2.1"],
+        )
+
     def test_single_image_findings_name_no_image(self):
         findings = [
             _vuln("busybox", "1.37.0-r31", "1.37.0-r35", vuln_id="CVE-1", target="alpine"),

@@ -11,7 +11,9 @@ pytest qa -m "not slow"          # skip installs and image builds
 ```
 
 Needs Trivy and Hadolint. Tests that scan an image or build a container skip
-themselves when Docker is not running.
+themselves when Docker is not running. When it is, the suite first pulls the
+images it scans and downloads Trivy's vulnerability database, because the scans
+run with `--offline`.
 
 ## Environment
 
