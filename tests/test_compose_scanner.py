@@ -485,6 +485,19 @@ def test_compose_orchestrator_records_failed_services(valid_compose_file, mocker
     assert failed == {'web', 'db'}
 
 
+def test_compose_orchestrator_passes_inline_dockerfiles_to_the_score(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  web:\n    build:\n      dockerfile_inline: |\n        FROM alpine\n        USER root\n"
+        "  api:\n    build: {context: .}\n"
+    )
+
+    results = ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
+
+    assert results["inline_dockerfiles"] == ["FROM alpine\nUSER root\n"]
+
+
 def test_compose_orchestrator_unparseable_file_reports_zero_services(tmp_path):
     bad = tmp_path / "docker-compose.yml"
     bad.write_text("services: [this is not a mapping")

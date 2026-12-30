@@ -61,8 +61,9 @@ logger = get_custom_logger(__name__)
 #      scored, as in a single-file scan
 #  18: plaintext secrets in the build args of a compose service are scored like
 #      those in its environment
-#  19: the Dockerfile checks no longer read the compose file, so compose scans
-#      score higher than before
+#  19: compose scans are scored from the compose rules and the
+#      dockerfile_inline blocks, no longer by reading the compose file as a
+#      Dockerfile, so most of them score higher
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -121,9 +122,11 @@ class SecurityScoreCalculator:
             'overall': 0.0
         }
 
-        # In a compose scan, dockerfile_path is the compose file.
-        dockerfile_content = ''
-        if results.get('scan_mode') != 'compose':
+        if results.get('scan_mode') == 'compose':
+            # dockerfile_path is the compose file. Only the Dockerfiles written
+            # inside it are read, because nothing else checks them.
+            dockerfile_content = '\n'.join(results.get('inline_dockerfiles', []))
+        else:
             dockerfile_content = self._read_dockerfile(results.get('dockerfile_path', ''))
         vulnerabilities = results.get('json_data', [])
         image_scan = results.get('image_scan', {})
@@ -574,7 +577,9 @@ class SecurityScoreCalculator:
         For a compose scan there is no single Dockerfile to read, so the axis is
         derived from the compose rule findings instead (see
         COMPOSE_CONFIG_PENALTIES). Without this a compose stack mounting the
-        Docker socket scored a clean 100 on configuration.
+        Docker socket scored a clean 100 on configuration. Dockerfiles written
+        inside the compose file are still checked, except for root and
+        HEALTHCHECK: a service can override both, and the compose rules see that.
 
         Args:
             results: Scan results dictionary containing 'dockerfile_path',
@@ -584,6 +589,7 @@ class SecurityScoreCalculator:
             float: Configuration score between 0 and 100 (higher is better).
         """
         score = 100.0
+        is_compose = results.get('scan_mode') == 'compose'
         hadolint_output = results.get('dockerfile_scan', {}).get('output', '')
 
         if dockerfile_content is None:
@@ -612,7 +618,7 @@ class SecurityScoreCalculator:
         # A final image with no USER directive, or with USER root / USER 0,
         # runs the container process as root — the highest-risk misconfiguration.
         # ------------------------------------------------------------------
-        if dockerfile_content:
+        if dockerfile_content and not is_compose:
             if self._runs_as_root(dockerfile_content):
                 logger.debug("Config score: running as root detected (-25)")
                 score -= 25
@@ -646,7 +652,7 @@ class SecurityScoreCalculator:
         # Without a HEALTHCHECK, orchestrators cannot detect unhealthy
         # containers and restart them automatically.
         # ------------------------------------------------------------------
-        if dockerfile_content and 'healthcheck' not in content_lower:
+        if dockerfile_content and not is_compose and 'healthcheck' not in content_lower:
             logger.debug("Config score: HEALTHCHECK missing (-10)")
             score -= 10
 

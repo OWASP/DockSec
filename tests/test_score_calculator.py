@@ -439,6 +439,20 @@ class TestComposeConfigurationAxis(unittest.TestCase):
             score, 100.0 - self.calc.COMPOSE_CONFIG_PENALTIES["compose-missing-healthcheck"]
         )
 
+    def test_an_inline_dockerfile_is_still_scored(self):
+        """Nothing else reads it. Root and HEALTHCHECK are left to the compose
+        rules, because the service can set `user:` and `healthcheck:`."""
+        clean = "FROM nginx:1.31.6-alpine"
+        secret = "FROM nginx:latest\nENV DB_PASSWORD=example\nUSER root\n"
+        scores = [
+            self.calc.get_score_breakdown(
+                {**_results(), "scan_mode": "compose", "inline_dockerfiles": inline})
+            for inline in ([], [clean], [clean, secret])
+        ]
+        # -30 for the password and -15 for :latest.
+        self.assertEqual([s["configuration"] for s in scores], [100.0, 100.0, 55.0])
+        self.assertEqual([s["overall"] for s in scores], [100.0, 100.0, 20.0])
+
 
 class TestDockerfileConfigurationAxis(unittest.TestCase):
     """The root and base image checks must read the Dockerfile as Docker does."""
