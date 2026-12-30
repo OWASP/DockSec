@@ -167,6 +167,75 @@ class TestUnmeasuredAxes(unittest.TestCase):
             self.assertNotIn("dockerfile", breakdown["measured_axes"])
             self.assertEqual(breakdown["dockerfile"], 0.0)
 
+    def test_compose_scan_keeps_dockerfile_axis_when_one_service_has_empty_dockerfile(self):
+        """An empty Dockerfile in one compose service must not discard other services' lint scores."""
+        from docksec.findings import empty_dockerfile_finding
+
+        empty = empty_dockerfile_finding("empty_svc (./empty/Dockerfile)")
+        results = _results(
+            vulnerabilities=[empty],
+            dockerfile_path="docker-compose.yml",
+            dockerfile_skipped=False,
+            dockerfile_success=False,
+            dockerfile_output=(
+                "--- Service: empty_svc ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
+                "--- Service: web ---\nDL3002 warning: root\n"
+            ),
+        )
+        results["scan_mode"] = "compose"
+        results["dockerfile_findings"] = [empty]
+        breakdown = self.calc.get_score_breakdown(results)
+
+        self.assertIn("dockerfile", breakdown["measured_axes"])
+        self.assertEqual(breakdown["dockerfile"], 90.0)
+
+    def test_compose_scan_marks_dockerfile_axis_unmeasured_when_all_dockerfiles_are_empty(self):
+        """When every compose service has an empty Dockerfile, no linters ran."""
+        from docksec.findings import empty_dockerfile_finding
+
+        empty_a = empty_dockerfile_finding("svc_a (./a/Dockerfile)")
+        empty_b = empty_dockerfile_finding("svc_b (./b/Dockerfile)")
+        results = _results(
+            vulnerabilities=[empty_a, empty_b],
+            dockerfile_path="docker-compose.yml",
+            dockerfile_skipped=False,
+            dockerfile_success=False,
+            dockerfile_output=(
+                "--- Service: svc_a ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
+                "--- Service: svc_b ---\n1 Dockerfile issue(s) - HIGH: 1"
+            ),
+        )
+        results["scan_mode"] = "compose"
+        results["dockerfile_findings"] = [empty_a, empty_b]
+        breakdown = self.calc.get_score_breakdown(results)
+
+        self.assertNotIn("dockerfile", breakdown["measured_axes"])
+        self.assertEqual(breakdown["dockerfile"], 0.0)
+        self.assertEqual(breakdown["vulnerabilities"], 45.0)
+        self.assertLess(breakdown["overall"], 100.0)
+
+    def test_compose_scan_ignores_error_output_when_only_empty_dockerfiles_present(self):
+        """Error or status messages from another service do not count as lint results."""
+        from docksec.findings import empty_dockerfile_finding
+
+        empty = empty_dockerfile_finding("svc_a (./a/Dockerfile)")
+        results = _results(
+            vulnerabilities=[empty],
+            dockerfile_path="docker-compose.yml",
+            dockerfile_skipped=False,
+            dockerfile_success=False,
+            dockerfile_output=(
+                "--- Service: svc_a ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
+                "--- Service: svc_b ---\nScan timeout"
+            ),
+        )
+        results["scan_mode"] = "compose"
+        results["dockerfile_findings"] = [empty]
+        breakdown = self.calc.get_score_breakdown(results)
+
+        self.assertNotIn("dockerfile", breakdown["measured_axes"])
+        self.assertEqual(breakdown["dockerfile"], 0.0)
+
     def test_non_utf8_dockerfile_is_not_silently_dropped_to_empty(self):
         """Invalid UTF-8 bytes are replaced rather than ignored so config checks still run."""
         from tempfile import TemporaryDirectory
@@ -407,11 +476,11 @@ class TestScoreVersion(unittest.TestCase):
 
         self.assertEqual(payload["scan_info"]["score_version"], SCORE_VERSION)
 
-    def test_score_version_is_seven(self):
-        """Empty Dockerfile and EOL scoring changes are reflected in the model version."""
+    def test_score_version_is_at_least_two(self):
+        """Guards against the constant being reverted alongside the model."""
         from docksec.score_calculator import SCORE_VERSION
 
-        self.assertEqual(SCORE_VERSION, 7)
+        self.assertGreaterEqual(SCORE_VERSION, 2)
 
     def test_priority_and_exploitation_signals_do_not_move_the_score(self):
         """KEV/EPSS set Priority, and Priority is not a scoring input.

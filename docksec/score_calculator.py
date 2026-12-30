@@ -168,13 +168,35 @@ class SecurityScoreCalculator:
         path = results.get('dockerfile_path') or ''
         if not path or path.startswith('N/A'):
             return False
-        for key in ('dockerfile_findings', 'json_data'):
-            if any(
-                f.get('VulnerabilityID') == 'DOCKERFILE_EMPTY'
-                for f in (results.get(key) or [])
-            ):
-                return False
-        return True
+        has_empty_dockerfile = any(
+            f.get('VulnerabilityID') == 'DOCKERFILE_EMPTY'
+            for key in ('dockerfile_findings', 'json_data')
+            for f in (results.get(key) or [])
+        )
+        if not has_empty_dockerfile:
+            return True
+        if results.get('scan_mode') != 'compose':
+            return False
+
+        # In a compose scan, keep the Dockerfile axis if at least one other
+        # service was actually linted (produced a non-empty-Dockerfile rule
+        # finding, passed cleanly, or emitted raw Hadolint output).
+        has_other_df_finding = any(
+            f.get('PkgName') == 'dockerfile'
+            and f.get('VulnerabilityID') != 'DOCKERFILE_EMPTY'
+            for key in ('dockerfile_findings', 'json_data')
+            for f in (results.get(key) or [])
+        )
+        if has_other_df_finding:
+            return True
+
+        output = scan.get('output') or ''
+        if 'No Dockerfile issues found.' in output:
+            return True
+        return any(
+            re.search(r'\b(?:DL|SC)\d{4}\b', line)
+            for line in output.splitlines()
+        )
 
     @staticmethod
     def _calculate_dockerfile_score(results: Dict) -> float:

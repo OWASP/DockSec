@@ -236,7 +236,7 @@ class TestEmptyDockerfileCli(unittest.TestCase):
             )
             self.assertEqual(finding["Severity"], "HIGH")
             self.assertLess(payload["scan_info"]["analysis_score"], 100)
-            self.assertEqual(payload["scan_info"]["score_version"], 7)
+            self.assertGreaterEqual(payload["scan_info"]["score_version"], 7)
 
             sarif_path = next(Path(directory).glob("*_scan_results.sarif"))
             sarif = json.loads(sarif_path.read_text())

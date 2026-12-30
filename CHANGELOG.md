@@ -4,6 +4,12 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- **Empty Dockerfiles no longer receive a perfect security score.** Files with
+  only whitespace or comments now produce a HIGH `DOCKERFILE_EMPTY` finding,
+  included in scoring and `--fail-on`.
+
 ### Security
 
 - **A compromised scanner release is refused.** Trivy 0.69.4, 0.69.5 and 0.69.6
@@ -354,13 +360,6 @@ All notable changes to DockSec are documented in this file.
 - **Added Docker Compose security rules to the website.** All 17 rules now
   have their own pages, with details on what they check, why they matter,
   examples of risky configurations, and how to fix them. (#314)
-
-### Changed
-
-- **Empty Dockerfiles no longer receive a perfect security score.** Files with
-  only whitespace or comments now produce a HIGH `DOCKERFILE_EMPTY` finding,
-  included in scoring and `--fail-on`. This changes scores for those inputs;
-  this change advances the scoring model to version 7.
 
 - **The compose port rule now flags exposed AI and notebook services.**
   Publishing Ollama API (11434), Jupyter (8888), TensorBoard (6006), Ray
