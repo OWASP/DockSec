@@ -357,7 +357,8 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
             llm_kwargs = {
                 "model": model,
                 "timeout": timeout,
-                "max_retries": max_retries
+                # This client counts total attempts, the setting counts retries.
+                "max_retries": max_retries + 1
             }
             # temperature is deprecated on Gemini 3+ models. Allowlist the
             # older generations that support it instead of enumerating every
