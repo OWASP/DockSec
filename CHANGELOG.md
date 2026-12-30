@@ -185,6 +185,12 @@ All notable changes to DockSec are documented in this file.
 
 ### Added
 
+- **Images with no OS package inventory are now flagged.** When a successful
+  image scan finds no OS package result and no OS family in the Trivy report
+  (for example a scratch-based image), the completeness record carries a
+  `NO_OS_PACKAGE_INVENTORY` detection gap instead of silently reporting a
+  clean scan, so `--incomplete-policy fail` can gate on it. (#275)
+
 - **End-of-life base images are reported.** Each `FROM` in a Dockerfile is
   checked against endoflife.date, including `ARG` defaults and every build
   stage. A base past its end of life is `DOCKSEC-EOL-BASE` at HIGH, and one

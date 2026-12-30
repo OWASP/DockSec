@@ -1,0 +1,18 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": "gcr.io/distroless/static",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "ImageID": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "DiffIDs": ["sha256:1111111111111111111111111111111111111111111111111111111111111111"],
+    "RepoTags": ["gcr.io/distroless/static:latest"]
+  },
+  "Results": [
+    {
+      "Target": "app/binary",
+      "Class": "lang-pkgs",
+      "Type": "gobinary",
+      "Vulnerabilities": []
+    }
+  ]
+}
