@@ -63,10 +63,11 @@ scan finds.
 
 Existing `"version": 3` baselines that recorded image signature findings with a
 tag or digest (for example `ghcr.io/org/api:42`) are normalized on load to the
-current format (`"version": 4`) so tag updates do not break CI. Each saved
-entry still counts once, so a new finding or a higher severity is still
-reported. DockSec asks you to review the findings and save the file again with
-`--update-baseline`.
+current format (`"version": 4`) so tag updates do not break CI. A higher
+severity is still reported, but entries for several tags of one image now
+accept that many findings for the image, whatever their tags. When loading
+rewrites an entry, DockSec asks you to review the findings and save the file
+again with `--update-baseline`.
 
 Dockerfile paths are stored relative to the baseline file, so a committed
 baseline works on every machine and in CI. If you move the baseline file or the

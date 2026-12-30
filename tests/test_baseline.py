@@ -128,7 +128,9 @@ class TestLoadSaveBaseline(unittest.TestCase):
         for data in (
             {"fingerprints": old},
             {"version": 2, "fingerprints": old},
-            {"version": 3, "fingerprints": [f"{old[0]}|HIGH"]},
+            {"version": 3, "fingerprints": [
+                f"{old[0]}|HIGH", "image-unsigned|ghcr.io/acme/api:42|ghcr.io/acme/api|MEDIUM",
+            ]},
         ):
             with self.subTest(data=data):
                 _, info = self._load(data)
@@ -138,6 +140,10 @@ class TestLoadSaveBaseline(unittest.TestCase):
             {"fingerprints": []},
             {"version": 2, "fingerprints": []},
             {"version": 3, "fingerprints": []},
+            # Nothing to rewrite, so no reason to ask for a new save.
+            {"version": 3, "fingerprints": [
+                f"{old[0]}|HIGH", "image-unsigned|ghcr.io/acme/api|ghcr.io/acme/api|MEDIUM",
+            ]},
             {"version": 4, "fingerprints": [f"{old[0]}|HIGH"]},
         ):
             with self.subTest(data=data):
@@ -624,6 +630,42 @@ class TestProvenanceBaseline(unittest.TestCase):
                 baseline.new_findings({"json_data": [findings[2], other_port]}, loaded),
                 [other_port],
             )
+
+    def test_dockerfile_targeted_provenance_entries_are_left_untouched_on_load(self):
+        """A provenance finding tied to a Dockerfile line has the Dockerfile path
+        as Target. Loading an older file must not treat that path as a tag."""
+        for target, pkg in (
+            ("./Dockerfile", "python"),
+            ("./ci/Dockerfile", "ghcr.io/acme/api"),
+            # Paths that begin with the repository name.
+            ("app/Dockerfile", "app"),
+            ("./app:1/Dockerfile", "app"),
+        ):
+            for version in (2, 3):
+                with self.subTest(target=target, pkg=pkg, version=version), \
+                        tempfile.TemporaryDirectory() as d:
+                    root = os.path.realpath(d)
+                    path = os.path.join(root, "baseline.json")
+                    known = f"image-unsigned|{target}|{pkg}"
+                    saved = known if version == 2 else f"{known}|MEDIUM"
+                    with open(path, "w") as f:
+                        json.dump({"version": version, "fingerprints": [saved]}, f)
+                    with patch("docksec.baseline.ui.info") as info:
+                        loaded = baseline.load_baseline(path)
+                    absolute = baseline._to_absolute(known, root)
+                    self.assertEqual(
+                        loaded, [absolute if version == 2 else f"{absolute}|MEDIUM"]
+                    )
+                    if version == 3:
+                        info.assert_not_called()
+                    finding = {
+                        "VulnerabilityID": "image-unsigned",
+                        "Target": absolute.split("|")[1],
+                        "PkgName": pkg,
+                        "Severity": "MEDIUM",
+                        "Line": 1,
+                    }
+                    self.assertEqual(baseline.new_findings({"json_data": [finding]}, loaded), [])
 
     def test_v4_baseline_entries_are_not_rewritten_on_load(self):
         entry = "image-unsigned|ghcr.io/acme/api:42|ghcr.io/acme/api|MEDIUM"

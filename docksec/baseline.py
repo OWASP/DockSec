@@ -179,6 +179,7 @@ def load_baseline(path: str) -> List[str]:
     folder = _folder(path)
     if version in (3, _FORMAT_VERSION):
         entries = []
+        normalized = False
         for entry in saved:
             known, _, severity = entry.rpartition("|")
             # Without its severity, an entry would accept every match, like an
@@ -190,9 +191,14 @@ def load_baseline(path: str) -> List[str]:
                 )
             known = _to_absolute(known, folder)
             if version == 3:
-                known = _normalize_provenance_entry(known)
+                upgraded = _normalize_provenance_entry(known)
+                normalized = normalized or upgraded != known
+                known = upgraded
             entries.append(f"{known}|{severity}")
-        if version == 3 and saved:
+        # Only ask for a new save when loading actually rewrote an entry, so a
+        # version 3 file without tagged image signature entries is not flagged
+        # on every run.
+        if normalized:
             ui.info(
                 f"{path} was saved by an older DockSec version. Image signature "
                 f"entries are normalized without tags or digests when loaded. Review "
