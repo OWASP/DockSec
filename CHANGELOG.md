@@ -31,6 +31,12 @@ All notable changes to DockSec are documented in this file.
   works with `--offline`, and `--no-eol` turns it off. Such an image can
   score lower than before, so `score_version` is now 10. (#620)
 
+- **The fix plan no longer prints `npm install` for Go packages.** Trivy names a
+  compiled program by its path, and any path ending in a name with `node`,
+  `yarn`, `python` or `requirements` in it was taken for a Node.js or Python
+  project. Every fix command for `prom/node-exporter` was wrong, starting with
+  `npm install stdlib@1.27.5`. (#598)
+
 - **`DOCKSEC_TIMEOUT_LLM` now applies to Ollama.** The value was silently
   ignored, so a stalled Ollama server could leave a scan waiting with no reports
   written. Ollama requests now have the same 60 second default as the setting

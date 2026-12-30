@@ -141,6 +141,15 @@ _OS_PACKAGE_MANAGERS = {
     "redhat": "yum", "centos": "yum", "rocky": "yum", "alma": "yum", "amazon": "yum",
 }
 
+# How Trivy names the other targets: the ecosystem for the installed packages of
+# Node.js and Python, or the lock file. Compared as a whole, because a compiled
+# program is named by its own path: "bin/node_exporter" holds Go packages.
+_PACKAGE_MANAGERS_BY_NAME = {
+    "node.js": "npm", "package-lock.json": "npm", "yarn.lock": "npm",
+    "python": "pip", "pipfile.lock": "pip", "requirements.txt": "pip",
+    "go.mod": "go",
+}
+
 
 def _package_manager_hint(finding: Dict) -> Optional[str]:
     """Work out the package manager from a Trivy target string.
@@ -155,14 +164,7 @@ def _package_manager_hint(finding: Dict) -> Optional[str]:
         if release or inner in _OS_PACKAGE_MANAGERS:
             return _OS_PACKAGE_MANAGERS.get(inner)
         target = inner
-    name = target.rsplit("/", 1)[-1]
-    if "node" in name or "package-lock" in name or "yarn" in name:
-        return "npm"
-    if "python" in name or "pipfile" in name or "requirements" in name:
-        return "pip"
-    if "gobinary" in name or "go.mod" in name:
-        return "go"
-    return None
+    return _PACKAGE_MANAGERS_BY_NAME.get(target.rsplit("/", 1)[-1])
 
 
 # "a", "b" and "m" only count in front of a number: 2.0.0b1 and 11.0.0-M17 are
