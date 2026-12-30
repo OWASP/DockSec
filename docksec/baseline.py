@@ -45,11 +45,7 @@ def _fingerprint(vuln_id: str, target: str, pkg: str) -> str:
         target = match[1] + match[2]
     elif pkg == "docker-compose" and (match := _COMPOSE_RULE_TARGET.fullmatch(target)):
         target = match[1]
-    identity = f"{vuln_id}|{target}|{pkg}"
-    parts = _PATH.fullmatch(identity)
-    if parts and os.path.isabs(parts[2]):
-        return parts[1] + os.path.normpath(parts[2]).replace(os.sep, "/") + parts[3]
-    return identity
+    return f"{vuln_id}|{target}|{pkg}"
 
 
 def _version_2_fingerprint(vuln: Dict) -> str:
@@ -103,7 +99,7 @@ def _to_absolute(saved: str, folder: str) -> str:
     parts = _PATH.fullmatch(saved)
     if not parts or not parts[2].startswith(("./", "../")):
         return saved
-    return parts[1] + os.path.normpath(os.path.join(folder, parts[2])).replace(os.sep, "/") + parts[3]
+    return parts[1] + os.path.normpath(os.path.join(folder, parts[2])) + parts[3]
 
 
 def load_baseline(path: str) -> List[str]:

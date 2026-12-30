@@ -119,6 +119,72 @@ class TestUnmeasuredAxes(unittest.TestCase):
         breakdown = self.calc.get_score_breakdown(results)
         self.assertEqual(breakdown["dockerfile"], 95.0)
 
+    def test_dockerfile_axis_is_not_scored_for_empty_dockerfile(self):
+        """An empty Dockerfile skips Hadolint/Trivy, so the lint axis is unmeasured."""
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from docksec.findings import empty_dockerfile_finding
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Dockerfile"
+            path.write_text("")
+            finding = empty_dockerfile_finding(str(path))
+            results = _results(
+                vulnerabilities=[finding],
+                dockerfile_path=str(path),
+                dockerfile_skipped=False,
+                dockerfile_success=False,
+                dockerfile_output="1 Dockerfile issue(s) - HIGH: 1",
+            )
+            results["dockerfile_findings"] = [finding]
+            breakdown = self.calc.get_score_breakdown(results)
+
+        self.assertNotIn("dockerfile", breakdown["measured_axes"])
+        self.assertEqual(breakdown["dockerfile"], 0.0)
+        self.assertEqual(breakdown["vulnerabilities"], 45.0)
+        self.assertLess(breakdown["overall"], 100.0)
+
+    def test_dockerfile_axis_checks_both_findings_sources_independently(self):
+        """DOCKERFILE_EMPTY in either dockerfile_findings or json_data marks the axis unmeasured."""
+        from docksec.findings import empty_dockerfile_finding
+
+        empty = empty_dockerfile_finding("Dockerfile")
+        ordinary = {"VulnerabilityID": "DS002", "Severity": "HIGH"}
+
+        for df_findings, json_data in (
+            ([ordinary], [empty]),
+            ([empty], [ordinary]),
+        ):
+            results = _results(
+                vulnerabilities=json_data,
+                dockerfile_path="Dockerfile",
+                dockerfile_skipped=False,
+                dockerfile_success=False,
+                dockerfile_output="1 Dockerfile issue(s) - HIGH: 1",
+            )
+            results["dockerfile_findings"] = df_findings
+            breakdown = self.calc.get_score_breakdown(results)
+            self.assertNotIn("dockerfile", breakdown["measured_axes"])
+            self.assertEqual(breakdown["dockerfile"], 0.0)
+
+    def test_non_utf8_dockerfile_is_not_silently_dropped_to_empty(self):
+        """Invalid UTF-8 bytes are replaced rather than ignored so config checks still run."""
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Dockerfile"
+            path.write_bytes(b"\xff\xfe")
+            content = self.calc._read_dockerfile(str(path))
+            self.assertNotEqual(content, "")
+            results = _results(
+                dockerfile_path=str(path),
+                dockerfile_skipped=False,
+                dockerfile_success=True,
+            )
+            breakdown = self.calc.get_score_breakdown(results)
+            self.assertLess(breakdown["configuration"], 100.0)
+
 
 class TestSeverityCeilings(unittest.TestCase):
     """Unambiguous compromises cap the headline number.

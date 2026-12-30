@@ -423,6 +423,46 @@ class TestCompleteness(unittest.TestCase):
         self.assertIn("Dockerfile", note)
         self.assertIn("firewalls", note)
 
+    def test_coverage_notes_record_skipped_linters_for_empty_dockerfile(self):
+        from docksec.findings import empty_dockerfile_finding
+
+        finding = empty_dockerfile_finding("Dockerfile")
+        notes = completeness_mod.coverage_notes(
+            {
+                "scan_mode": "full",
+                "image_scan": {"skipped": True},
+                "dockerfile_findings": [finding],
+                "json_data": [finding],
+            },
+            ai_ran=False,
+        )
+        self.assertTrue(
+            any("Dockerfile linters" in n and "no instructions" in n for n in notes)
+        )
+
+    def test_coverage_notes_check_both_findings_sources_independently(self):
+        from docksec.findings import empty_dockerfile_finding
+
+        empty = empty_dockerfile_finding("Dockerfile")
+        ordinary = {"VulnerabilityID": "DS002", "Severity": "HIGH"}
+
+        for df_findings, json_data in (
+            ([ordinary], [empty]),
+            ([empty], [ordinary]),
+        ):
+            notes = completeness_mod.coverage_notes(
+                {
+                    "scan_mode": "full",
+                    "image_scan": {"skipped": True},
+                    "dockerfile_findings": df_findings,
+                    "json_data": json_data,
+                },
+                ai_ran=False,
+            )
+            self.assertTrue(
+                any("Dockerfile linters" in n and "no instructions" in n for n in notes)
+            )
+
 
 class TestServiceFromTarget(unittest.TestCase):
     def test_extracts_service_with_colons_in_path(self):

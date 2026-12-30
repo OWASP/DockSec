@@ -360,8 +360,7 @@ All notable changes to DockSec are documented in this file.
 - **Empty Dockerfiles no longer receive a perfect security score.** Files with
   only whitespace or comments now produce a HIGH `DOCKERFILE_EMPTY` finding,
   included in scoring and `--fail-on`. This changes scores for those inputs;
-  this change advances the scoring model to version 5 after the upstream
-  scoring changes in versions 3 and 4.
+  this change advances the scoring model to version 7.
 
 - **The compose port rule now flags exposed AI and notebook services.**
   Publishing Ollama API (11434), Jupyter (8888), TensorBoard (6006), Ray

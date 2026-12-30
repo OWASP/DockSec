@@ -264,6 +264,19 @@ class TestEmptyDockerfile(unittest.TestCase):
         ):
             self.assertTrue(dockerfile_has_instructions("Dockerfile"))
 
+    def test_non_utf8_bytes_are_not_misclassified_as_empty(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            invalid_only = Path(directory) / "Dockerfile.invalid"
+            invalid_only.write_bytes(b"\xff\xfe")
+            self.assertTrue(dockerfile_has_instructions(str(invalid_only)))
+
+            comment_with_invalid = Path(directory) / "Dockerfile.comment"
+            comment_with_invalid.write_bytes(b"# \xff\xfe\n")
+            self.assertFalse(dockerfile_has_instructions(str(comment_with_invalid)))
+
     def test_scan_reports_a_structured_finding_without_running_tools(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
