@@ -285,6 +285,7 @@ _KNOWN_AUDIT_IDS = frozenset(
         "image_scan_failed",
         "image_signature_not_checked",
         "no_fixed_version",
+        "no_os_package_inventory",
         "no_severity_rating",
         "epss_unavailable",
         "kev_unavailable",
