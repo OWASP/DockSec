@@ -8,7 +8,7 @@ title: "compose-docker-socket-mount: Docker socket mount"
 
 ## What it catches
 
-A service bind-mounts `/var/run/docker.sock`.
+A service bind-mounts the host's rootful Docker socket (`/var/run/docker.sock` or its equivalent path `/run/docker.sock`). Detection is based on the host-side mount source, not the container-side destination.
 
 ## Example
 
@@ -22,13 +22,13 @@ services:
 
 ## Why it matters
 
-The Docker socket is the daemon's full control API. A process that can write to it can start a
+The rootful Docker socket exposes the daemon's full control API. A process that can write to it can start a
 new container with the host filesystem mounted, and read or modify anything on the host as root.
 There is no privilege boundary left: the container is effectively running as host root, and a
 remote code execution bug in this service becomes a host compromise rather than a contained one.
 
 This is the single most consequential misconfiguration in a compose file, which is why it is also
-a component of the [exploit chains](../exploit-chains.md) DockSec reports.
+a component of the [exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains) DockSec reports.
 
 ## How to fix it
 
@@ -53,8 +53,7 @@ services:
 ## When you might keep it
 
 Almost never in production. A local development stack for a tool that manages containers
-(Portainer, a CI agent, Traefik's Docker provider) is the legitimate case - and even then, mount
-it read-only and prefer the proxy above.
+(Portainer, a CI agent, Traefik's Docker provider) is a legitimate use case. However, a read-only bind mount does not make the Docker API read-only or prevent API operations. Prefer the scoped socket proxy above.
 
 ## Suppressing this rule
 
@@ -79,5 +78,5 @@ ignores:
 
 ## References
 
-- Implementation: [`docksec/compose_scanner.py`](https://github.com/OWASP/DockSec/blob/main/docksec/compose_scanner.py)
-- [All compose rules](index.md) · [Exploit chains](../exploit-chains.md)
+- Implementation: [`docksec/compose_scanner.py`](../../docksec/compose_scanner.py)
+- [All compose rules](README.md) · [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)
