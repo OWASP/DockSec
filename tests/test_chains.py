@@ -295,6 +295,86 @@ class TestExposedEscapePath(unittest.TestCase):
         }))
         self.assertTrue(found)
 
+    def test_escape_capability_is_read_in_every_spelling(self):
+        for cap, name in (
+            ("SYS_ADMIN", "SYS_ADMIN"), ("CAP_SYS_ADMIN", "SYS_ADMIN"),
+            ("sys_admin", "SYS_ADMIN"), ("cap_sys_admin", "SYS_ADMIN"),
+            ("ALL", "ALL"), ("all", "ALL"),
+        ):
+            with self.subTest(cap=cap):
+                found = chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"], "cap_add": [cap]}
+                }))
+                self.assertEqual([c["chain_id"] for c in found], ["chain-exposed-escape-path"])
+                self.assertEqual(found[0]["severity"], "CRITICAL")
+                self.assertIn("compose-dangerous-capabilities", found[0]["finding_ids"])
+                self.assertTrue(found[0]["title"].endswith(f"cap_add {name}"))
+                self.assertIn("can allow", found[0]["narrative"])
+                self.assertIn("runs as root", found[0]["narrative"])
+
+    def test_escape_capability_with_host_network(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "network_mode": "host", "cap_add": ["SYS_ADMIN"]}
+        }))
+        self.assertEqual([c["chain_id"] for c in found], ["chain-exposed-escape-path"])
+
+    def test_escape_capability_with_explicit_root_user(self):
+        for user in ("root", 0, "0:0"):
+            with self.subTest(user=user):
+                found = chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"], "user": user,
+                            "cap_add": ["SYS_ADMIN"]}
+                }))
+                self.assertEqual([c["chain_id"] for c in found], ["chain-exposed-escape-path"])
+
+    def test_both_escape_capabilities_give_one_chain(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"], "cap_add": ["SYS_ADMIN", "ALL"]}
+        }))
+        self.assertEqual([c["chain_id"] for c in found], ["chain-exposed-escape-path"])
+        self.assertTrue(found[0]["title"].endswith("cap_add ALL"))
+
+    def test_privileged_and_socket_come_before_a_capability(self):
+        for setting in (
+            {"privileged": True},
+            {"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]},
+        ):
+            with self.subTest(setting=setting):
+                web = {"image": "nginx", "ports": ["80:80"], **setting}
+                self.assertEqual(
+                    chains.detect(_stack({"web": {**web, "cap_add": ["SYS_ADMIN"]}})),
+                    chains.detect(_stack({"web": web})),
+                )
+
+    def test_escape_capability_without_a_path_is_not_a_chain(self):
+        for config in (
+            {"ports": ["80:80"], "user": "1000"},
+            {"ports": ["80:80"], "user": "app"},
+            {},
+            {"ports": ["127.0.0.1:80:80"]},
+        ):
+            with self.subTest(config=config):
+                self.assertEqual(chains.detect(_stack({
+                    "web": {"image": "nginx", "cap_add": ["SYS_ADMIN"], **config}
+                })), [])
+
+    def test_other_capabilities_are_not_an_escape(self):
+        for config in (
+            {"cap_add": ["NET_ADMIN"]}, {"cap_add": ["SYS_PTRACE"]},
+            {"cap_add": ["NET_BIND_SERVICE"]}, {"pid": "host"},
+        ):
+            with self.subTest(config=config):
+                self.assertEqual(chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"], **config}
+                })), [])
+
+    def test_malformed_cap_add_is_ignored(self):
+        for cap_add in (None, [], "SYS_ADMIN", {"SYS_ADMIN": 1}, [None, 1]):
+            with self.subTest(cap_add=cap_add):
+                self.assertEqual(chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"], "cap_add": cap_add}
+                })), [])
+
 
 class TestLateralMovement(unittest.TestCase):
     """The chain no per-service view can see: each service looks acceptable,
@@ -437,6 +517,37 @@ class TestLateralEscape(unittest.TestCase):
         self.assertEqual(found[0]["severity"], "CRITICAL")
         self.assertIn("compose-docker-socket-mount", found[0]["finding_ids"])
 
+    def test_escape_capability_is_critical(self):
+        for cap in ("SYS_ADMIN", "ALL"):
+            with self.subTest(cap=cap):
+                found = self._found(self.WEB, {"image": "worker", "cap_add": [cap]})
+                self.assertEqual(len(found), 1)
+                self.assertEqual(found[0]["severity"], "CRITICAL")
+                self.assertEqual(found[0]["services"], ["web", "worker"])
+                self.assertEqual(
+                    found[0]["finding_ids"],
+                    ["compose-dangerous-capabilities", "compose-no-network-segmentation"],
+                )
+                self.assertIn("can allow", found[0]["narrative"])
+                self.assertIn("runs as root", found[0]["narrative"])
+
+    def test_escape_capability_follows_network_mode(self):
+        for mode, count in (("service:web", 1), ("none", 0)):
+            with self.subTest(network_mode=mode):
+                self.assertEqual(len(self._found(self.WEB, {
+                    "image": "worker", "cap_add": ["SYS_ADMIN"], "network_mode": mode,
+                })), count)
+
+    def test_escape_capability_with_non_root_user_is_not_a_chain(self):
+        self.assertEqual(self._found(self.WEB, {
+            "image": "worker", "cap_add": ["SYS_ADMIN"], "user": "1000",
+        }), [])
+
+    def test_other_capability_is_not_a_chain(self):
+        self.assertEqual(self._found(self.WEB, {
+            "image": "worker", "cap_add": ["NET_ADMIN"],
+        }), [])
+
     def test_ordinary_service_is_not_a_chain(self):
         self.assertEqual(self._found(self.WEB, {"image": "worker"}), [])
 
@@ -465,6 +576,15 @@ class TestLateralEscape(unittest.TestCase):
         self.assertEqual(self._found(
             {**self.WEB, "privileged": True}, self.WORKER,
         ), [])
+
+    def test_escape_capability_does_not_hide_a_reachable_escape(self):
+        found = chains.detect(_stack({
+            "web": {**self.WEB, "cap_add": ["SYS_ADMIN"]}, "worker": self.WORKER,
+        }))
+        self.assertEqual([(c["chain_id"], c["severity"]) for c in found], [
+            ("chain-exposed-escape-path", "CRITICAL"),
+            ("chain-lateral-to-escape", "CRITICAL"),
+        ])
 
     def test_segmentation_finding_only_when_no_service_sets_networks(self):
         rule = "compose-no-network-segmentation"
@@ -631,6 +751,18 @@ class TestExposedHostMount(unittest.TestCase):
         escape = [c for c in found if c["chain_id"] == "chain-exposed-escape-path"]
         self.assertEqual(len(escape), 3)
 
+    def test_escape_capability_does_not_hide_the_host_mount(self):
+        for cap in ("SYS_ADMIN", "ALL"):
+            with self.subTest(cap=cap):
+                found = chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"], "cap_add": [cap],
+                            "volumes": ["/etc:/host_etc"]},
+                }))
+                self.assertEqual([(c["chain_id"], c["severity"]) for c in found], [
+                    ("chain-exposed-escape-path", "CRITICAL"),
+                    ("chain-exposed-host-mount", "CRITICAL"),
+                ])
+
     def test_run_is_treated_like_var_run(self):
         """/var/run links to /run, but only /var/run was listed (#423)."""
         for path in ("/run", "/var/run", "/run/containerd", "/var/run/containerd"):
@@ -745,6 +877,42 @@ class TestSharedVolumeEscalation(unittest.TestCase):
         self.assertEqual(found[0]["severity"], "CRITICAL")
         self.assertIn("compose-docker-socket-mount", found[0]["finding_ids"])
 
+    def test_escape_capability_reader_is_critical_even_read_only(self):
+        for cap in ("SYS_ADMIN", "ALL"):
+            for volume in ("uploads:/data", "uploads:/data:ro"):
+                with self.subTest(cap=cap, volume=volume):
+                    found = self._found({
+                        "web": {"image": "nginx", "ports": ["80:80"],
+                                "volumes": ["uploads:/uploads"]},
+                        "worker": {"image": "worker", "cap_add": [cap],
+                                   "volumes": [volume]},
+                    })
+                    self.assertEqual(len(found), 1)
+                    self.assertEqual(found[0]["severity"], "CRITICAL")
+                    self.assertIn("compose-dangerous-capabilities", found[0]["finding_ids"])
+                    self.assertIn("Stop sharing", found[0]["fix"])
+                    self.assertIn("can allow", found[0]["narrative"])
+                    self.assertIn("runs as root", found[0]["narrative"])
+
+    def test_escape_capability_with_non_root_user_is_not_a_chain(self):
+        self.assertEqual(self._found({
+            "web": {"image": "nginx", "ports": ["80:80"],
+                    "volumes": ["uploads:/uploads"]},
+            "worker": {"image": "worker", "user": "1000", "cap_add": ["SYS_ADMIN"],
+                       "volumes": ["uploads:/data"]},
+        }), [])
+
+    def test_other_capability_stays_high(self):
+        found = self._found({
+            "web": {"image": "nginx", "ports": ["80:80"],
+                    "volumes": ["uploads:/uploads"]},
+            "worker": {"image": "worker", "cap_add": ["NET_ADMIN"],
+                       "volumes": ["uploads:/data"]},
+        })
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "HIGH")
+        self.assertIn("compose-no-non-root-user", found[0]["finding_ids"])
+
     def test_exposed_service_mounting_read_only_is_not_a_chain(self):
         for volume in ("uploads:/uploads:ro", {
             "type": "volume", "source": "uploads", "target": "/uploads",
@@ -805,6 +973,17 @@ class TestSharedVolumeEscalation(unittest.TestCase):
         self.assertEqual(
             [c["chain_id"] for c in found], ["chain-exposed-escape-path"]
         )
+
+    def test_escape_capability_does_not_hide_the_shared_volume(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"], "cap_add": ["SYS_ADMIN"],
+                    "volumes": ["uploads:/uploads"]},
+            "worker": {"image": "worker", "volumes": ["uploads:/data"]},
+        }))
+        self.assertEqual([(c["chain_id"], c["severity"]) for c in found], [
+            ("chain-exposed-escape-path", "CRITICAL"),
+            ("chain-shared-volume-escalation", "HIGH"),
+        ])
 
     def test_exposed_host_mount_takes_precedence_for_that_path(self):
         """A sensitive host path the exposed service mounts is already

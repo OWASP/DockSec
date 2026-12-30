@@ -150,6 +150,13 @@ All notable changes to DockSec are documented in this file.
   gave a CRITICAL exploit chain. A literal password that starts with an escaped
   dollar sign, such as `postgres://user:$$hunter2@db/app`, is now reported. (#533)
 
+- **Exploit chains now count `SYS_ADMIN` and `ALL` in `cap_add` as a way out of
+  the container.** An exposed service with one of them gave no
+  `chain-exposed-escape-path`, a service reachable from it gave no
+  `chain-lateral-to-escape`, and `chain-shared-volume-escalation` stayed HIGH.
+  Services with a non-root `user:` are not affected. A stack can get new CRITICAL
+  chains. (#632)
+
 - **The GitHub Action can scan a Compose file or an image in a repository
   without a Dockerfile.** `dockerfile` defaults to `Dockerfile` and was always
   passed on, so `compose` and `image_only` stopped with "Dockerfile not found"
