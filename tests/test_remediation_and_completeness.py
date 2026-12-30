@@ -4,13 +4,17 @@ Together these turn "here is a severity table" into "here is what to run, and
 here is what I could not check".
 """
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from docksec import completeness as completeness_mod
 from docksec.remediation import (
     _best_fixed_version,
+    _service_from_target,
     _upgrade_command,
     build_plan,
+    suggest_base_image_pin,
 )
 
 
@@ -157,6 +161,46 @@ class TestFixPlan(unittest.TestCase):
             "postgres:15-alpine": ("apk add --no-cache busybox=1.38.0-r12", 1),
         })
         self.assertEqual(plan.resolved_count, 3)
+
+    def test_same_name_in_two_ecosystems_keeps_two_commands(self):
+        """Debian and npm both have a package called tar. One command for both
+        carried the npm version to apt-get, and claimed to fix both."""
+        debian = _vuln("tar", "1.34+dfsg-1.2", "1.34+dfsg-1.2+deb12u1", vuln_id="CVE-1",
+                       target="app:1 (debian 12.4)")
+        npm = _vuln("tar", "6.1.11", "6.2.1", vuln_id="CVE-2", target="Node.js")
+        expected = {
+            "apt-get install --only-upgrade -y tar=1.34+dfsg-1.2+deb12u1": ["CVE-1"],
+            "npm install tar@6.2.1": ["CVE-2"],
+        }
+        for order in ([debian, npm], [npm, debian]):
+            with self.subTest(first=order[0]["Target"]):
+                plan = build_plan(order)
+                self.assertEqual(
+                    {item["command"]: item["ids"] for item in plan.package_upgrades}, expected
+                )
+                self.assertEqual(plan.resolved_count, 2)
+
+    def test_order_of_same_name_commands_does_not_depend_on_the_findings(self):
+        findings = [
+            _vuln("tar", "1.34", "1.35", vuln_id="CVE-1", target="app:1 (debian 12.4)"),
+            _vuln("tar", "6.1.11", "6.2.1", vuln_id="CVE-2", target="Node.js"),
+        ]
+        first, second = (
+            [item["command"] for item in build_plan(order).package_upgrades]
+            for order in (findings, findings[::-1])
+        )
+        self.assertEqual(first, second)
+
+    def test_compose_service_keeps_a_command_per_ecosystem(self):
+        debian = dict(_vuln("tar", "1.34", "1.35", vuln_id="CVE-1",
+                            target="web (app:1 (debian 12.4))"), Image="app:1")
+        npm = dict(_vuln("tar", "6.1.11", "6.2.1", vuln_id="CVE-2",
+                         target="web (Node.js)"), Image="app:1")
+        plan = build_plan([debian, npm])
+        self.assertEqual(
+            sorted(item["command"] for item in plan.package_upgrades),
+            ["apt-get install --only-upgrade -y tar=1.35", "npm install tar@6.2.1"],
+        )
 
     def test_single_image_findings_name_no_image(self):
         findings = [
@@ -378,6 +422,64 @@ class TestCompleteness(unittest.TestCase):
         self.assertIn("rule-based", note)
         self.assertIn("Dockerfile", note)
         self.assertIn("firewalls", note)
+
+
+class TestServiceFromTarget(unittest.TestCase):
+    def test_extracts_service_with_colons_in_path(self):
+        cases = {
+            "compose.yml:db:4": "db",
+            "/repo/docker-compose.yml:web:12": "web",
+            r"C:\repo\docker-compose.yml:web:12": "web",
+            "/repo/dir:1/compose.yml:api:5": "api",
+            "compose.yml:db": None,
+            "": None,
+        }
+        for target, expected in cases.items():
+            with self.subTest(target=target):
+                self.assertEqual(_service_from_target(target), expected)
+
+
+class TestSuggestBaseImagePin(unittest.TestCase):
+    def _suggest(self, content):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_text(content, encoding="utf-8")
+            return suggest_base_image_pin(str(path))
+
+    def test_mutable_and_untagged_images_return_suggestion(self):
+        cases = {
+            "FROM python:latest\n": "FROM python:<explicit-version>",
+            "FROM --platform=linux/amd64 python:latest\n": "FROM python:<explicit-version>",
+            "FROM python\n": "FROM python:<explicit-version>",
+            "FROM localhost:5000/app\n": "FROM localhost:5000/app:<explicit-version>",
+            "FROM localhost:5000/app:LATEST\n": "FROM localhost:5000/app:<explicit-version>",
+            "ARG BASE=python\nFROM --platform=$BUILDPLATFORM ${BASE}:latest\n": (
+                "FROM python:<explicit-version>"
+            ),
+            "FROM python:latest AS build\nFROM alpine:3.20\n": "FROM python:<explicit-version>",
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                suggestion = self._suggest(content)
+                self.assertIsNotNone(suggestion)
+                self.assertTrue(suggestion.startswith(expected))
+
+    def test_pinned_and_digest_images_return_none(self):
+        cases = (
+            "FROM python:3.12\n",
+            "FROM --platform=linux/amd64 python:3.12\n",
+            "FROM python@sha256:0123456789abcdef\n",
+            "FROM python:latest@sha256:0123456789abcdef\n",
+            "FROM localhost:5000/app:1.0\n",
+            "FROM alpine:3.20 AS build\nFROM python:latest\n",
+            "FROM scratch\n",
+        )
+        for content in cases:
+            with self.subTest(content=content):
+                self.assertIsNone(self._suggest(content))
+
+    def test_unclosed_heredoc_returns_none(self):
+        self.assertIsNone(self._suggest("FROM python:3.12\nRUN <<EOF\nhello\n"))
 
 
 if __name__ == "__main__":

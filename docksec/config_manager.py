@@ -114,9 +114,6 @@ class DocksecConfig:
         # Load Ollama base URL from environment
         self.ollama_base_url = os.getenv("OLLAMA_BASE_URL", self.ollama_base_url)
         
-        # Ensure results directory exists
-        os.makedirs(self.results_dir, exist_ok=True)
-        
         # Set environment variables for backward compatibility
         if self.openai_api_key:
             os.environ["OPENAI_API_KEY"] = self.openai_api_key

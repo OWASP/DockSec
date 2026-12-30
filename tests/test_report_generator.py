@@ -4,6 +4,10 @@
 import csv
 import json
 import os
+import re
+import zlib
+
+import pytest
 
 from docksec.report_generator import ReportGenerator
 
@@ -444,9 +448,9 @@ def test_html_renders_vulnerabilities_table_and_truncation(tmp_path):
     assert "Total vulnerabilities:</strong> 60" in content
     assert "Showing 50 of 60 vulnerabilities" in content
     assert "CVE-2024-1000" in content
-    assert "CVE-2024-1049" in content
-    # The 51st vulnerability (index 50, id 1050) should not appear in the table
-    assert "CVE-2024-1050" not in content
+    # All 30 CRITICAL findings are listed, so the 10 left out are HIGH.
+    assert "CVE-2024-1058" in content
+    assert "CVE-2024-1059" not in content
 
 
 def test_html_empty_vulnerabilities_renders_success_state(tmp_path):
@@ -580,6 +584,43 @@ def test_markdown_report_empty_vulnerabilities(tmp_path, sample_scan_info):
     with open(output_path, encoding="utf-8") as f:
         content = f.read()
     assert "No vulnerabilities found." in content
+
+
+def _markdown_with_waivers(tmp_path, vulns, suppressed):
+    results = make_results(vulns)
+    if suppressed:
+        results["suppressed_count"] = suppressed
+        results["ignore_file"] = ".docksec-ignore.yml"
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    with open(rg.generate_markdown_report(results), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_markdown_waiver_note_shown_when_findings_remain(
+    tmp_path, sample_vulnerabilities
+):
+    content = _markdown_with_waivers(tmp_path, sample_vulnerabilities, 3)
+    # Above the table, with the blank lines that Markdown needs around a quote.
+    assert (
+        f"**Total vulnerabilities:** {len(sample_vulnerabilities)}\n\n"
+        "> **Waived:** 3 triaged finding(s) suppressed via ignore file "
+        "`.docksec-ignore.yml`\n\n"
+        "| ID | Severity |"
+    ) in content
+
+
+def test_markdown_waiver_note_shown_when_all_findings_suppressed(tmp_path):
+    content = _markdown_with_waivers(tmp_path, [], 5)
+    assert (
+        "No vulnerabilities found.\n\n"
+        "> **Waived:** 5 triaged finding(s) suppressed via ignore file "
+        "`.docksec-ignore.yml`\n"
+    ) in content
+
+
+def test_markdown_has_no_waiver_note_without_waivers(tmp_path, sample_vulnerabilities):
+    for vulns in (sample_vulnerabilities, []):
+        assert "Waived" not in _markdown_with_waivers(tmp_path, vulns, 0)
 
 
 # ---------- FORMAT SELECTION TESTS ----------
@@ -773,6 +814,103 @@ def test_sarif_rule_omits_help_uri_when_no_primary_url():
     assert "helpUri" not in rule
 
 
+@pytest.mark.parametrize(
+    ("severity", "expected"),
+    [
+        ("CRITICAL", "9.0"),
+        ("HIGH", "7.0"),
+        ("MEDIUM", "5.0"),
+        ("LOW", "3.0"),
+    ],
+)
+def test_sarif_rule_falls_back_when_cvss_is_na(severity, expected):
+    vuln = {
+        "VulnerabilityID": "compose-docker-socket-mount",
+        "Severity": severity,
+        "Title": "Docker socket mounted into container",
+        "CVSS": "N/A",
+    }
+    rule = ReportGenerator._sarif_rule(vuln["VulnerabilityID"], vuln)
+    assert rule["properties"]["security-severity"] == expected
+
+
+def test_sarif_rule_omits_security_severity_for_unknown_with_na_cvss():
+    vuln = {
+        "VulnerabilityID": "compose-unknown",
+        "Severity": "UNKNOWN",
+        "Title": "Unknown severity finding",
+        "CVSS": "N/A",
+    }
+    rule = ReportGenerator._sarif_rule(vuln["VulnerabilityID"], vuln)
+    assert "security-severity" not in rule["properties"]
+
+
+@pytest.mark.parametrize(
+    ("cvss", "expected"),
+    [
+        ("9.8", "9.8"),
+        (7.5, "7.5"),
+        (" 5.3 ", "5.3"),
+        (0.0, "0.0"),
+        ("0.0", "0.0"),
+        ("10.0", "10.0"),
+        ("N/A", "7.0"),
+        ("none", "7.0"),
+        ("", "7.0"),
+        (None, "7.0"),
+        (True, "7.0"),
+        (False, "7.0"),
+        ("nan", "7.0"),
+        ("inf", "7.0"),
+        ("-inf", "7.0"),
+        ("-0.1", "7.0"),
+        ("10.1", "7.0"),
+    ],
+)
+def test_sarif_security_severity_validates_numeric_range(cvss, expected):
+    vuln = {"Severity": "HIGH", "CVSS": cvss}
+    assert ReportGenerator._sarif_security_severity(vuln) == expected
+
+
+def test_sarif_report_compose_rules_emit_numeric_security_severity(tmp_path, sample_scan_info):
+    compose_findings = [
+        {
+            "VulnerabilityID": "compose-docker-socket-mount",
+            "Target": "docker-compose.yml:web:5",
+            "PkgName": "docker-compose",
+            "InstalledVersion": "N/A",
+            "FixedVersion": None,
+            "Severity": "CRITICAL",
+            "Title": "Docker socket mounted into container",
+            "Description": "Mounting the Docker socket grants host root access.",
+            "Status": "affected",
+            "CVSS": "N/A",
+            "PrimaryURL": "https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-docker-socket-mount.md",
+        },
+        {
+            "VulnerabilityID": "compose-no-read-only-rootfs",
+            "Target": "docker-compose.yml:web:3",
+            "PkgName": "docker-compose",
+            "InstalledVersion": "N/A",
+            "FixedVersion": None,
+            "Severity": "MEDIUM",
+            "Title": "Container root filesystem is writable",
+            "Description": "Set read_only: true.",
+            "Status": "affected",
+            "CVSS": "N/A",
+            "PrimaryURL": "https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-no-read-only-rootfs.md",
+        },
+    ]
+    rg = ReportGenerator(image_name="compose-stack", results_dir=str(tmp_path))
+    results = make_results(compose_findings, sample_scan_info)
+    output_path = rg.generate_sarif_report(results, tool_version="1.2.3")
+    with open(output_path) as f:
+        doc = json.load(f)
+    rules_by_id = {r["id"]: r for r in doc["runs"][0]["tool"]["driver"]["rules"]}
+    assert rules_by_id["compose-docker-socket-mount"]["properties"]["security-severity"] == "9.0"
+    assert rules_by_id["compose-no-read-only-rootfs"]["properties"]["security-severity"] == "5.0"
+
+
 # ---------- CYCLONEDX SBOM TESTS ----------
 
 
@@ -841,3 +979,29 @@ def test_spdx_report_rejects_invalid_json(tmp_path):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
     assert rg.generate_spdx_report("not json {", tool_version="1.0") == ""
     assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.parametrize("report", ["html", "markdown", "pdf"])
+def test_short_reports_list_the_most_urgent_findings_first(tmp_path, report):
+    # Trivy orders by package name, so the worst findings can come last.
+    vulns = [
+        {"VulnerabilityID": f"CVE-2024-{1000 + i}", "Severity": "HIGH", "PkgName": "apt"}
+        for i in range(60)
+    ]
+    vulns.append({"VulnerabilityID": "CVE-2024-2000", "Severity": "CRITICAL", "PkgName": "zlib"})
+    vulns.append(
+        {"VulnerabilityID": "CVE-2024-3000", "Severity": "LOW", "PkgName": "zstd", "KEV": True}
+    )
+    scan_order = list(vulns)
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+
+    with open(getattr(rg, f"generate_{report}_report")(make_results(vulns)), "rb") as f:
+        content = f.read()
+    if report == "pdf":
+        streams = re.findall(rb"stream\n(.*?)\nendstream", content, re.DOTALL)
+        content = b"".join(zlib.decompress(s) for s in streams if s[:1] == b"x")
+
+    found = re.findall(rb"CVE-2024-\d+", content)
+    assert found[:3] == [b"CVE-2024-3000", b"CVE-2024-2000", b"CVE-2024-1000"]
+    # JSON, CSV and SARIF list everything and keep the scan order.
+    assert vulns == scan_order

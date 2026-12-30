@@ -40,6 +40,31 @@ class TestExposedCredentialedDatastore(unittest.TestCase):
         }))
         self.assertEqual(found, [])
 
+    def test_ipv6_loopback_binding_is_not_a_chain(self):
+        """[::1] is the IPv6 form of 127.0.0.1, so it is not reachable either."""
+        found = chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": ["[::1]:5432:5432"],
+                "environment": {"POSTGRES_PASSWORD": "hunter2"},
+            }
+        }))
+        self.assertEqual(found, [])
+
+    def test_ipv6_all_interfaces_binding_is_a_chain(self):
+        """[::] is the IPv6 form of 0.0.0.0, so the datastore is reachable."""
+        found = chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": ["[::]:5432:5432"],
+                "environment": {"POSTGRES_PASSWORD": "hunter2"},
+            }
+        }))
+        self.assertEqual(
+            [c["chain_id"] for c in found],
+            ["chain-exposed-credentialed-datastore"],
+        )
+
     def test_no_credential_is_not_this_chain(self):
         found = chains.detect(_stack({
             "db": {"image": "postgres:16", "ports": ["5432:5432"]}
@@ -159,6 +184,17 @@ class TestExposedEscapePath(unittest.TestCase):
         self.assertTrue(any(c["chain_id"] == "chain-exposed-escape-path" for c in found))
         self.assertIn("Docker socket", found[0]["title"])
 
+    def test_socket_mount_is_found_in_every_spelling(self):
+        for source in ("/var/run//docker.sock", "/var/run/./docker.sock"):
+            for volume in (f"{source}:/s", {"type": "bind", "source": source, "target": "/s"}):
+                with self.subTest(volume=volume):
+                    found = chains.detect(_stack({
+                        "web": {"image": "nginx", "ports": ["80:80"], "volumes": [volume]}
+                    }))
+                    self.assertEqual(
+                        [c["chain_id"] for c in found], ["chain-exposed-escape-path"]
+                    )
+
     def test_privileged_plus_exposure_is_critical(self):
         found = chains.detect(_stack({
             "web": {"image": "nginx", "ports": ["80:80"], "privileged": True}
@@ -262,6 +298,26 @@ class TestExposedHostMount(unittest.TestCase):
         host_mounts = [c for c in found if c["chain_id"] == "chain-exposed-host-mount"]
         self.assertEqual(len(host_mounts), 1)
         self.assertEqual(host_mounts[0]["severity"], "HIGH")
+
+    def test_only_the_user_part_decides_whether_a_service_is_root(self):
+        """In "user:group", the group does not change who the process runs as."""
+        for user, severity in (
+            ("0:1000", "CRITICAL"),
+            ("root:staff", "CRITICAL"),
+            ("1000:0", "HIGH"),
+        ):
+            with self.subTest(user=user):
+                found = chains.detect(_stack({
+                    "web": {
+                        "image": "nginx",
+                        "user": user,
+                        "ports": ["80:80"],
+                        "volumes": ["/etc:/host_etc"],
+                    }
+                }))
+                host_mounts = [c for c in found if c["chain_id"] == "chain-exposed-host-mount"]
+                self.assertEqual(len(host_mounts), 1)
+                self.assertEqual(host_mounts[0]["severity"], severity)
 
     def test_writable_mount_with_non_root_user_is_high(self):
         found = chains.detect(_stack({
@@ -419,7 +475,7 @@ class TestSharedVolumeEscalation(unittest.TestCase):
         self.assertIn("read-only", found[0]["fix"])
 
     def test_explicit_root_user_is_high(self):
-        for user in ("root", "0", "0:0"):
+        for user in ("root", "0", "0:0", 0, "0:1000", "root:staff", "0:root"):
             with self.subTest(user=user):
                 found = self._found({
                     "web": {"image": "nginx", "ports": ["80:80"],

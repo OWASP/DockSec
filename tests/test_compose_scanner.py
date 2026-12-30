@@ -3,12 +3,13 @@ import re
 from pathlib import Path
 
 import pytest
-from docksec import cli
+from docksec import chains, cli
 from docksec.chains import SENSITIVE_SERVICE_PORTS
 from docksec.compose_scanner import (
     RULE_DOC_BASE_URL,
     ComposeOrchestrator,
     ComposeScanner,
+    expand_compose_defaults,
 )
 
 @pytest.fixture
@@ -183,6 +184,23 @@ services:
 
 
 @pytest.mark.parametrize(
+    ("setting", "expected_finding"),
+    [
+        ("cpus: 0.5", False),
+        ("mem_limit: 512m", False),
+        ("cpu_shares: 512", True),  # a weight, not a limit
+    ],
+)
+def test_resource_limits_with_top_level_keys(tmp_path, setting, expected_finding):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  app:\n    image: myapp:1.0\n    {setting}\n")
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    rule_ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-no-resource-limits" in rule_ids) is expected_finding
+
+
+@pytest.mark.parametrize(
     ("image", "expected_finding"),
     [
         ("registry:5000/app", True),
@@ -291,8 +309,9 @@ def test_compose_orchestrator_unparseable_file_reports_zero_services(tmp_path):
         ("{context: ./here}", None),
         ("./here", None),
         ("~/here", None),
-        # Not resolved, so the build was not inspected.
-        ("'${DIR:-./here}'", str(Path("${DIR:-.", "here}", "Dockerfile"))),
+        # Defaults are resolved before the path is used (#421).
+        ("'${DIR:-./here}'", None),
+        ("${APP_DIR:-./here}", None),
         # These have no Dockerfile of their own on this machine to look for.
         ("https://github.com/example/app.git#main", None),
         ("{context: 'git@github.com:example/app.git'}", None),
@@ -394,6 +413,9 @@ def test_compose_offline_never_pulls_missing_images(valid_compose_file, mocker):
         commands.append(cmd)
         if cmd[:3] == ['docker', 'image', 'inspect']:
             raise subprocess.CalledProcessError(1, cmd, stderr="No such image")
+        if '--version' in cmd:
+            # The scanner reads this line, so a stand-in for a binary answers it.
+            return subprocess.CompletedProcess(cmd, 0, stdout="Version: 0.60.0", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     mocker.patch('docksec.docker_scanner.subprocess.run', side_effect=fake_run)
@@ -526,6 +548,11 @@ def _rule_ids(tmp_path, service_yaml):
     ("/var/run/docker.sock:/s", "compose-docker-socket-mount"),
     ("/run/docker.sock:/s", "compose-docker-socket-mount"),
     ("{type: bind, source: /run/docker.sock, target: /s}", "compose-docker-socket-mount"),
+    ("/var/run//docker.sock:/s", "compose-docker-socket-mount"),
+    ("/var/run/./docker.sock:/s", "compose-docker-socket-mount"),
+    ("/var/run/x/../docker.sock:/s", "compose-docker-socket-mount"),
+    ("{type: bind, source: /run//docker.sock, target: /s}", "compose-docker-socket-mount"),
+    ("'${XDG_RUNTIME_DIR}/docker.sock:/var/run/docker.sock'", "compose-docker-socket-mount"),
 ])
 def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
     """Only the short syntax was read, so the same mount could pass (#402)."""
@@ -652,6 +679,30 @@ def test_plaintext_secret_env_detects_url_passwords(tmp_path, env_block, expecte
     assert bool(findings) is expected_finding
     if expected_finding:
         assert "hunter2" not in str(findings[0])
+
+
+def test_a_refused_scanner_propagates_instead_of_failing_a_service(valid_compose_file, mocker):
+    """A compromised Trivy is a refusal, not a per-service failure.
+
+    The orchestrator wraps each service in `except Exception`, so without the
+    re-raise a refusal would be collected as a failed service and the run would
+    finish with a normal exit code instead of exit 3.
+    """
+    import subprocess
+
+    from docksec.errors import CompromisedScannerError
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:3] == ['docker', 'image', 'inspect']:
+            raise subprocess.CalledProcessError(1, cmd, stderr="No such image")
+        if '--version' in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="Version: 0.69.5", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    mocker.patch('docksec.docker_scanner.subprocess.run', side_effect=fake_run)
+
+    with pytest.raises(CompromisedScannerError):
+        ComposeOrchestrator(valid_compose_file, scan_only=True, offline=True).run_full_scan()
 
 
 @pytest.mark.parametrize(
@@ -806,3 +857,198 @@ def test_compose_mixed_services_and_cache_isolation(tmp_path, mocker):
         str(tmp_path / "Dockerfile"), "shared-app:1.0", scan_only=True, offline=True
     ).run_full_scan()
     assert any(f.get("VulnerabilityID") == "DS026" for f in standalone["json_data"])
+
+def test_expand_compose_defaults_variants():
+    assert expand_compose_defaults("${VAR:-default}") == "default"
+    assert expand_compose_defaults("${VAR-default}") == "default"
+    assert expand_compose_defaults("${VAR:-}") == ""
+    assert expand_compose_defaults("${VAR:-${OTHER:-nested}}") == "nested"
+    assert expand_compose_defaults("prefix-${VAR:-x}-suffix") == "prefix-x-suffix"
+    assert expand_compose_defaults("${VAR:-a:-b}") == "a:-b"
+    # A variable without a default, and the :? / :+ forms, stay as written.
+    assert expand_compose_defaults("${VAR}") == "${VAR}"
+    assert expand_compose_defaults("${VAR:?required}") == "${VAR:?required}"
+    assert expand_compose_defaults("${VAR:+alternative}") == "${VAR:+alternative}"
+    assert expand_compose_defaults("${VAR:-unterminated") == "${VAR:-unterminated"
+    # $$ is a literal dollar sign, so it does not start an interpolation. It is
+    # kept, because a single $ would read as one.
+    assert expand_compose_defaults("$${VAR:-default}") == "$${VAR:-default}"
+
+
+def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
+    """Issue #421: a default written in the file is the value Compose uses."""
+    literal = (
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:latest\n"
+        "    environment:\n"
+        "      POSTGRES_PASSWORD: hunter2\n"
+        "    ports:\n"
+        '      - "5432:5432"\n'
+        "    volumes:\n"
+        "      - /etc:/host-etc\n"
+    )
+    defaults = (
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:${PG_VERSION:-latest}\n"
+        "    environment:\n"
+        "      POSTGRES_PASSWORD: ${DB_PASSWORD:-hunter2}\n"
+        "    ports:\n"
+        '      - "${DB_PORT:-5432}:5432"\n'
+        "    volumes:\n"
+        "      - ${HOST_DIR:-/etc}:/host-etc\n"
+    )
+    (tmp_path / "literal").mkdir()
+    (tmp_path / "defaults").mkdir()
+    literal_compose = tmp_path / "literal" / "docker-compose.yml"
+    defaults_compose = tmp_path / "defaults" / "docker-compose.yml"
+    literal_compose.write_text(literal)
+    defaults_compose.write_text(defaults)
+
+    literal_scanner = ComposeScanner(str(literal_compose))
+    defaults_scanner = ComposeScanner(str(defaults_compose))
+    assert literal_scanner.parse() is True
+    assert defaults_scanner.parse() is True
+    literal_findings = literal_scanner.scan()
+    defaults_findings = defaults_scanner.scan()
+    assert defaults_findings == literal_findings
+
+    ids = {f["VulnerabilityID"] for f in defaults_findings}
+    assert {
+        "compose-sensitive-host-mount",
+        "compose-plaintext-secret-env",
+        "compose-port-bound-all-interfaces",
+        "compose-latest-or-untagged-image",
+    } <= ids
+    assert "hunter2" not in str(defaults_findings)
+
+    literal_chains = [
+        c["chain_id"]
+        for c in chains.detect(cli._load_compose_topology(str(literal_compose)))
+    ]
+    defaults_chains = [
+        c["chain_id"]
+        for c in chains.detect(cli._load_compose_topology(str(defaults_compose)))
+    ]
+    assert defaults_chains == literal_chains
+    assert "chain-exposed-credentialed-datastore" in defaults_chains
+    assert "chain-exposed-host-mount" in defaults_chains
+
+
+def test_variable_default_bound_to_localhost_is_not_flagged(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:16\n"
+        "    ports:\n"
+        '      - "${BIND_IP:-127.0.0.1}:5432:5432"\n'
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-port-bound-all-interfaces" not in ids
+
+
+def test_variable_defaults_in_boolean_and_host_network_settings(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    image: alpine:3.20\n"
+        "    privileged: ${PRIVILEGED:-true}\n"
+        "    network_mode: ${NETWORK:-host}\n"
+        "    read_only: ${RO:-true}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert "compose-privileged" in ids
+    assert "compose-host-network" in ids
+    assert "compose-writable-root-fs" not in ids
+
+
+def test_bare_variable_is_left_as_written(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:${PG_VERSION}\n"
+        "    environment:\n"
+        "      POSTGRES_PASSWORD: ${DB_PASSWORD}\n"
+        "    ports:\n"
+        '      - "${DB_PORT}:5432"\n'
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-plaintext-secret-env" not in ids
+    assert "compose-port-bound-all-interfaces" not in ids
+
+
+@pytest.mark.parametrize("env_block", [
+    "POSTGRES_PASSWORD: ${DB_PASSWORD:-hunter2}",
+    "- POSTGRES_PASSWORD=${DB_PASSWORD:-hunter2}",
+])
+def test_variable_default_secret_env_is_flagged(tmp_path, env_block):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f"services:\n  db:\n    image: postgres:16\n    environment:\n      {env_block}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    findings = [
+        f for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-plaintext-secret-env"
+    ]
+    assert len(findings) == 1
+    assert "hunter2" not in str(findings[0])
+
+
+@pytest.mark.parametrize(("env_block", "in_file"), [
+    # The value comes from the shell or .env.
+    ("POSTGRES_PASSWORD: $DB_PASSWORD", False),
+    ("- POSTGRES_PASSWORD=$DB_PASSWORD", False),
+    ("POSTGRES_PASSWORD: ${DB_PASSWORD}", False),
+    ("POSTGRES_PASSWORD:", False),
+    ("- POSTGRES_PASSWORD", False),
+    # $$ is a literal dollar sign, so the value is in the file.
+    ("POSTGRES_PASSWORD: $$hunter2", True),
+    ("- POSTGRES_PASSWORD=$${hunter2}", True),
+    ("POSTGRES_PASSWORD: ${DB_PASSWORD:-$$hunter2}", True),
+    ("DATABASE_URL: postgres://user:$$hunter2@db/app", True),
+])
+def test_only_a_secret_written_in_the_file_is_reported(tmp_path, env_block, in_file):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n  db:\n    image: postgres:16\n    ports:\n      - 5432:5432\n"
+        f"    environment:\n      {env_block}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    chain_ids = {
+        c["chain_id"] for c in chains.detect(cli._load_compose_topology(str(compose)))
+    }
+    assert ("compose-plaintext-secret-env" in ids) is in_file
+    assert ("chain-exposed-credentialed-datastore" in chain_ids) is in_file
+
+
+def test_variable_default_image_is_scanned(tmp_path, mocker):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:${PG_VERSION:-16}\n"
+    )
+    scanner_class = mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    scanner_class.return_value.run_image_only_scan.return_value = {
+        "image_scan": {"success": True, "output": "out"},
+        "json_data": [],
+    }
+
+    results = ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
+
+    assert results["failed_services"] == []
+    assert scanner_class.call_args.kwargs["image_name"] == "postgres:16"

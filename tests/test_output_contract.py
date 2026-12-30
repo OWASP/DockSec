@@ -408,6 +408,124 @@ class TestFindingShapeParity(unittest.TestCase):
         for finding in _results()["json_data"]:
             self.assertTrue(fingerprint(finding))
 
+    def test_ai_dockerfile_findings_match_the_image_finding_shape(self):
+        from docksec.baseline import fingerprint
+        from docksec.findings import scan_ai_dockerfile_findings
+
+        findings = scan_ai_dockerfile_findings(
+            "examples/dockerfile/Dockerfile.ai-serving-insecure"
+        )
+        self.assertEqual(len(findings), 4)
+        for finding in findings:
+            missing = REQUIRED_FINDING_KEYS - set(finding)
+            self.assertFalse(missing, f"AI Dockerfile finding is missing {missing}")
+            self.assertTrue(fingerprint(finding))
+
+
+class TestAIDockerfileOutputContract(unittest.TestCase):
+    """Verify AI Dockerfile findings travel cleanly through reports, waivers,
+    rules.disabled, and the --fail-on severity gate."""
+
+    @classmethod
+    def setUpClass(cls):
+        from docksec.findings import scan_ai_dockerfile_findings
+
+        cls.target = "examples/dockerfile/Dockerfile.ai-serving-insecure"
+        cls.findings = scan_ai_dockerfile_findings(cls.target)
+        cls.scan_results = {
+            "dockerfile_scan": {
+                "success": False,
+                "output": f"{len(cls.findings)} issues",
+                "skipped": False,
+            },
+            "image_scan": {"success": True, "output": "", "skipped": True},
+            "json_data": cls.findings,
+            "timestamp": "2026-04-12 00:00:00",
+            "image_name": "",
+            "dockerfile_path": cls.target,
+            "scan_mode": "dockerfile",
+        }
+
+    def test_ai_findings_pass_json_and_sarif_contracts(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gen = ReportGenerator("dockerfile-only", tmp)
+            gen.set_analysis_score(40.0)
+
+            json_path = gen.generate_json_report(self.scan_results)
+            json_out = json.loads(Path(json_path).read_text(encoding="utf-8"))
+            self.assertEqual(len(json_out["vulnerabilities"]), 4)
+            self.assertEqual(json_out["severity_counts"]["HIGH"], 2)
+            self.assertEqual(json_out["severity_counts"]["MEDIUM"], 2)
+
+            sarif_path = gen.generate_sarif_report(self.scan_results, tool_version="test")
+            sarif = json.loads(Path(sarif_path).read_text(encoding="utf-8"))
+            run = sarif["runs"][0]
+            self.assertEqual(len(run["results"]), 4)
+            declared = {r["id"]: r for r in run["tool"]["driver"]["rules"]}
+            for result in run["results"]:
+                rule_id = result["ruleId"]
+                self.assertIn(rule_id, declared)
+                self.assertTrue(declared[rule_id].get("helpUri"))
+                loc = result["locations"][0]["physicalLocation"]
+                self.assertGreater(loc["region"]["startLine"], 0)
+
+            csv_out = Path(gen.generate_csv_report(self.scan_results)).read_text(encoding="utf-8")
+            md_out = Path(gen.generate_markdown_report(self.scan_results)).read_text(encoding="utf-8")
+            html_out = Path(gen.generate_html_report(self.scan_results)).read_text(encoding="utf-8")
+            for rule_id in (
+                "dockerfile-ai-baked-credential",
+                "dockerfile-ai-pickle-model",
+                "dockerfile-ai-unverified-model-download",
+            ):
+                self.assertIn(rule_id, csv_out)
+                self.assertIn(rule_id, md_out)
+                self.assertIn(rule_id, html_out)
+
+    def test_ai_findings_waiver_disabled_rules_and_fail_on_gate(self):
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        from docksec.cli import _apply_disabled_rules, _findings_at_or_above
+        from docksec.ignore import apply_ignores, load_ignore_file
+        from docksec.project_config import DocksecFileConfig
+
+        self.assertEqual(
+            len(_findings_at_or_above({"json_data": self.findings}, "HIGH")), 2
+        )
+        self.assertEqual(
+            len(_findings_at_or_above({"json_data": self.findings}, "MEDIUM")), 4
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ignore_path = Path(tmp) / ".docksec-ignore.yml"
+            ignore_path.write_text(
+                "ignores:\n"
+                "  - id: dockerfile-ai-baked-credential\n"
+                "    reason: accepted test fixture\n",
+                encoding="utf-8",
+            )
+            entries, _ = load_ignore_file(str(ignore_path))
+            kept, waived, _ = apply_ignores(self.findings, entries)
+            self.assertEqual(waived, 2)
+            self.assertEqual(len(kept), 2)
+            self.assertEqual(
+                len(_findings_at_or_above({"json_data": kept}, "HIGH")), 0
+            )
+
+        cfg = DocksecFileConfig(
+            rules={
+                "disabled": [
+                    "dockerfile-ai-pickle-model",
+                    "dockerfile-ai-unverified-model-download",
+                ]
+            }
+        )
+        results = {"json_data": list(kept)}
+        removed = _apply_disabled_rules(results, cfg.rules.disabled, MagicMock())
+        self.assertEqual(removed, 2)
+        self.assertEqual(results["json_data"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

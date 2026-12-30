@@ -21,7 +21,7 @@ import posixpath
 from typing import Dict, List, Optional, Tuple
 
 from docksec.enums import Severity
-from docksec.redact import url_password_hosts
+from docksec.redact import starts_with_variable, url_password_hosts
 
 # Sensitive host paths that expose host credentials, configuration, or kernel
 # interfaces when bind-mounted into a container. "/" matches only the root mount
@@ -70,7 +70,8 @@ def _parse_port(entry) -> tuple:
     parts = text.rsplit(":", 2)
     host_ip, published = None, None
     if len(parts) == 3:
-        host_ip, published = parts[0], parts[1]
+        # An IPv6 host IP is written in brackets here: "[::1]:5432:5432".
+        host_ip, published = parts[0].strip("[]"), parts[1]
     elif len(parts) == 2:
         published = parts[0]
     else:
@@ -101,7 +102,8 @@ def _environment_pairs(config: Dict) -> List[Tuple[str, str]]:
 
     pairs = []
     if isinstance(env, dict):
-        pairs = [(str(k), str(v)) for k, v in env.items()]
+        # A key without a value is passed through from the shell.
+        pairs = [(str(k), "" if v is None else str(v)) for k, v in env.items()]
     elif isinstance(env, list):
         for item in env:
             text = str(item)
@@ -122,14 +124,15 @@ def _is_credential_key(key: str) -> bool:
 def _plaintext_credentials(config: Dict) -> List[str]:
     """Credential-named environment keys carrying a literal value.
 
-    ``${VAR}`` interpolation and ``*_FILE`` indirection are both excluded: the
-    first defers the value, the second points at a Docker secret, and flagging
-    either would penalize the recommended patterns. A URL with a password is
-    left to ``_url_credentials``, because it can belong to another service.
+    Interpolation (``$VAR``, ``${VAR}``) and ``*_FILE`` indirection are both
+    excluded: the first defers the value, the second points at a Docker secret,
+    and flagging either would penalize the recommended patterns. A URL with a
+    password is left to ``_url_credentials``, because it can belong to another
+    service.
     """
     found = []
     for key, value in _environment_pairs(config):
-        if not _is_credential_key(key) or not value or value.startswith("${"):
+        if not _is_credential_key(key) or not value or starts_with_variable(value):
             continue
         if not url_password_hosts(value):
             found.append(key)
@@ -189,7 +192,9 @@ def _is_root_user(config: Dict) -> bool:
     user = config.get("user")
     if user is None:
         return True
-    return str(user).strip().lower() in ("", "0", "0:0", "root", "root:root")
+    # "user:group": the group does not change which user the process runs as.
+    name = str(user).split(":", 1)[0].strip().lower()
+    return name in ("", "0", "root")
 
 
 def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
@@ -221,6 +226,13 @@ def _normalize_posix_path(path: str) -> str:
     """Normalize redundant slashes and dot segments while keeping POSIX roots."""
     collapsed = posixpath.normpath("/" + path.lstrip("/"))
     return "/" if collapsed == "//" else collapsed
+
+
+def _mounts_docker_socket(entry) -> bool:
+    """Return True if a volume entry names the Docker socket on either side."""
+    source, _ = _parse_volume(entry) or ("", False)
+    # Matching /run/docker.sock also covers /var/run/docker.sock, the same socket.
+    return "/run/docker.sock" in f"{entry} {_normalize_posix_path(source)}"
 
 
 def _is_sensitive_host_path(source: str) -> bool:
@@ -321,9 +333,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "sensitive_ports": exposed_sensitive,
             "internet_facing": _is_internet_facing(config),
             "privileged": bool(config.get("privileged")),
-            "socket_mounted": any(
-                "/run/docker.sock" in str(v) for v in volume_list
-            ),
+            "socket_mounted": any(_mounts_docker_socket(v) for v in volume_list),
             "sensitive_host_mounts": _sensitive_host_mounts(config),
             "root_user": _is_root_user(config),
             "mounts": _service_mounts(config),
