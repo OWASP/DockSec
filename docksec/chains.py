@@ -17,6 +17,7 @@ the shapes these rules miss, and explaining impact in context. It is not load
 bearing for the detection itself.
 """
 
+import ipaddress
 import posixpath
 from typing import Dict, List, Optional, Tuple
 
@@ -55,6 +56,19 @@ CREDENTIAL_KEY_HINTS = ("password", "passwd", "secret", "token", "api_key",
                         "apikey", "access_key", "private_key", "auth")
 
 LOCAL_ADDRESSES = {"127.0.0.1", "localhost", "::1"}
+
+
+def is_loopback_host(host: object) -> bool:
+    """Return True if *host* is localhost or any IPv4/IPv6 loopback address (e.g. 127.0.0.2)."""
+    if not host:
+        return False
+    cleaned = str(host).strip().strip("[]").lower()
+    if cleaned == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
 
 
 def _parse_port(entry) -> tuple:
@@ -182,7 +196,7 @@ def _is_internet_facing(config: Dict) -> bool:
         return True
     for entry in config.get("ports") or []:
         host_ip, _ = _parse_port(entry)
-        if host_ip is None or str(host_ip) not in LOCAL_ADDRESSES:
+        if not is_loopback_host(host_ip):
             return True
     return False
 
@@ -318,7 +332,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
         for entry in config.get("ports") or []:
             host_ip, port = _parse_port(entry)
             if port in SENSITIVE_SERVICE_PORTS:
-                bound_locally = host_ip and str(host_ip) in LOCAL_ADDRESSES
+                bound_locally = is_loopback_host(host_ip)
                 exposed_sensitive.append({
                     "port": port,
                     "service_type": SENSITIVE_SERVICE_PORTS[port],

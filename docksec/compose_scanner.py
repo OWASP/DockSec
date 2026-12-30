@@ -381,10 +381,11 @@ class ComposeScanner:
         ports = config.get('ports', [])
         if not isinstance(ports, list):
             return
-        local_ips = {'127.0.0.1', 'localhost', '::1'}
+        from docksec.chains import is_loopback_host
+
         for port in ports:
             host_ip, published = self._parse_port_entry(port)
-            if host_ip and str(host_ip).strip('[]') in local_ips:
+            if is_loopback_host(host_ip):
                 continue
             if published in self.SENSITIVE_PORTS:
                 service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
