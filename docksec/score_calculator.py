@@ -39,6 +39,8 @@ logger = get_custom_logger(__name__)
 #   9: privileged and read_only are read in every spelling Compose accepts, so
 #      privileged: yes lowers the configuration score and read_only: "true"
 #      no longer does
+#  10: an end-of-life operating system in a scanned image is a finding, so an
+#      image on one scores lower than before
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -46,7 +48,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 9
+SCORE_VERSION = 10
 
 
 class SecurityScoreCalculator:

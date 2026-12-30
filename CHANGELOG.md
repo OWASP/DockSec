@@ -24,6 +24,13 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **An end-of-life operating system in a scanned image is now reported.** Only
+  the `FROM` lines of a Dockerfile were checked, so `docksec --image-only` and
+  Compose scans said nothing about an image on Alpine 3.19, even though Trivy
+  marks it as end of life. It is now a `DOCKSEC-EOL-BASE` finding at HIGH. It
+  works with `--offline`, and `--no-eol` turns it off. Such an image scores
+  lower than before, so `score_version` is now 10. (#620)
+
 - **`DOCKSEC_TIMEOUT_LLM` now applies to Ollama.** The value was silently
   ignored, so a stalled Ollama server could leave a scan waiting with no reports
   written. Ollama requests now have the same 60 second default as the setting

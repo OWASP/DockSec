@@ -8,6 +8,7 @@ from datetime import datetime
 import re
 from pathlib import Path
 from docksec import completeness as completeness_mod
+from docksec import eol as eol_mod
 from docksec import output as ui  # aliased; a local var named `output` is used below
 from docksec.config import RESULTS_DIR
 from docksec.errors import CompromisedScannerError  # re-exported for callers of this module
@@ -369,6 +370,7 @@ class DockerSecurityScanner:
         # None = unknown until a Trivy JSON report is parsed; reset on
         # every scan_image_json call so scans never inherit stale state.
         self._os_package_inventory = None
+        self._end_of_life_os = None
         
         # Scoring is deterministic. It used to ask a model to "Score Docker
         # security 1-100" from a count summary, which meant two runs over
@@ -557,6 +559,7 @@ class DockerSecurityScanner:
         results['image_scan']['os_package_inventory'] = getattr(
             self, '_os_package_inventory', None
         )
+        results['end_of_life_images'] = self._end_of_life_images()
 
         # Cache results, but never a failed scan: the next run has to try again.
         if self.use_cache and results['image_scan']['success']:
@@ -754,6 +757,11 @@ class DockerSecurityScanner:
         
         return filtered_vulnerabilities
     
+    def _end_of_life_images(self) -> List[Dict]:
+        """The scanned image, if its operating system is past its end of life."""
+        system = getattr(self, '_end_of_life_os', None)
+        return [{'image': self.image_name, **system}] if system else []
+
     def scan_image_json(self, severity: str = "CRITICAL,HIGH") -> Tuple[bool, Optional[List[Dict]]]:
         """
         Scan Docker image using Trivy and return the results as structured data (compact).
@@ -774,6 +782,7 @@ class DockerSecurityScanner:
         # an early return or failure from leaking a previous scan's value
         # into this scan's results.
         self._os_package_inventory = None
+        self._end_of_life_os = None
         logger.info(f"Starting Trivy JSON scan for image: {self.image_name}")
         
         try:
@@ -838,6 +847,7 @@ class DockerSecurityScanner:
             self._os_package_inventory = completeness_mod.has_os_package_inventory(
                 response
             )
+            self._end_of_life_os = eol_mod.end_of_life_os(response)
             filtered_results = self._filter_scan_results(response)
             
             # Print compact summary
@@ -1119,6 +1129,7 @@ class DockerSecurityScanner:
             results['image_scan']['os_package_inventory'] = getattr(
                 self, '_os_package_inventory', None
             )
+            results['end_of_life_images'] = self._end_of_life_images()
 
             # Cache results, but never a failed scan: the next run has to try again.
             if (self.use_cache and results['image_scan']['success']

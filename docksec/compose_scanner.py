@@ -688,6 +688,7 @@ class ComposeOrchestrator:
         any_dockerfile_linted = False
         failed_services = []
         missing_dockerfiles: List[Dict[str, str]] = []
+        end_of_life_images: List[Dict[str, str]] = []
         
         for service_name, config in services.items():
             if not isinstance(config, dict):
@@ -755,6 +756,10 @@ class ComposeOrchestrator:
                 elif image_name and not dockerfile_path:
                     # Only image
                     res = service_scanner.run_image_only_scan(severity)
+                    end_of_life_images.extend(
+                        {**image, 'service': service_name}
+                        for image in res.get('end_of_life_images') or []
+                    )
                     if not res['image_scan']['success']:
                         all_success = False
                         failed_services.append({
@@ -777,6 +782,10 @@ class ComposeOrchestrator:
                         res = service_scanner.run_full_scan(severity, ignored_dockerfile_ids=ignored_df_ids)
                     else:
                         res = service_scanner.run_full_scan(severity)
+                    end_of_life_images.extend(
+                        {**image, 'service': service_name}
+                        for image in res.get('end_of_life_images') or []
+                    )
                     if not res['dockerfile_scan']['success'] or not res['image_scan']['success']:
                         all_success = False
 
@@ -841,6 +850,7 @@ class ComposeOrchestrator:
             'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             'image_name': "Multiple Services",
             'missing_dockerfiles': missing_dockerfiles,
+            'end_of_life_images': end_of_life_images,
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
