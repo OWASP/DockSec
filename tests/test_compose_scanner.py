@@ -209,6 +209,26 @@ def test_port_rule_checks_published_port_ranges(tmp_path, port, expected_ports):
 
 
 @pytest.mark.parametrize(
+    ("port", "expected_finding"),
+    [
+        ("127.0.0.2:5432:5432", False),
+        ("[0:0:0:0:0:0:0:1]:5432:5432", False),
+        ({"target": 5432, "published": 5432, "host_ip": "127.0.0.2"}, False),
+        ("[::]:5432:5432", True),
+        ("128.0.0.1:5432:5432", True),
+        ("999.999.999.999:5432:5432", True),
+    ],
+)
+def test_port_rule_loopback_addresses(tmp_path, port, expected_finding):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  db:\n    image: postgres:16\n    ports: {json.dumps([port])}\n")
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    rule_ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-port-bound-all-interfaces" in rule_ids) is expected_finding
+
+
+@pytest.mark.parametrize(
     ("setting", "expected_finding"),
     [
         ("cpus: 0.5", False),
