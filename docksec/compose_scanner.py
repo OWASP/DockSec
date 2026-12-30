@@ -11,6 +11,7 @@ except ImportError:
 from docksec.chains import (
     SENSITIVE_SERVICE_PORTS,
     _is_root_user,
+    _is_sensitive_host_path,
     _is_true,
     _mounts_docker_socket,
     _normalize_posix_path,
@@ -286,13 +287,16 @@ class ComposeScanner:
         volumes = config.get('volumes', [])
         if not isinstance(volumes, list):
             return
-        sensitive = {'/', '/etc', '/root', '/run', '/var/run', '/proc', '/sys'}
         for vol in volumes:
+            # Docker socket mounts sit under /run and are reported by
+            # compose-docker-socket-mount.
+            if _mounts_docker_socket(vol):
+                continue
             source, _ = _parse_volume(vol) or ('', False)
             if not source.startswith('/'):
                 continue
             path = _normalize_posix_path(source)
-            if path in sensitive:
+            if _is_sensitive_host_path(path):
                 self._add_finding(
                     "compose-sensitive-host-mount", Severity.CRITICAL, "Sensitive Host Mount",
                     f"Bind mount of sensitive host directory: {path}.",

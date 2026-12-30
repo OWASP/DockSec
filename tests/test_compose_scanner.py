@@ -693,6 +693,9 @@ def _rule_ids(tmp_path, service_yaml):
     ("{type: bind, source: /, target: /host}", "compose-sensitive-host-mount"),
     ("{type: bind, source: /etc, target: /e, read_only: true}", "compose-sensitive-host-mount"),
     ("/etc/:/e", "compose-sensitive-host-mount"),
+    ("/etc/passwd:/host-passwd:ro", "compose-sensitive-host-mount"),
+    ("{type: bind, source: /etc/passwd, target: /host-passwd}", "compose-sensitive-host-mount"),
+    ("/root/.ssh/id_rsa:/key:ro", "compose-sensitive-host-mount"),
     ("/run:/r", "compose-sensitive-host-mount"),
     ("{type: bind, source: /run/, target: /r}", "compose-sensitive-host-mount"),
     ("/var/run/docker.sock:/s", "compose-docker-socket-mount"),
@@ -718,6 +721,7 @@ def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
     "/etc",
     "./etc:/etc",
     "/srv/data:/data",
+    "/srv/etc:/etc",
     "/srv/run:/r",
     "{type: bind, source: /etcetera, target: /e}",
     "{type: bind, source: /running, target: /r}",
@@ -725,6 +729,12 @@ def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
 def test_other_mounts_are_not_sensitive_host_mounts(tmp_path, volume):
     ids = _rule_ids(tmp_path, f"{{image: 'app:1', volumes: [{volume}]}}")
     assert not [i for i in ids if i.endswith("-mount")]
+
+
+def test_docker_socket_mount_emits_only_the_socket_rule(tmp_path):
+    ids = _rule_ids(tmp_path, "{image: 'app:1', volumes: ['/var/run/docker.sock:/s']}")
+    mounts = [i for i in ids if i.endswith("-mount")]
+    assert mounts == ["compose-docker-socket-mount"]
 
 
 @pytest.mark.parametrize("setting, rule_id", [
