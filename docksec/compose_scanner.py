@@ -9,6 +9,7 @@ except ImportError:
     raise ImportError("ruamel.yaml is required for compose scanning. Install with: pip install ruamel.yaml")
 
 from docksec.chains import (
+    PASSWORD_SWITCHES,
     SENSITIVE_SERVICE_PORTS,
     _mounts_docker_socket,
     _normalize_posix_path,
@@ -331,7 +332,7 @@ class ComposeScanner:
 
     def _is_secret_key(self, key: str) -> bool:
         key = str(key).lower()
-        if key.endswith(self._SECRET_INDIRECTION_SUFFIXES):
+        if key.endswith(self._SECRET_INDIRECTION_SUFFIXES) or key in PASSWORD_SWITCHES:
             return False
         return any(s in key for s in ['password', 'secret', 'token', 'api_key', 'private_key', 'private-key'])
 

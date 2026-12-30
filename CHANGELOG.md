@@ -24,6 +24,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **`MYSQL_RANDOM_ROOT_PASSWORD: "yes"` is no longer reported as a plaintext
+  secret.** This switch of the official MySQL and MariaDB images asks for a
+  generated root password, but its value was read as the password. That gave a
+  HIGH finding, capped the score at 20 and could add a CRITICAL exploit chain. (#610)
+
 - **A Compose scan now finds the Docker socket however its path is written.** A
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
   socket, but neither the rule nor the exploit chain reported it. (#562)

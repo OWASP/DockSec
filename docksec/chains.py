@@ -54,6 +54,11 @@ UNAUTHENTICATED_SERVICE_PORTS = {6006, 7860, 8265, 8888, 11434}
 CREDENTIAL_KEY_HINTS = ("password", "passwd", "secret", "token", "api_key",
                         "apikey", "access_key", "private_key", "auth")
 
+# Switches of the official MySQL and MariaDB images. Their value is "yes" or "1":
+# it asks for a generated or expiring root password and is not one itself.
+PASSWORD_SWITCHES = {"mysql_random_root_password", "mariadb_random_root_password",
+                     "mysql_onetime_password"}
+
 LOCAL_ADDRESSES = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -116,7 +121,7 @@ def _environment_pairs(config: Dict) -> List[Tuple[str, str]]:
 def _is_credential_key(key: str) -> bool:
     """A key that names a credential, and not the path to one."""
     lowered = key.lower()
-    if lowered.endswith(("_file", "_path", "_filepath")):
+    if lowered.endswith(("_file", "_path", "_filepath")) or lowered in PASSWORD_SWITCHES:
         return False
     return any(hint in lowered for hint in CREDENTIAL_KEY_HINTS)
 
