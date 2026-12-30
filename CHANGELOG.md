@@ -42,6 +42,14 @@ All notable changes to DockSec are documented in this file.
   `ENV KEY` with its value on the next line. References such as `$TOKEN` and
   `$(cat /run/secrets/token)` stay visible. (#568)
 
+- **Compose and Dockerfile secrets with `key=val` inside the value are now fully
+  masked before the AI pass.** Redaction left part of a secret in the text sent
+  to the LLM provider when a quoted value held an escaped quote or a trailing
+  backslash, when a YAML value contained an inner `key=val`, or when a
+  `KEY=value` secret sat in a trailing YAML comment on a redacted line. The
+  whole value is now masked in these cases, and plain comments are left
+  unchanged. (#649)
+
 ### Fixed
 
 - **Exploit chains stay on screen when the AI pass reports none.** A Compose scan
@@ -285,6 +293,55 @@ All notable changes to DockSec are documented in this file.
   published range.** The rule fired for a single sensitive published port but
   missed the same port written as a range, in both short and long syntax. A
   range bound to loopback is still exempt. (#618)
+
+- **Exploit chains now catch sensitive ports inside a published range.** Chain
+  detection missed a sensitive port written as a range, in both short and long
+  syntax, because the range could not be parsed. A range bound to loopback is
+  still exempt. (#627)
+
+- **`--audit-log` no longer redacts known DockSec identifiers and standard
+  filenames.** Rule IDs such as `compose-missing-healthcheck` and
+  `dockerfile-ai-baked-credential`, completeness gap codes such as
+  `COMPOSE_SERVICE_SCAN_FAILED`, and names such as
+  `docker-compose.production.yml` or `Dockerfile.production.linux` were written
+  as `[REDACTED-BY-DOCKSEC]`. They now appear as they are, while long or
+  passphrase-like strings, including in a filename suffix, are still redacted.
+  (#623)
+
+- **SARIF rules now keep the highest severity when a finding ID appears more
+  than once.** The rule was built from the first finding with that ID, so a
+  later, more severe finding (for example in a multi-stage Dockerfile or a
+  multi-target scan) left the rule with the lower `level` and
+  `security-severity`. A KEV tag on only a later occurrence was also missed. The
+  rule now takes the highest severity and its level, and carries the KEV tag if
+  any occurrence is known exploited. Per-result levels and properties are
+  unchanged. (#634)
+
+- **The `chain-lateral-to-datastore` exploit chain no longer lists
+  `compose-no-network-segmentation` when a service sets `networks`.** The chain
+  always included that finding, but the Compose scanner only reports it when no
+  service sets a `networks` key, so the chain pointed to a finding that was not
+  in the results. The finding is now attached only when no service sets
+  `networks`. (#646)
+
+- **Dockerfiles with valid POSIX and BuildKit heredoc forms no longer raise a
+  `DockerfileError`.** Backslash-escaped delimiters such as `<<\EOF`, delimiters
+  followed by a redirection or operator such as `<<EOF>/tmp/a`, arithmetic
+  shifts such as `$(( 1<<8 ))` and `<<EOF` inside an inline `#` comment were
+  misread as heredocs. This disrupted EOL detection, `--verify-images`, scoring,
+  `--fix` and remediation suggestions for those files. (#637)
+
+- **The Compose scanner now reports mounts of sensitive host subpaths.** A bind
+  mount such as `/etc/passwd:/host-passwd:ro` or `/root/.ssh/id_rsa:/key:ro`, in
+  short or long syntax, did not trigger `compose-sensitive-host-mount`, although
+  `chain-exposed-host-mount` already treated it as sensitive. The rule now uses
+  the same path check. A Docker socket mount is still reported only by
+  `compose-docker-socket-mount`. (#650)
+
+- **The Compose rule `compose-plaintext-secret-env` now flags `PASSWD`, `APIKEY`
+  and `ACCESS_KEY` environment keys.** These keys were treated as credentials by
+  exploit chain detection but gave no plaintext secret finding. Keys ending in
+  `_FILE` or `_PATH` and `${VAR}` references are still not flagged. (#654)
 
 ### Added
 
