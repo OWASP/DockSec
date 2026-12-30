@@ -4,6 +4,12 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- **Empty Dockerfiles no longer receive a perfect security score.** Files with
+  only whitespace or comments now produce a HIGH `DOCKERFILE_EMPTY` finding,
+  included in scoring and `--fail-on`.
+
 ### Security
 
 - **A compromised scanner release is refused.** Trivy 0.69.4, 0.69.5 and 0.69.6

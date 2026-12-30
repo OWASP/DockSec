@@ -33,6 +33,7 @@ logger = get_custom_logger(__name__)
 #      Dockerfile on an end-of-life base scores lower than before
 #   6: sensitive port exposure checks inspect every port on EXPOSE lines,
 #      including line continuations and /tcp or /udp suffixes
+#   7: empty/comment-only Dockerfiles receive a HIGH finding
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -40,7 +41,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 6
+SCORE_VERSION = 7
 
 
 class SecurityScoreCalculator:
@@ -158,6 +159,8 @@ class SecurityScoreCalculator:
         The compose orchestrator sets `skipped` based on whether any lint output
         accumulated, so a compose run with no buildable services reports
         skipped=True. A missing dockerfile_path means there was nothing to lint.
+        An empty/comment-only Dockerfile (DOCKERFILE_EMPTY) short-circuits
+        before Hadolint/Trivy run, so it was not linted either.
         """
         scan = results.get('dockerfile_scan', {})
         if scan.get('skipped'):
@@ -165,7 +168,13 @@ class SecurityScoreCalculator:
         path = results.get('dockerfile_path') or ''
         if not path or path.startswith('N/A'):
             return False
-        return True
+        if 'linted' in scan:
+            return bool(scan['linted'])
+        return not any(
+            f.get('VulnerabilityID') == 'DOCKERFILE_EMPTY'
+            for key in ('dockerfile_findings', 'json_data')
+            for f in (results.get(key) or [])
+        )
 
     @staticmethod
     def _calculate_dockerfile_score(results: Dict) -> float:
@@ -286,7 +295,7 @@ class SecurityScoreCalculator:
         if not dockerfile_path:
             return ''
         try:
-            with open(dockerfile_path, 'r', encoding='utf-8', errors='ignore') as fh:
+            with open(dockerfile_path, 'r', encoding='utf-8', errors='replace') as fh:
                 return fh.read()
         except (OSError, IOError) as e:
             logger.debug("Could not read Dockerfile for config scoring: %s", e)

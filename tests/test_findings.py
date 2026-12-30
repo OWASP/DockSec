@@ -18,9 +18,12 @@ from docksec.findings import (
     check_ai_dockerfile_content,
     deduplicate,
     deduplicate_ai_findings,
+    dockerfile_has_instructions,
+    empty_dockerfile_finding,
     parse_hadolint_json,
     parse_trivy_config_json,
     scan_ai_dockerfile_findings,
+    scan_dockerfile_findings,
     summarize,
 )
 from docksec.remediation import build_plan
@@ -226,6 +229,82 @@ class TestSummary(unittest.TestCase):
         self.assertIn("CRITICAL: 1", text)
         self.assertIn("HIGH: 2", text)
 
+
+
+class TestEmptyDockerfile(unittest.TestCase):
+    def test_empty_and_comment_only_dockerfiles_have_no_instructions(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            for name, content in (
+                ("empty", ""),
+                ("whitespace", " \n\t\n"),
+                ("comments", "# syntax=docker/dockerfile:1\n"
+                 "\n# no instructions\n"),
+            ):
+                path = Path(directory) / name
+                path.write_text(content)
+                self.assertFalse(dockerfile_has_instructions(str(path)))
+
+    def test_dockerfile_with_an_instruction_is_scannable(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Dockerfile"
+            path.write_text("# comment\nFROM alpine:3.20\n")
+            self.assertTrue(dockerfile_has_instructions(str(path)))
+
+    def test_unreadable_dockerfile_is_left_for_scanners_to_report(self):
+        from unittest.mock import patch
+
+        with patch(
+            "builtins.open", side_effect=PermissionError("read denied")
+        ):
+            self.assertTrue(dockerfile_has_instructions("Dockerfile"))
+
+    def test_non_utf8_bytes_are_not_misclassified_as_empty(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            invalid_only = Path(directory) / "Dockerfile.invalid"
+            invalid_only.write_bytes(b"\xff\xfe")
+            self.assertTrue(dockerfile_has_instructions(str(invalid_only)))
+
+            comment_with_invalid = Path(directory) / "Dockerfile.comment"
+            comment_with_invalid.write_bytes(b"# \xff\xfe\n")
+            self.assertFalse(dockerfile_has_instructions(str(comment_with_invalid)))
+
+    def test_scan_reports_a_structured_finding_without_running_tools(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Dockerfile"
+            path.write_text("")
+            with patch("docksec.findings.run_hadolint") as hadolint, patch(
+                "docksec.findings.run_trivy_config"
+            ) as trivy:
+                findings, errors = scan_dockerfile_findings(str(path))
+
+            hadolint.assert_not_called()
+            trivy.assert_not_called()
+            self.assertEqual(errors, [])
+            self.assertEqual(len(findings), 1)
+            self.assertEqual(
+                findings[0]["VulnerabilityID"], "DOCKERFILE_EMPTY"
+            )
+            self.assertEqual(findings[0]["Severity"], "HIGH")
+
+    def test_empty_finding_uses_the_shared_finding_shape(self):
+        finding = empty_dockerfile_finding("Dockerfile")
+        for key in (
+            "VulnerabilityID", "Severity", "Title", "Target", "PkgName"
+        ):
+            self.assertIn(key, finding)
 
 class TestAIDockerfileChecks(unittest.TestCase):
     """Tests for static AI model serving Dockerfile checks."""
