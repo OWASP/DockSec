@@ -48,14 +48,21 @@ _URL_CREDENTIALS = re.compile(
     r"(?P<prefix>[a-zA-Z][a-zA-Z0-9+.-]*://[^:@/\s]*:)(?P<pw>[^@/\s]+)(?P<at>@)"
 )
 
+# A complete YAML quoted string, with \" or '' for a quote inside it.
+_QUOTED = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')"""
+
 # KEY=value pairs (Dockerfile ENV/ARG, compose list-style environment, .env
 # lines). Values may be quoted; interpolations like ${VAR} are left alone.
 _ASSIGN_EQ = re.compile(
+    rf"(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)=(?P<val>{_QUOTED}|[^\s]+)"
+)
+# Fallback when a literal trailing backslash (e.g. "C:\app\") makes \" pair
+# across a subsequent KEY=" assignment.
+_ASSIGN_EQ_SIMPLE = re.compile(
     r"(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)=(?P<val>\"[^\"]*\"|'[^']*'|[^\s]+)"
 )
-
-# A complete YAML quoted string, with \" or '' for a quote inside it.
-_QUOTED = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')"""
+_ESCAPED_QUOTE_WS = re.compile(r'(?<!\\)(?:\\\\)*\\"(?:\s+|[;|&])')
+_ASSIGN_KEY = re.compile(r"(?<![A-Za-z0-9_.-])(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)=")
 
 # YAML mapping style: KEY: value (compose dict-style environment). The key may
 # be quoted. In YAML, a "#" starts a comment only after whitespace and outside
@@ -253,9 +260,37 @@ def redact_content(content: str) -> Tuple[str, int]:
 
     content = _ENV_SPACE.sub(_sub_env_space, content)
 
+    def _swallows_secret_assign(val: str) -> bool:
+        if '\\"' not in val:
+            return False
+        hit = _ESCAPED_QUOTE_WS.search(val)
+        return hit is not None and any(
+            _SECRET_KEY.search(k.group("key"))
+            for k in _ASSIGN_KEY.finditer(val, hit.end())
+        )
+
+    def _sub_eq_in_line(text: str) -> str:
+        # Single cursor pass: if an escape-aware quote match swallows a later
+        # secret assignment (e.g. C:\app\" API_KEY=...), fall back to
+        # _ASSIGN_EQ_SIMPLE for that match only so other escaped-quote secrets
+        # on the same line keep their full redaction.
+        parts = []
+        pos = 0
+        while m := _ASSIGN_EQ.search(text, pos):
+            parts.append(text[pos : m.start()])
+            if _swallows_secret_assign(m.group("val")):
+                simple = _ASSIGN_EQ_SIMPLE.match(text, m.start())
+                if simple:
+                    parts.append(_sub_eq(simple))
+                    pos = simple.end()
+                    continue
+            parts.append(_sub_eq(m))
+            pos = m.end()
+        parts.append(text[pos:])
+        return "".join(parts)
+
     lines = []
     for line in content.split("\n"):
-        original = line
         m = _ASSIGN_LIST_ITEM.match(line)
         if (
             m
@@ -264,26 +299,27 @@ def redact_content(content: str) -> Tuple[str, int]:
         ):
             count += 1
             quote = m.group("quote")
+            comment = _sub_eq_in_line(m.group("comment") or "")
             line = (
                 f"{m.group('lead')}{quote}{m.group('key')}={REDACTED}{quote}"
-                f"{m.group('comment') or ''}"
+                f"{comment}"
             )
         else:
-            line = _ASSIGN_EQ.sub(_sub_eq, line)
-
-        if line == original:
-            m = _ASSIGN_COLON.match(line)
+            colon_m = _ASSIGN_COLON.match(line)
             if (
-                m
-                and _SECRET_KEY.search(m.group("key"))
-                and not _is_placeholder(m.group("val") or m.group("rest"))
+                colon_m
+                and _SECRET_KEY.search(colon_m.group("key"))
+                and not _is_placeholder(colon_m.group("val") or colon_m.group("rest"))
             ):
                 count += 1
-                quote = m.group("quote")
+                quote = colon_m.group("quote")
+                comment = _sub_eq_in_line(colon_m.group("comment") or "")
                 line = (
-                    f"{m.group('lead')}{quote}{m.group('key')}{quote}: {REDACTED}"
-                    f"{m.group('comment') or ''}"
+                    f"{colon_m.group('lead')}{quote}{colon_m.group('key')}{quote}: {REDACTED}"
+                    f"{comment}"
                 )
+            else:
+                line = _sub_eq_in_line(line)
 
         # Passwords embedded in URL userinfo (scheme://user:password@host).
         def _sub_url(match: re.Match) -> str:

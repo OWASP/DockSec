@@ -263,3 +263,124 @@ def test_redacts_secrets_in_command_arguments(line, expected):
 )
 def test_leaves_command_arguments_without_a_literal_secret_alone(line):
     assert redact_content(f"{line}\nUSER app\n") == (f"{line}\nUSER app\n", 0)
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        (
+            'api_key: "REAL_SECRET_VALUE token=v2"',
+            f"api_key: {REDACTED}",
+        ),
+        (
+            'password: "s3cr3t;pwd=dummy"',
+            f"password: {REDACTED}",
+        ),
+        (
+            'token: "https://example.com/?auth=1&sig=REAL_SECRET"',
+            f"token: {REDACTED}",
+        ),
+        (
+            'api_key: "REAL_SECRET_VALUE token=v2" # dev',
+            f"api_key: {REDACTED} # dev",
+        ),
+    ],
+)
+def test_redacts_whole_yaml_value_containing_equals(line, expected):
+    """An inner key=val match must not skip redacting the full YAML mapping value."""
+    assert redact_content(f"      {line}\n") == (f"      {expected}\n", 1)
+
+
+def test_still_redacts_secret_flag_on_non_secret_yaml_key():
+    line = "      command: app --password=hunter2\n"
+    assert redact_content(line) == (f"      command: app --password={REDACTED}\n", 1)
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        (
+            r'ENV API_KEY="foo \"REAL_SECRET_TAIL\""',
+            f"ENV API_KEY={REDACTED}",
+        ),
+        (
+            "ENV API_KEY='it''s REAL_SECRET_TAIL'",
+            f"ENV API_KEY={REDACTED}",
+        ),
+    ],
+)
+def test_redacts_escaped_quotes_in_eq_assignment(line, expected):
+    """Escaped quotes inside a quoted KEY=value must not truncate redaction."""
+    assert redact_content(f"{line}\n") == (f"{expected}\n", 1)
+
+
+@pytest.mark.parametrize(
+    "line, expected, expected_count",
+    [
+        (
+            '      password: "s3cr3t" # old_password=old_s3cr3t',
+            f"      password: {REDACTED} # old_password={REDACTED}",
+            2,
+        ),
+        (
+            "      - DB_PASSWORD=first # backup_password=second",
+            f"      - DB_PASSWORD={REDACTED} # backup_password={REDACTED}",
+            2,
+        ),
+    ],
+)
+def test_redacts_secret_eq_in_trailing_comment(line, expected, expected_count):
+    """A second KEY=value secret in a trailing YAML comment must still be masked."""
+    assert redact_content(f"{line}\n") == (f"{expected}\n", expected_count)
+
+
+@pytest.mark.parametrize(
+    "line, expected, expected_count",
+    [
+        (
+            'ENV APP_DIR="C:\\app\\" API_KEY="REAL_SECRET"',
+            f'ENV APP_DIR="C:\\app\\" API_KEY={REDACTED}',
+            1,
+        ),
+        (
+            'ENV API_KEY="foo\\" TOKEN="bar"',
+            f"ENV API_KEY={REDACTED} TOKEN={REDACTED}",
+            2,
+        ),
+        (
+            'ENV APP_DIR="C:\\app\\" API_KEY=REAL_SECRET FOO="bar"',
+            f'ENV APP_DIR="C:\\app\\" API_KEY={REDACTED} FOO="bar"',
+            1,
+        ),
+        (
+            "ENV WIN=\"C:\\dir\\\" API_KEY='REAL_SECRET' LABEL=\"v1\"",
+            f'ENV WIN="C:\\dir\\" API_KEY={REDACTED} LABEL="v1"',
+            1,
+        ),
+        (
+            '      password: "s3cr3t" # old_dir="C:\\a\\" api_key=REAL_SECRET note="ok"',
+            f'      password: {REDACTED} # old_dir="C:\\a\\" api_key={REDACTED} note="ok"',
+            2,
+        ),
+        (
+            'ENV API_KEY="part1 \\"REAL_SECRET\\"" APP_DIR="C:\\app\\" TOKEN="bar"',
+            f'ENV API_KEY={REDACTED} APP_DIR="C:\\app\\" TOKEN={REDACTED}',
+            2,
+        ),
+        (
+            'ENV APP_DIR="C:\\app\\" FOO=1 API_KEY=REAL_SECRET BAR="baz"',
+            f'ENV APP_DIR="C:\\app\\" FOO=1 API_KEY={REDACTED} BAR="baz"',
+            1,
+        ),
+        (
+            'ENV APP_DIR="C:\\app\\";API_KEY="REAL_SECRET"',
+            f'ENV APP_DIR="C:\\app\\";API_KEY={REDACTED}',
+            1,
+        ),
+    ],
+)
+def test_redacts_secret_after_trailing_backslash_in_quotes(
+    line, expected, expected_count
+):
+    """A literal trailing backslash before a closing quote must not hide the next secret."""
+    assert redact_content(f"{line}\n") == (f"{expected}\n", expected_count)
