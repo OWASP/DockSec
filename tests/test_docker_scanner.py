@@ -626,6 +626,113 @@ class TestDockerSecurityScanner(unittest.TestCase):
         self.assertFalse(results['dockerfile_scan']['success'])
 
     @patch('docksec.docker_scanner.subprocess.run')
+    def test_run_image_only_scan_records_os_package_inventory(self, mock_run):
+        """The inventory flag from the Trivy report must land in
+        results['image_scan'] on the image-only path."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        distroless = {
+            "Metadata": {},
+            "Results": [{"Target": "app/binary", "Class": "lang-pkgs"}],
+        }
+        mock_run.side_effect = [
+            Mock(returncode=0, stdout="Trivy output", stderr=""),  # scan_image
+            Mock(returncode=0, stdout=json.dumps(distroless), stderr=""),
+        ]
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = False
+
+        results = scanner.run_image_only_scan()
+        self.assertIs(results['image_scan']['os_package_inventory'], False)
+
+    @patch('docksec.findings.scan_dockerfile_findings')
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_run_full_scan_records_os_package_inventory(
+        self, mock_run, mock_image, mock_findings
+    ):
+        """The inventory flag must land in results['image_scan'] on the
+        full-scan path too (scan_image_json itself is not mocked here)."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_findings.return_value = ([], [])
+        mock_image.return_value = (True, "output")
+        slim = {
+            "Metadata": {"OS": {"Family": "debian"}},
+            "Results": [{"Target": "test (debian)", "Class": "os-pkgs"}],
+        }
+        mock_run.return_value = Mock(
+            returncode=0, stdout=json.dumps(slim), stderr=""
+        )
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = "Dockerfile"
+        scanner.use_cache = False
+
+        results = scanner.run_full_scan()
+        self.assertIs(results['image_scan']['os_package_inventory'], True)
+
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_empty_stdout_is_unknown_and_never_leaks_stale_flag(self, mock_run):
+        """Empty Trivy stdout is explicitly unknown (None), does not
+        mark a clean scan incomplete, and must not inherit a previous
+        scan's flag."""
+        from docksec import completeness as completeness_mod
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_run.side_effect = [
+            Mock(returncode=0, stdout="Trivy output", stderr=""),  # scan_image
+            Mock(returncode=0, stdout="", stderr=""),  # scan_image_json
+        ]
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = False
+        scanner._os_package_inventory = True  # stale value from a prior scan
+
+        results = scanner.run_image_only_scan()
+        self.assertIn('os_package_inventory', results['image_scan'])
+        self.assertIsNone(results['image_scan']['os_package_inventory'])
+
+        record = completeness_mod.build(results)
+        self.assertNotIn(
+            "NO_OS_PACKAGE_INVENTORY",
+            [gap["code"] for gap in record.gaps],
+        )
+        self.assertTrue(record.is_complete)
+
+    @patch(
+        'docksec.docker_scanner.DockerSecurityScanner.scan_image_json'
+    )
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
+    def test_image_only_scan_keeps_flag_when_json_pass_fails(
+        self, mock_image, mock_json
+    ):
+        """A confirmed inventory flag must survive a JSON pass that
+        fails after parsing the report, on the image-only path."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_image.return_value = (True, "output")
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = False
+
+        def failing_json(severity="CRITICAL,HIGH"):
+            scanner._os_package_inventory = False
+            return False, None
+
+        mock_json.side_effect = failing_json
+        results = scanner.run_image_only_scan()
+        self.assertIs(results['image_scan']['os_package_inventory'], False)
+
+    @patch('docksec.docker_scanner.subprocess.run')
     def test_advanced_scan_success(self, mock_run):
         """Test successful advanced scan."""
         from docksec.docker_scanner import DockerSecurityScanner

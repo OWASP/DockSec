@@ -7,6 +7,7 @@ from typing import List, Tuple, Dict, Optional
 from datetime import datetime
 import re
 from pathlib import Path
+from docksec import completeness as completeness_mod
 from docksec import output as ui  # aliased; a local var named `output` is used below
 from docksec.config import RESULTS_DIR
 from docksec.errors import CompromisedScannerError  # re-exported for callers of this module
@@ -365,6 +366,9 @@ class DockerSecurityScanner:
         # image scan calls and SBOM generation below.
         self.offline = offline
         self.analysis_score = None  # Initialize to avoid AttributeError when accessed before calculation
+        # None = unknown until a Trivy JSON report is parsed; reset on
+        # every scan_image_json call so scans never inherit stale state.
+        self._os_package_inventory = None
         
         # Scoring is deterministic. It used to ask a model to "Score Docker
         # security 1-100" from a count summary, which meant two runs over
@@ -548,6 +552,11 @@ class DockerSecurityScanner:
         else:
             # Findings only come from this run, so without it nothing was checked.
             results['image_scan']['success'] = False
+        # Recorded even when the JSON pass failed after parsing the
+        # report, so a confirmed flag is never lost on this path.
+        results['image_scan']['os_package_inventory'] = getattr(
+            self, '_os_package_inventory', None
+        )
 
         # Cache results, but never a failed scan: the next run has to try again.
         if self.use_cache and results['image_scan']['success']:
@@ -761,6 +770,10 @@ class DockerSecurityScanner:
         
         # Validate severity input
         severity = self._validate_severity(severity)
+        # Unknown until this scan's report is parsed. Resetting here keeps
+        # an early return or failure from leaking a previous scan's value
+        # into this scan's results.
+        self._os_package_inventory = None
         logger.info(f"Starting Trivy JSON scan for image: {self.image_name}")
         
         try:
@@ -811,9 +824,20 @@ class DockerSecurityScanner:
                 return False, None
             
             if not result.stdout:
+                # No report to evaluate: inventory stays explicitly
+                # unknown (None). Completeness only reports a
+                # confirmed absence, so this alone does not mark an
+                # otherwise clean scan incomplete.
+                self._os_package_inventory = None
                 return True, []
 
             response = json.loads(result.stdout)
+            # Recorded for the completeness record: a distroless/scratch
+            # image can scan "clean" simply because Trivy found no OS
+            # package inventory to check.
+            self._os_package_inventory = completeness_mod.has_os_package_inventory(
+                response
+            )
             filtered_results = self._filter_scan_results(response)
             
             # Print compact summary
@@ -1090,6 +1114,11 @@ class DockerSecurityScanner:
             else:
                 results['image_scan']['success'] = False
                 scan_status = False
+            # Recorded even when the JSON pass failed after parsing
+            # the report, so a confirmed flag is never lost.
+            results['image_scan']['os_package_inventory'] = getattr(
+                self, '_os_package_inventory', None
+            )
 
             # Cache results, but never a failed scan: the next run has to try again.
             if (self.use_cache and results['image_scan']['success']

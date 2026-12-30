@@ -4,6 +4,7 @@ Together these turn "here is a severity table" into "here is what to run, and
 here is what I could not check".
 """
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -69,6 +70,23 @@ class TestFixedVersionSelection(unittest.TestCase):
             with self.subTest(higher=higher):
                 self.assertEqual(_best_fixed_version(f"{lower}, {higher}"), higher)
                 self.assertEqual(_best_fixed_version(f"{higher}, {lower}"), higher)
+
+    def test_a_stable_version_is_preferred_to_a_pre_release(self):
+        for fixed, expected in (
+            ("4.19.2, 5.0.0-beta.3", "4.19.2"),
+            ("8.5.99, 9.0.86, 10.1.19, 11.0.0-M17", "10.1.19"),
+            ("16.0.10, 16.1.0-canary.19", "16.0.10"),
+            ("1.9.5, 2.0.0rc1", "1.9.5"),
+            ("1.9.5, 2.0.0b1", "1.9.5"),
+            ("5.0.0-beta.3, 5.0.0", "5.0.0"),
+            # Letters that don't mark a pre-release.
+            ("1.1.1a, 1.1.1b", "1.1.1b"),
+            ("4.1.99.Final, 4.1.100.Final", "4.1.100.Final"),
+            # Nothing stable to choose.
+            ("5.0.0-alpha.8, 5.0.0-beta.3", "5.0.0-beta.3"),
+        ):
+            with self.subTest(fixed=fixed):
+                self.assertEqual(_best_fixed_version(fixed), expected)
 
 
 class TestUpgradeCommands(unittest.TestCase):
@@ -141,6 +159,16 @@ class TestFixPlan(unittest.TestCase):
             self.assertEqual(
                 command, "apt-get install --only-upgrade -y curl=7.88.1-10+deb12u15"
             )
+
+    def test_a_release_ranks_above_its_own_pre_release(self):
+        """The beta that fixes one finding must not hide that another needs 5.0.0."""
+        findings = [
+            _vuln("express", "4.17.0", "5.0.0-beta.3", vuln_id="CVE-A", target="Node.js"),
+            _vuln("express", "4.17.0", "5.0.0", vuln_id="CVE-B", target="Node.js"),
+        ]
+        for order in (findings, findings[::-1]):
+            command = build_plan(order).package_upgrades[0]["command"]
+            self.assertEqual(command, "npm install express@5.0.0")
 
     def test_compose_images_keep_their_own_fix_commands(self):
         """Two images with BusyBox on different Alpine releases were folded into
@@ -520,6 +548,109 @@ class TestSuggestBaseImagePin(unittest.TestCase):
 
     def test_unclosed_heredoc_returns_none(self):
         self.assertIsNone(self._suggest("FROM python:3.12\nRUN <<EOF\nhello\n"))
+
+
+class TestOsPackageInventory(unittest.TestCase):
+    """A distroless/scratch image scans "clean" because Trivy finds no OS
+    package inventory to check; the report must say so instead of
+    presenting an unqualified clean result."""
+
+    def _fixture(self, name):
+        path = Path(__file__).parent / "fixtures" / name
+        return json.loads(path.read_text())
+
+    def test_distroless_fixture_has_no_os_package_inventory(self):
+        report = self._fixture("trivy_distroless_static.json")
+        self.assertFalse(completeness_mod.has_os_package_inventory(report))
+
+    def test_python_slim_fixture_has_os_package_inventory(self):
+        report = self._fixture("trivy_python_slim.json")
+        self.assertTrue(completeness_mod.has_os_package_inventory(report))
+
+    def test_known_os_family_counts_even_without_results(self):
+        # A clean image may produce no Results at all; the detected OS
+        # family still proves the inventory was readable.
+        report = {"Metadata": {"OS": {"Family": "alpine"}}, "Results": None}
+        self.assertTrue(completeness_mod.has_os_package_inventory(report))
+
+    def test_missing_inventory_is_a_detection_gap(self):
+        results = {
+            "json_data": [],
+            "image_scan": {
+                "skipped": False,
+                "success": True,
+                "os_package_inventory": False,
+            },
+        }
+        record = completeness_mod.build(results)
+        self.assertTrue(record.has_detection_gap)
+        self.assertIn(
+            "NO_OS_PACKAGE_INVENTORY", [gap["code"] for gap in record.gaps]
+        )
+        self.assertIn("distroless", " ".join(record.messages()))
+
+    def test_present_inventory_is_not_a_gap(self):
+        results = {
+            "json_data": [],
+            "image_scan": {
+                "skipped": False,
+                "success": True,
+                "os_package_inventory": True,
+            },
+        }
+        self.assertTrue(completeness_mod.build(results).is_complete)
+
+    def test_explicit_unknown_inventory_is_not_a_gap(self):
+        # The scanner ran but could not determine the inventory state
+        # (e.g. Trivy returned empty stdout): an explicit None must
+        # not mark an otherwise clean scan incomplete on a guess.
+        results = {
+            "json_data": [],
+            "image_scan": {
+                "skipped": False,
+                "success": True,
+                "os_package_inventory": None,
+            },
+        }
+        self.assertTrue(completeness_mod.build(results).is_complete)
+
+    def test_false_flag_round_trips_through_cache(self):
+        # A cached distroless result must report the same gap on a rerun:
+        # ScanResultsCache stores the whole results dict (deepcopy + JSON),
+        # so os_package_inventory=False must survive a save/load cycle and
+        # still produce NO_OS_PACKAGE_INVENTORY from completeness.build.
+        from docksec.docker_scanner import ScanResultsCache
+
+        results = {
+            "json_data": [],
+            "image_scan": {
+                "skipped": False,
+                "success": True,
+                "os_package_inventory": False,
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            ScanResultsCache(tmp).set("sha256:distroless", results)
+            # Fresh instance: forces a reload from the JSON cache file.
+            cached = ScanResultsCache(tmp).get("sha256:distroless")
+        self.assertIsNotNone(cached)
+        cached_results = cached["results"]
+        self.assertIs(
+            cached_results["image_scan"]["os_package_inventory"], False
+        )
+        record = completeness_mod.build(cached_results)
+        self.assertIn(
+            "NO_OS_PACKAGE_INVENTORY", [gap["code"] for gap in record.gaps]
+        )
+
+    def test_unknown_inventory_state_is_not_a_gap(self):
+        # Older/cached results carry no flag; absence of evidence is not
+        # reported as a gap.
+        results = {
+            "json_data": [],
+            "image_scan": {"skipped": False, "success": True},
+        }
+        self.assertTrue(completeness_mod.build(results).is_complete)
 
 
 if __name__ == "__main__":
