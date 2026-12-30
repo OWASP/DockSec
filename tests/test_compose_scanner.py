@@ -1055,3 +1055,33 @@ def test_variable_default_image_is_scanned(tmp_path, mocker):
 
     assert results["failed_services"] == []
     assert scanner_class.call_args.kwargs["image_name"] == "postgres:16"
+
+
+@pytest.mark.parametrize(
+    "healthcheck, expected_finding",
+    [
+        ("", True),
+        ("    healthcheck:\n      disable: true\n", True),
+        ('    healthcheck:\n      test: ["NONE"]\n', True),
+        (
+            '    healthcheck:\n      test: ["CMD", "curl", "-f", "http://localhost"]\n',
+            False,
+        ),
+    ],
+)
+def test_missing_healthcheck_flags_inactive_healthchecks(
+    tmp_path, healthcheck, expected_finding
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    image: nginx:1.27\n"
+        f"{healthcheck}"
+    )
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+
+    finding_ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-missing-healthcheck" in finding_ids) is expected_finding
