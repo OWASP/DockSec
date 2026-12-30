@@ -49,12 +49,66 @@ _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
 # Anything outside it - embedded credentials, paths, KEY=value text, long
 # token-like strings - is replaced rather than recorded verbatim.
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-# Long alphanumeric runs (24+ once separators are stripped) look like
-# tokens, not rule IDs; see _is_token_like. CVE and rule IDs break
-# their runs up with '-' or are short (DS031, CVE-2026-0001).
 _MAX_FIELD_CHARS = 512
 _MAX_LIST_ITEMS = 1000
 _MAX_COUNT = 1_000_000_000
+
+# Canonical DockSec rule IDs and completeness gap codes that are safe to
+# record verbatim even when their alphanumeric length reaches the 24-char
+# token-redaction threshold. Using exact allowlists instead of relaxing
+# _is_token_like keeps separator-split passphrases and arbitrary basenames
+# redacted everywhere.
+_KNOWN_RULE_IDS = frozenset(
+    {
+        "compose-dangerous-capabilities",
+        "compose-disabled-security-opt",
+        "compose-docker-socket-mount",
+        "compose-env-file-secret-risk",
+        "compose-host-namespace",
+        "compose-host-network",
+        "compose-latest-or-untagged-image",
+        "compose-missing-healthcheck",
+        "compose-no-network-segmentation",
+        "compose-no-new-privileges",
+        "compose-no-non-root-user",
+        "compose-no-resource-limits",
+        "compose-plaintext-secret-env",
+        "compose-port-bound-all-interfaces",
+        "compose-privileged",
+        "compose-sensitive-host-mount",
+        "compose-writable-root-fs",
+        "dockerfile-ai-baked-credential",
+        "dockerfile-ai-pickle-model",
+        "dockerfile-ai-unverified-model-download",
+        "docksec-eol-base",
+        "image-unexpected-signer",
+        "image-unsigned",
+    }
+)
+
+_KNOWN_GAP_CODES = frozenset(
+    {
+        "COMPOSE_DOCKERFILE_NOT_FOUND",
+        "COMPOSE_INCLUDE_NOT_SCANNED",
+        "COMPOSE_SERVICE_SCAN_FAILED",
+        "DOCKERFILE_SCANNER_FAILED",
+        "EOL_LOOKUP_FAILED",
+        "EPSS_UNAVAILABLE",
+        "IMAGE_SCAN_FAILED",
+        "IMAGE_SIGNATURE_NOT_CHECKED",
+        "KEV_UNAVAILABLE",
+        "NO_FIXED_VERSION",
+        "NO_SEVERITY_RATING",
+        "SCAN_DID_NOT_COMPLETE",
+    }
+)
+
+_STANDARD_DOCKER_BASENAME = re.compile(
+    r"^(?:(?:docker-compose|compose)[._-](?P<compose>[A-Za-z0-9._-]+)\.ya?ml"
+    r"|dockerfile[._-](?P<dockerfile>[A-Za-z0-9._-]+)"
+    r"|(?P<prefix>[A-Za-z0-9._-]+)\.dockerfile)$",
+    re.IGNORECASE | re.ASCII,
+)
 
 
 def _bounded_text(value: Any, limit: int = _MAX_FIELD_CHARS) -> str:
@@ -89,6 +143,23 @@ def _is_token_like(text: str) -> bool:
     normalized = unicodedata.normalize("NFKC", text[:_MAX_FIELD_CHARS])
     compact = "".join(ch for ch in normalized if ch.isalnum())
     return len(compact) >= 24
+
+
+def _is_known_identifier(text: str) -> bool:
+    return text in _KNOWN_GAP_CODES or text.lower() in _KNOWN_RULE_IDS
+
+
+def _is_path_token_like(name: str) -> bool:
+    """Token check for basenames, excluding fixed Docker/Compose affixes."""
+    match = _STANDARD_DOCKER_BASENAME.match(name)
+    if match:
+        qualifier = (
+            match.group("compose")
+            or match.group("dockerfile")
+            or match.group("prefix")
+        )
+        return _is_token_like(qualifier)
+    return _is_token_like(name)
 
 
 def _bounded_list(values: Any) -> List[Any]:
@@ -253,7 +324,9 @@ def _sanitize_id(value: Any) -> str:
         # plausible-looking identifier.
         return REDACTED
     text = _bounded_text(value, 128)
-    if not _ID_PATTERN.match(text) or _is_token_like(text):
+    if not _ID_PATTERN.match(text):
+        return REDACTED
+    if not _is_known_identifier(text) and _is_token_like(text):
         return REDACTED
     if redact_content(text)[0] != text:
         return REDACTED
@@ -288,7 +361,7 @@ def _sanitize_path(value: Optional[str]) -> Optional[str]:
     if (
         not name
         or len(name) > _MAX_FIELD_CHARS
-        or _is_token_like(name)
+        or _is_path_token_like(name)
         # Percent-encoded names are an encoding, not a base name:
         # %61%62%63... decodes to text the token check never sees.
         or len(re.findall(r"%[0-9A-Fa-f]{2}", name)) >= 3

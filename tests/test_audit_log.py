@@ -1930,3 +1930,123 @@ def test_existing_audit_file_mode_is_respected(tmp_path):
     audit_path.chmod(0o640)
     audit_log.append_record(str(audit_path), {"exit_code": 0})
     assert audit_path.stat().st_mode & 0o777 == 0o640
+
+
+def test_legitimate_long_rule_ids_gap_codes_and_basenames_not_redacted():
+    rule_ids = [
+        "compose-missing-healthcheck",
+        "compose-docker-socket-mount",
+        "compose-dangerous-capabilities",
+        "compose-disabled-security-opt",
+        "compose-env-file-secret-risk",
+        "compose-latest-or-untagged-image",
+        "compose-no-network-segmentation",
+        "compose-plaintext-secret-env",
+        "compose-port-bound-all-interfaces",
+        "compose-sensitive-host-mount",
+        "dockerfile-ai-baked-credential",
+        "dockerfile-ai-unverified-model-download",
+    ]
+    gap_codes = [
+        "COMPOSE_SERVICE_SCAN_FAILED",
+        "COMPOSE_DOCKERFILE_NOT_FOUND",
+        "COMPOSE_INCLUDE_NOT_SCANNED",
+        "IMAGE_SIGNATURE_NOT_CHECKED",
+    ]
+    record = audit_log.build_record(
+        version="2026.12.29.1",
+        scan_mode="compose",
+        targets={
+            "dockerfile": "examples/dockerfile/Dockerfile.ai-serving-hardened",
+            "image": None,
+            "compose_file": "/srv/app/docker-compose.production.yml",
+        },
+        exit_code=3,
+        waivers={
+            "count": len(rule_ids),
+            "ids": rule_ids,
+            "configured_ids": rule_ids,
+            "ignore_file": "/srv/app/docker-compose.override.yml",
+        },
+        disabled_rules={
+            "count": len(rule_ids),
+            "ids": rule_ids,
+            "configured": rule_ids,
+        },
+        completeness={
+            "complete": False,
+            "has_detection_gap": True,
+            "has_remediation_gap": False,
+            "gaps": [
+                {"impact": "detection", "code": code, "message": "raw detail"}
+                for code in gap_codes
+            ],
+        },
+        fix={
+            "status": "applied",
+            "dry_run": False,
+            "files_edited": [
+                "Dockerfile.production.linux",
+                "production.linux.Dockerfile",
+                "examples/compose/docker-compose-insecure.yml",
+                "examples/dockerfile/Dockerfile.ai-serving-insecure",
+                "examples/dockerfile/Dockerfile.golang-multistage",
+            ],
+            "edits_applied": 5,
+            "rules": rule_ids,
+        },
+    )
+
+    assert record["targets"]["dockerfile"] == "Dockerfile.ai-serving-hardened"
+    assert record["targets"]["compose_file"] == "docker-compose.production.yml"
+    assert record["waivers"]["ids"] == rule_ids
+    assert record["waivers"]["configured_ids"] == rule_ids
+    assert record["waivers"]["ignore_file"] == "docker-compose.override.yml"
+    assert record["disabled_rules"]["ids"] == rule_ids
+    assert record["disabled_rules"]["configured"] == rule_ids
+    assert [g["code"] for g in record["completeness"]["gaps"]] == gap_codes
+    assert record["completeness"]["gaps"][0]["message"] == (
+        "One or more compose services could not be scanned."
+    )
+    assert record["fix"]["files_edited"] == [
+        "Dockerfile.production.linux",
+        "production.linux.Dockerfile",
+        "docker-compose-insecure.yml",
+        "Dockerfile.ai-serving-insecure",
+        "Dockerfile.golang-multistage",
+    ]
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "a" * 24,
+        "baresecretvalue1234567890",
+        "abcd1234-efgh5678-ijkl9012",
+        "550e8400-e29b-41d4-a716-446655440000",
+        "12345678-90123456-78901234",
+        "prefix-abcd1234567890efgh.yml",
+        "AbCdEfGh-IjKlMnOp-QrStUvWx",
+        "correct-horse-battery-staple",
+        "CORRECT-HORSE-BATTERY-STAPLE",
+        "abcdefgh-ijklmnop-qrstuvwx",
+        "alpha-bravo-charlie-delta-echo-7",
+        "compose-correct-horse-battery-staple",
+        "Dockerfile.correct-horse-battery-staple",
+        "docker-compose.alpha-bravo-charlie-delta-echo-7.yml",
+        "correct-horse-battery-staple.Dockerfile",
+        "compose-missing-health\u0441heck",
+    ],
+)
+def test_split_and_random_tokens_still_redacted(token):
+    record = audit_log.build_record(
+        version="2026.12.29.1",
+        scan_mode="full",
+        targets={"dockerfile": f"/srv/{token}", "image": None, "compose_file": None},
+        exit_code=0,
+        waivers={"ids": [token]},
+        fix={"status": "applied", "files_edited": [f"/srv/{token}"], "edits_applied": 1},
+    )
+    assert record["targets"]["dockerfile"] == REDACTED
+    assert record["waivers"]["ids"] == [REDACTED]
+    assert record["fix"]["files_edited"] == [REDACTED]
