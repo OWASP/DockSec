@@ -130,6 +130,18 @@ def test_product_identifiers_prefer_the_image_digest():
         "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27",
         "pkg:docker/nginx@1.27",
     ]
+    assert vex.product_identifiers("docker.io/nginx:1.27", None) == [
+        "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27",
+        "pkg:docker/nginx@1.27",
+    ]
+    assert vex.product_identifiers("index.docker.io/alpine", None) == [
+        "pkg:oci/alpine?repository_url=index.docker.io%2Flibrary%2Falpine",
+        "pkg:docker/alpine",
+    ]
+    assert vex.product_identifiers("registry-1.docker.io/nginx:1.27", None) == [
+        "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27",
+        "pkg:docker/nginx@1.27",
+    ]
     assert vex.product_identifiers("curlimages/curl:8.1.0", None) == [
         "pkg:oci/curl?repository_url=index.docker.io%2Fcurlimages%2Fcurl&tag=8.1.0",
         "pkg:docker/curlimages/curl@8.1.0",
@@ -171,6 +183,10 @@ def test_cli_export_vex_writes_the_document(monkeypatch, tmp_path):
     assert_valid_openvex(document)
     assert [s["vulnerability"]["name"] for s in document["statements"]] == ["CVE-2024-5555"]
     assert document["statements"][0]["justification"] == "vulnerable_code_not_in_execute_path"
+    assert document["statements"][0]["products"] == [
+        {"@id": "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27"},
+        {"@id": "pkg:docker/nginx@1.27"},
+    ]
     schema = json.loads(OPENVEX_SCHEMA.read_text(encoding="utf-8"))
     jsonschema.validate(document, schema)
 

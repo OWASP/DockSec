@@ -69,14 +69,20 @@ def _split_image_reference(ref: str) -> Tuple[str, str, str, Optional[str], Opti
     if "/" in repo_path:
         first, rest = repo_path.split("/", 1)
         if "." in first or ":" in first or first == "localhost":
-            registry = "index.docker.io" if first == "docker.io" else first
+            if first in ("docker.io", "index.docker.io", "registry-1.docker.io"):
+                registry = "index.docker.io"
+            else:
+                registry = first
             path = rest
         else:
             registry = "index.docker.io"
             path = repo_path
     else:
         registry = "index.docker.io"
-        path = f"library/{repo_path}"
+        path = repo_path
+
+    if registry == "index.docker.io" and "/" not in path:
+        path = f"library/{path}"
 
     name = path.rsplit("/", 1)[-1]
     return registry, path, name, tag, digest
