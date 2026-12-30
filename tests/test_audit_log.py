@@ -1946,7 +1946,7 @@ def test_long_rule_ids_gap_codes_and_standard_basenames_not_redacted():
         "compose-sensitive-host-mount",
         "dockerfile-ai-baked-credential",
         "dockerfile-ai-unverified-model-download",
-        "IMAGE_SIGNATURE_UNEXPECTED_SIGNER",
+        "image-unexpected-signer",
     ]
     gap_codes = [
         "COMPOSE_SERVICE_SCAN_FAILED",
@@ -2020,8 +2020,25 @@ def test_long_rule_ids_gap_codes_and_standard_basenames_not_redacted():
     )
 
 
-def test_segmented_tokens_and_mixed_case_secrets_still_redacted():
-    token_ids = [
+def test_all_documented_rule_ids_pass_audit_id_sanitizer():
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    rules_dir = os.path.join(repo_root, "docs", "rules")
+    documented_ids = sorted(
+        name[:-3]
+        for name in os.listdir(rules_dir)
+        if name.endswith(".md") and name != "README.md"
+    )
+    assert documented_ids
+    for rule_id in documented_ids:
+        assert audit_log._sanitize_id(rule_id) == rule_id
+
+
+def test_passphrase_and_token_secrets_still_redacted():
+    secret_ids = [
+        "correct-horse-battery-staple",
+        "hunter-two-long-password-here",
+        "my_database_root_password_value",
+        "SOME_LONG_UPPERCASE_SECRET_VALUE",
         "baresecretvalue1234567890abcdef",
         "prefix-abcdefghijklmnopqrstuvwxyz",
         "abcd1234-efgh5678-ijkl9012",
@@ -2031,18 +2048,41 @@ def test_segmented_tokens_and_mixed_case_secrets_still_redacted():
         "AbCdEfGh-IjKlMnOp-QrStUvWx",
         "aBcDeFgH-iJkLmNoP-qRsTuVwX",
     ]
+    secret_paths = [
+        "/srv/correct-horse-battery-staple.yml",
+        "/srv/Dockerfile.correct-horse-battery-staple",
+        "/srv/docker-compose.correct-horse-battery-staple.yml",
+        "/srv/AbCdEfGh-IjKlMnOp-QrStUvWx.yml",
+        "/srv/my-service-prod-1234567890abcdef.yml",
+    ]
     record = audit_log.build_record(
         version="2026.12.29.1",
         scan_mode="full",
         targets={
-            "dockerfile": "/srv/AbCdEfGh-IjKlMnOp-QrStUvWx.yml",
+            "dockerfile": secret_paths[1],
             "image": None,
-            "compose_file": "/srv/my-service-prod-1234567890abcdef.yml",
+            "compose_file": secret_paths[2],
         },
         exit_code=0,
-        waivers={"count": len(token_ids), "ids": token_ids},
+        waivers={
+            "count": len(secret_ids),
+            "ids": secret_ids,
+            "ignore_file": secret_paths[0],
+        },
+        fix={
+            "status": "applied",
+            "dry_run": False,
+            "files_edited": secret_paths,
+            "findings_before": 1,
+            "findings_after": 0,
+            "edits_applied": 1,
+            "rules": secret_ids,
+        },
     )
 
-    assert record["waivers"]["ids"] == [REDACTED] * len(token_ids)
+    assert record["waivers"]["ids"] == [REDACTED] * len(secret_ids)
+    assert record["waivers"]["ignore_file"] == REDACTED
     assert record["targets"]["dockerfile"] == REDACTED
     assert record["targets"]["compose_file"] == REDACTED
+    assert record["fix"]["files_edited"] == [REDACTED] * len(secret_paths)
+    assert record["fix"]["rules"] == [REDACTED] * len(secret_ids)

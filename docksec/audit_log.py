@@ -49,11 +49,9 @@ _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
 # Anything outside it - embedded credentials, paths, KEY=value text, long
 # token-like strings - is replaced rather than recorded verbatim.
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-# Long alphanumeric runs (24+ once separators are stripped) are checked
-# for token-like structure; see _is_token_like. Natural kebab-case,
-# snake_case, and dotted identifiers (rule IDs, gap codes, standard
-# filenames) are allowed while token-shaped strings are redacted.
-_IDENTIFIER_CHARS = re.compile(r"^[A-Za-z0-9._-]+$")
+# Long alphanumeric runs (24+ once separators are stripped) look like
+# tokens, not rule IDs; see _is_token_like. CVE and rule IDs break
+# their runs up with '-' or are short (DS031, CVE-2026-0001).
 _MAX_FIELD_CHARS = 512
 _MAX_LIST_ITEMS = 1000
 _MAX_COUNT = 1_000_000_000
@@ -78,47 +76,19 @@ def _bounded_text(value: Any, limit: int = _MAX_FIELD_CHARS) -> str:
     return text.encode("utf-8", "ignore").decode("utf-8")
 
 
-def _is_natural_word_case(segment: str) -> bool:
-    """True when a segment's letters are all-lower, all-upper, or TitleCase."""
-    letters = "".join(ch for ch in segment if ch.isalpha())
-    if not letters:
-        return True
-    return (
-        letters.islower()
-        or letters.isupper()
-        or (letters[0].isupper() and letters[1:].islower())
-    )
-
-
 def _is_token_like(text: str) -> bool:
-    # Count alphanumeric characters after NFKC folding so homoglyphs,
-    # combining marks, and arbitrary separators cannot hide a token.
-    bounded = text[:_MAX_FIELD_CHARS]
-    normalized = unicodedata.normalize("NFKC", bounded)
+    # Separator-insensitive over *every* separator, not just -_. and
+    # whitespace: a token split with ':', ';', '=', '+', percent
+    # encoding or combining marks is still a token. Counting only
+    # alphanumeric characters (Unicode-aware, so homoglyph letters
+    # count too) closes those spellings at once.
+    # NFKC folds fullwidth/math-bold homoglyphs to ASCII, and the
+    # compact length counts *every* alphanumeric character: an
+    # ASCII-only run check would let one Cyrillic letter per eight
+    # ASCII characters break a 32-character token into short runs.
+    normalized = unicodedata.normalize("NFKC", text[:_MAX_FIELD_CHARS])
     compact = "".join(ch for ch in normalized if ch.isalnum())
-    if len(compact) < 24:
-        return False
-
-    # Any non-ASCII character (fullwidth/Cyrillic homoglyphs, combining
-    # marks) or non-identifier separator (':', ';', '=', '+', '%', space)
-    # in a 24+ alnum string is treated as token-like.
-    if not bounded.isascii() or not _IDENTIFIER_CHARS.match(bounded):
-        return True
-
-    segments = [segment for segment in re.split(r"[._-]+", bounded) if segment]
-    if any(len(segment) >= 24 for segment in segments):
-        return True
-
-    digit_bearing = [
-        segment for segment in segments if any(ch.isdigit() for ch in segment)
-    ]
-    if len(digit_bearing) >= 2 or any(len(segment) >= 8 for segment in digit_bearing):
-        return True
-
-    if sum(ch.isdigit() for ch in bounded) >= 16:
-        return True
-
-    return any(not _is_natural_word_case(segment) for segment in segments)
+    return len(compact) >= 24
 
 
 def _bounded_list(values: Any) -> List[Any]:
@@ -276,6 +246,53 @@ _KNOWN_ERRORS = (
 )
 
 
+# Exact DockSec rule IDs and completeness gap codes (stored lowercase)
+# whose alphanumeric length can reach 24+. Exempting only known IDs
+# preserves the strict 24-char token check for all arbitrary input.
+_KNOWN_AUDIT_IDS = frozenset(
+    {
+        # Compose rules
+        "compose-dangerous-capabilities",
+        "compose-disabled-security-opt",
+        "compose-docker-socket-mount",
+        "compose-env-file-secret-risk",
+        "compose-host-namespace",
+        "compose-host-network",
+        "compose-latest-or-untagged-image",
+        "compose-missing-healthcheck",
+        "compose-no-network-segmentation",
+        "compose-no-new-privileges",
+        "compose-no-non-root-user",
+        "compose-no-resource-limits",
+        "compose-plaintext-secret-env",
+        "compose-port-bound-all-interfaces",
+        "compose-privileged",
+        "compose-sensitive-host-mount",
+        "compose-writable-root-fs",
+        # Dockerfile AI, EOL, and provenance rules
+        "dockerfile-ai-baked-credential",
+        "dockerfile-ai-pickle-model",
+        "dockerfile-ai-unverified-model-download",
+        "docksec-eol-base",
+        "image-unexpected-signer",
+        "image-unsigned",
+        # Completeness gap codes
+        "dockerfile_scanner_failed",
+        "compose_dockerfile_not_found",
+        "compose_service_scan_failed",
+        "eol_lookup_failed",
+        "compose_include_not_scanned",
+        "image_scan_failed",
+        "image_signature_not_checked",
+        "no_fixed_version",
+        "no_severity_rating",
+        "epss_unavailable",
+        "kev_unavailable",
+        "scan_did_not_complete",
+    }
+)
+
+
 def _sanitize_id(value: Any) -> str:
     """An identifier safe to record, or the redaction marker."""
     if isinstance(value, (str, bytes)) and len(value) > 128:
@@ -283,7 +300,9 @@ def _sanitize_id(value: Any) -> str:
         # plausible-looking identifier.
         return REDACTED
     text = _bounded_text(value, 128)
-    if not _ID_PATTERN.match(text) or _is_token_like(text):
+    if not _ID_PATTERN.match(text):
+        return REDACTED
+    if text.lower() not in _KNOWN_AUDIT_IDS and _is_token_like(text):
         return REDACTED
     if redact_content(text)[0] != text:
         return REDACTED
@@ -302,6 +321,26 @@ _SECRET_BASENAME = re.compile(
 )
 
 
+# Standard Docker and DockSec basename patterns whose fixed prefix and
+# extension (e.g. docker-compose + .yml = 16 alnum chars) would push
+# ordinary variant names over the 24-char token threshold. Only the
+# variable suffix is checked with _is_token_like().
+_STANDARD_BASENAME_BODY = re.compile(
+    r"^(?:Dockerfile[.-](?P<df_rest>[A-Za-z0-9._-]+)"
+    r"|(?:docker-)?compose[.-](?P<compose_rest>[A-Za-z0-9._-]+)\.ya?ml"
+    r"|\.docksec-ignore[.-](?P<ignore_rest>[A-Za-z0-9._-]+)\.ya?ml)$"
+)
+
+
+def _basename_token_like(name: str) -> bool:
+    """Check whether a basename is token-like, excluding fixed boilerplate."""
+    match = _STANDARD_BASENAME_BODY.match(name)
+    if match:
+        rest = next(group for group in match.groups() if group is not None)
+        return _is_token_like(rest)
+    return _is_token_like(name)
+
+
 def _sanitize_path(value: Optional[str]) -> Optional[str]:
     """Base name only: directories can embed userinfo or secret names."""
     if not value:
@@ -318,7 +357,7 @@ def _sanitize_path(value: Optional[str]) -> Optional[str]:
     if (
         not name
         or len(name) > _MAX_FIELD_CHARS
-        or _is_token_like(name)
+        or _basename_token_like(name)
         # Percent-encoded names are an encoding, not a base name:
         # %61%62%63... decodes to text the token check never sees.
         or len(re.findall(r"%[0-9A-Fa-f]{2}", name)) >= 3
