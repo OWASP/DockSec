@@ -496,7 +496,7 @@ class ComposeScanner:
             )
 
     def _check_missing_healthcheck(self, service: str, config: dict, default_line: int):
-        if 'healthcheck' not in config:
+        if not _service_defines_healthcheck(config):
             self._add_finding(
                 "compose-missing-healthcheck", Severity.LOW, "Missing Healthcheck",
                 "A long-running service has no healthcheck.",
