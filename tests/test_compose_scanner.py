@@ -1424,3 +1424,26 @@ def test_dockerfile_findings_do_not_mark_the_image_scan_as_failed(tmp_path, mock
     # The reports read this flag as "no Dockerfile issues found".
     assert results["dockerfile_scan"]["success"] is success
     assert results["image_scan"]["success"] is True
+
+
+EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples" / "compose"
+
+
+def _example_findings(name):
+    scanner = ComposeScanner(str(EXAMPLES_DIR / name))
+    assert scanner.parse() is True
+    findings = scanner.scan()
+    # An unparsed or empty file also yields no findings.
+    assert set(scanner.get_services()) == {"web", "db"}
+    return [
+        (f["VulnerabilityID"], f["Severity"], f["Target"]) for f in findings
+    ]
+
+
+def test_secure_example_has_no_findings():
+    """The docs promise "0 config findings", which covers LOW severity too."""
+    assert _example_findings("docker-compose-secure.yml") == []
+
+
+def test_insecure_example_has_findings():
+    assert _example_findings("docker-compose-insecure.yml")
