@@ -272,7 +272,8 @@ class TestWholeInstructions(unittest.TestCase):
                 _, after = self._fix(f"{start}CMD [\"app\"]\n")
                 user = (
                     "# Added by docksec --fix: run as a non-root user\n"
-                    "RUN useradd --create-home --shell /bin/false appuser || "
+                    "RUN id -u appuser >/dev/null 2>&1 || "
+                    "useradd --create-home --shell /bin/false appuser || "
                     "adduser -D -s /bin/false appuser\nUSER appuser\n"
                 )
                 self.assertEqual(after, f"{start}{user}CMD [\"app\"]\n")
@@ -363,6 +364,75 @@ class TestImageWithoutShell(unittest.TestCase):
         content = "FROM scratch\nUSER 65532:65532\n" + self.END
         result, after = self._fix(content)
         self.assertEqual(after, content)
+        self.assertEqual(result.skipped, [])
+
+
+class TestAppuserAlreadyExists(unittest.TestCase):
+    """Creating a user or group that already exists fails the build."""
+
+    def _fix(self, content):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            result = autofix.apply_to_dockerfile(path, _plan(["DS002"]))
+            return result, Path(path).read_text()
+
+    def test_appuser_set_up_but_not_used_is_listed_for_review(self):
+        for name, (content, line) in {
+            "same stage": ("FROM debian\nRUN useradd --create-home appuser\nCMD [\"app\"]\n", 2),
+            "parent stage": (
+                "FROM debian AS base\nRUN useradd appuser\nFROM base\nCMD [\"app\"]\n", 2
+            ),
+            "group only, useradd": ("FROM debian\nRUN groupadd appuser\nCMD [\"app\"]\n", 2),
+            "group only, adduser": ("FROM alpine\nRUN addgroup -S appuser\nCMD [\"app\"]\n", 2),
+            "split over several lines": (
+                "FROM debian\nRUN apt-get update && \\\n  useradd \\\n  # note\n  appuser\n", 2
+            ),
+            "after CMD": ("FROM alpine\nCMD [\"app\"]\nRUN adduser -D appuser\n", 3),
+            "exec form": ('FROM debian\nRUN ["/usr/sbin/useradd","appuser"]\n', 2),
+            "glued separator": ("FROM debian\nRUN useradd appuser&& true\n", 2),
+            "inside an if": ("FROM debian\nRUN if true; then useradd 'appuser'; fi\n", 2),
+            "redirected, group": ("FROM debian\nRUN groupadd appuser>/dev/null\n", 2),
+            "redirected, user": ("FROM debian\nRUN useradd appuser>/dev/null\n", 2),
+            "brackets in quotes": ('FROM debian\nRUN useradd -c "App (svc)" appuser\n', 2),
+            "ampersand in quotes": ('FROM debian\nRUN useradd -c "R&D" appuser\n', 2),
+            "hash in quotes": ("FROM debian\nRUN echo \"see #1\" 'a #b' && groupadd appuser\n", 2),
+            "command passed to a shell": ('FROM debian\nRUN sh -c "useradd appuser; true"\n', 2),
+            "backticks": ("FROM debian\nRUN echo `useradd appuser`\n", 2),
+        }.items():
+            with self.subTest(name):
+                result, after = self._fix(content)
+                self.assertEqual(after, content)
+                self.assertEqual(result.applied, [])
+                self.assertEqual([edit["rule"] for edit in result.skipped], ["DS002"])
+                self.assertIn(
+                    f"line {line} already sets up 'appuser'", result.skipped[0]["reason"]
+                )
+
+    def test_appuser_not_set_up_in_the_final_image_is_still_added(self):
+        for name, content in {
+            "unrelated builder stage": (
+                "FROM debian AS build\nRUN useradd appuser\n"
+                "FROM debian\nCOPY --from=build /a /a\nCMD [\"app\"]\n"
+            ),
+            "full line comment": "FROM debian\n# RUN useradd appuser\nCMD [\"app\"]\n",
+            "shell comment": "FROM debian\nRUN true # then; useradd appuser\nCMD [\"app\"]\n",
+            "chown": "FROM debian\nRUN useradd bob && chown appuser /app\nCMD [\"app\"]\n",
+            "similar name": "FROM debian\nRUN useradd my-appuser\nCMD [\"app\"]\n",
+            "not run in this build": "FROM debian\nONBUILD RUN useradd appuser\nCMD [\"app\"]\n",
+        }.items():
+            with self.subTest(name):
+                result, after = self._fix(content)
+                self.assertIn("USER appuser\nCMD", after)
+                self.assertEqual(result.skipped, [])
+
+    def test_added_line_keeps_an_appuser_the_search_cannot_see(self):
+        content = "FROM debian\nRUN <<EOF\nuseradd appuser\nEOF\nCMD [\"app\"]\n"
+        result, after = self._fix(content)
+        self.assertIn(
+            "RUN id -u appuser >/dev/null 2>&1 || useradd --create-home --shell /bin/false appuser"
+            " || adduser -D -s /bin/false appuser\nUSER appuser\nCMD",
+            after,
+        )
         self.assertEqual(result.skipped, [])
 
 

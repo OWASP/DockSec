@@ -46,7 +46,7 @@ APPLICABLE_EDITS = {"add_user", "apt_no_recommends", "add_to_copy"}
 #       changing behaviour.
 #   An explicit `USER root`, or an image without a shell (DS002, DL3002) - see
 #       _user_needs_review. Only a missing USER is added, together with the user
-#       it switches to.
+#       it switches to, and not when the file already sets that user up.
 #   add_healthcheck (DS026) - only the project knows what "ready" means for its
 #       service. A generic check such as "PID 1 exists" makes the rule pass and
 #       the finding count as resolved while nothing useful is checked.
@@ -56,6 +56,15 @@ UNSAFE_EDITS = {
 }
 
 DEFAULT_USER = "appuser"
+
+_ACCOUNT_COMMANDS = {"useradd", "adduser", "groupadd", "addgroup"}
+# Where a shell ends a command or starts a comment. Quoted and escaped text is
+# matched too, so that a separator or "#" inside it ends nothing.
+_SHELL_TOKEN = re.compile(
+    r"""(?P<quoted>\\.|"(?:\\.|[^"\\])*"|'[^']*')|(?<![^\s;&|()])#.*|[;&|()]"""
+)
+# What can stand next to a name: the exec form, quotes, redirections and the like.
+_NAME_BOUNDARY = re.compile(r"""[\s\[\],"'`<>;&|()]+""")
 
 # What ADD can do and COPY cannot: fetch a URL or a Git repository, and unpack.
 _ADD_ONLY_OPTIONS = {"--checksum", "--keep-git-dir", "--unpack"}
@@ -140,12 +149,31 @@ def _image_without_shell(lines: List[str]) -> Optional[str]:
     return None
 
 
+def _sets_up_default_user(words: List[str]) -> bool:
+    """Whether a RUN instruction creates a user or group named DEFAULT_USER."""
+    shell = " ".join(words[1:])
+    commands, start = [], 0
+    for token in _SHELL_TOKEN.finditer(shell):
+        if not token["quoted"]:
+            commands.append(shell[start:token.start()])
+            start = token.end()
+    commands.append(shell[start:])
+    for command in commands:
+        names = _NAME_BOUNDARY.split(command)
+        for position, name in enumerate(names):
+            if os.path.basename(name) in _ACCOUNT_COMMANDS and DEFAULT_USER in names[position + 1:]:
+                return True
+    return False
+
+
 def _user_needs_review(lines: List[str]) -> Optional[str]:
     """Why --fix cannot set the user of the final image, or None when it can.
 
     Changing `USER root` would need a user that exists in the image and can read
     and write what the service needs, which the Dockerfile alone does not tell.
     Without a shell, the RUN line that creates the user breaks the build.
+    An appuser the file already sets up may not be able to read and write what
+    the service needs either, so it is not switched to.
     """
     found = final_user(lines)
     if found:
@@ -157,6 +185,12 @@ def _user_needs_review(lines: List[str]) -> Optional[str]:
     if image:
         return (f"'{image}' has no shell to create a user with; set a numeric one such as "
                 "'USER 65532:65532' and check file permissions")
+    for stage in reversed(final_stages(lines)):
+        for index, words in stage:
+            if words[0].upper() == "RUN" and _sets_up_default_user(words):
+                return (f"line {index + 1} already sets up '{DEFAULT_USER}' but nothing switches to it; "
+                        f"check the account, then add 'USER {DEFAULT_USER}' if the service does not "
+                        "need root to start")
     return None
 
 
@@ -174,7 +208,9 @@ def _add_user(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     insert_at = commands[-1] if commands else -1
     block = [
         "# Added by docksec --fix: run as a non-root user\n",
-        f"RUN useradd --create-home --shell /bin/false {DEFAULT_USER} || "
+        # The base image or a heredoc may hold the user already, out of sight of the file.
+        f"RUN id -u {DEFAULT_USER} >/dev/null 2>&1 || "
+        f"useradd --create-home --shell /bin/false {DEFAULT_USER} || "
         f"adduser -D -s /bin/false {DEFAULT_USER}\n",
         f"USER {DEFAULT_USER}\n",
     ]

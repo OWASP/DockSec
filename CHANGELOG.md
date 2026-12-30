@@ -49,6 +49,13 @@ All notable changes to DockSec are documented in this file.
   none, so they were only visible in the `--json` output. They are now left out
   only when the AI pass has shown chains of its own. (#640)
 
+- **`--fix` no longer breaks the build when `appuser` already exists.** It added
+  a line that creates `appuser` even when a user or group of that name was
+  already there, so `docker build` failed although DockSec listed the change as
+  applied. When a `RUN` line of the final image is seen to create one, no user
+  is added now, and the finding is listed under **Needs review**. Otherwise the
+  added line creates the user only if `id -u appuser` finds none. (#655)
+
 - **The Compose scanner now reports `SYS_MODULE`, `SYS_RAWIO` and
   `DAC_READ_SEARCH` in `cap_add`.** These capabilities can break container
   isolation too, but gave no finding. (#570)
