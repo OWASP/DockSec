@@ -544,6 +544,32 @@ class TestDockerSecurityScanner(unittest.TestCase):
                     self.assertEqual(scanner.cache.cache, {})
 
     @patch('docksec.findings.scan_dockerfile_findings')
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image', return_value=(True, "ok"))
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json', return_value=(True, []))
+    def test_failed_dockerfile_scanner_is_not_cached(self, _json, _image, mock_findings):
+        """The next run has to try again, or its findings stay missing for a day."""
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        finding = {"VulnerabilityID": "DL3008", "Severity": "MEDIUM",
+                   "Title": "Pin versions in apt get install", "PkgName": "dockerfile"}
+        mock_findings.side_effect = [([], ["Hadolint timed out"]), ([finding], [])]
+        with tempfile.TemporaryDirectory() as folder:
+            scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+            scanner.image_name = "test:latest"
+            scanner.dockerfile_path = "Dockerfile"
+            scanner.use_cache = True
+            scanner.cache = ScanResultsCache(folder)
+            scanner._cache_image_id = Mock(return_value="sha256:abc")
+
+            failed, complete, cached = (scanner.run_full_scan() for _ in range(3))
+
+        self.assertEqual(failed["dockerfile_scan_errors"], ["Hadolint timed out"])
+        self.assertEqual(complete["json_data"], [finding])
+        # A complete result with findings is still cached: the third run scans nothing.
+        self.assertEqual(cached["json_data"], [finding])
+        self.assertEqual(mock_findings.call_count, 2)
+
+    @patch('docksec.findings.scan_dockerfile_findings')
     @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
     @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json')
     def test_run_full_scan(self, mock_json, mock_image, mock_findings):
