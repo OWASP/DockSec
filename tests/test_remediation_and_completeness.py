@@ -5,14 +5,17 @@ here is what I could not check".
 """
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
 from docksec import completeness as completeness_mod
 from docksec.remediation import (
     _best_fixed_version,
+    _service_from_target,
     _upgrade_command,
     build_plan,
+    suggest_base_image_pin,
 )
 
 
@@ -421,6 +424,104 @@ class TestCompleteness(unittest.TestCase):
         self.assertIn("Dockerfile", note)
         self.assertIn("firewalls", note)
 
+    def test_coverage_notes_record_skipped_linters_for_empty_dockerfile(self):
+        from docksec.findings import empty_dockerfile_finding
+
+        finding = empty_dockerfile_finding("Dockerfile")
+        notes = completeness_mod.coverage_notes(
+            {
+                "scan_mode": "full",
+                "image_scan": {"skipped": True},
+                "dockerfile_findings": [finding],
+                "json_data": [finding],
+            },
+            ai_ran=False,
+        )
+        self.assertTrue(
+            any("Dockerfile linters" in n and "no instructions" in n for n in notes)
+        )
+
+    def test_coverage_notes_check_both_findings_sources_independently(self):
+        from docksec.findings import empty_dockerfile_finding
+
+        empty = empty_dockerfile_finding("Dockerfile")
+        ordinary = {"VulnerabilityID": "DS002", "Severity": "HIGH"}
+
+        for df_findings, json_data in (
+            ([ordinary], [empty]),
+            ([empty], [ordinary]),
+        ):
+            notes = completeness_mod.coverage_notes(
+                {
+                    "scan_mode": "full",
+                    "image_scan": {"skipped": True},
+                    "dockerfile_findings": df_findings,
+                    "json_data": json_data,
+                },
+                ai_ran=False,
+            )
+            self.assertTrue(
+                any("Dockerfile linters" in n and "no instructions" in n for n in notes)
+            )
+
+
+class TestServiceFromTarget(unittest.TestCase):
+    def test_extracts_service_with_colons_in_path(self):
+        cases = {
+            "compose.yml:db:4": "db",
+            "/repo/docker-compose.yml:web:12": "web",
+            r"C:\repo\docker-compose.yml:web:12": "web",
+            "/repo/dir:1/compose.yml:api:5": "api",
+            "compose.yml:db": None,
+            "": None,
+        }
+        for target, expected in cases.items():
+            with self.subTest(target=target):
+                self.assertEqual(_service_from_target(target), expected)
+
+
+class TestSuggestBaseImagePin(unittest.TestCase):
+    def _suggest(self, content):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_text(content, encoding="utf-8")
+            return suggest_base_image_pin(str(path))
+
+    def test_mutable_and_untagged_images_return_suggestion(self):
+        cases = {
+            "FROM python:latest\n": "FROM python:<explicit-version>",
+            "FROM --platform=linux/amd64 python:latest\n": "FROM python:<explicit-version>",
+            "FROM python\n": "FROM python:<explicit-version>",
+            "FROM localhost:5000/app\n": "FROM localhost:5000/app:<explicit-version>",
+            "FROM localhost:5000/app:LATEST\n": "FROM localhost:5000/app:<explicit-version>",
+            "ARG BASE=python\nFROM --platform=$BUILDPLATFORM ${BASE}:latest\n": (
+                "FROM python:<explicit-version>"
+            ),
+            "FROM python:latest AS build\nFROM alpine:3.20\n": "FROM python:<explicit-version>",
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                suggestion = self._suggest(content)
+                self.assertIsNotNone(suggestion)
+                self.assertTrue(suggestion.startswith(expected))
+
+    def test_pinned_and_digest_images_return_none(self):
+        cases = (
+            "FROM python:3.12\n",
+            "FROM --platform=linux/amd64 python:3.12\n",
+            "FROM python@sha256:0123456789abcdef\n",
+            "FROM python:latest@sha256:0123456789abcdef\n",
+            "FROM localhost:5000/app:1.0\n",
+            "FROM alpine:3.20 AS build\nFROM python:latest\n",
+            "FROM scratch\n",
+        )
+        for content in cases:
+            with self.subTest(content=content):
+                self.assertIsNone(self._suggest(content))
+
+    def test_unclosed_heredoc_returns_none(self):
+        self.assertIsNone(self._suggest("FROM python:3.12\nRUN <<EOF\nhello\n"))
+
 
 class TestOsPackageInventory(unittest.TestCase):
     """A distroless/scratch image scans "clean" because Trivy finds no OS
@@ -485,6 +586,35 @@ class TestOsPackageInventory(unittest.TestCase):
             },
         }
         self.assertTrue(completeness_mod.build(results).is_complete)
+
+    def test_false_flag_round_trips_through_cache(self):
+        # A cached distroless result must report the same gap on a rerun:
+        # ScanResultsCache stores the whole results dict (deepcopy + JSON),
+        # so os_package_inventory=False must survive a save/load cycle and
+        # still produce NO_OS_PACKAGE_INVENTORY from completeness.build.
+        from docksec.docker_scanner import ScanResultsCache
+
+        results = {
+            "json_data": [],
+            "image_scan": {
+                "skipped": False,
+                "success": True,
+                "os_package_inventory": False,
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            ScanResultsCache(tmp).set("sha256:distroless", results)
+            # Fresh instance: forces a reload from the JSON cache file.
+            cached = ScanResultsCache(tmp).get("sha256:distroless")
+        self.assertIsNotNone(cached)
+        cached_results = cached["results"]
+        self.assertIs(
+            cached_results["image_scan"]["os_package_inventory"], False
+        )
+        record = completeness_mod.build(cached_results)
+        self.assertIn(
+            "NO_OS_PACKAGE_INVENTORY", [gap["code"] for gap in record.gaps]
+        )
 
     def test_unknown_inventory_state_is_not_a_gap(self):
         # Older/cached results carry no flag; absence of evidence is not

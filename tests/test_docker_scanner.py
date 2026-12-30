@@ -12,6 +12,13 @@ from pathlib import Path
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from docksec.docker_scanner import (  # noqa: E402 - after the sys.path insert
+    DockerSecurityScanner,
+    refuse_compromised_release,
+    trivy_version,
+)
+from docksec.errors import CompromisedScannerError  # noqa: E402
+
 
 class TestDockerSecurityScanner(unittest.TestCase):
     """Test cases for DockerSecurityScanner."""
@@ -39,7 +46,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
     def test_init_with_valid_inputs(self, mock_subprocess):
         """Test initialization with valid inputs."""
         # Mock subprocess calls for tool checking and docker image inspect
-        mock_subprocess.return_value = Mock(returncode=0, stdout="", stderr="")
+        mock_subprocess.return_value = Mock(returncode=0, stdout="Version: 0.60.0", stderr="")
         
         dockerfile = self.create_test_dockerfile()
         
@@ -59,7 +66,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
     @patch('docksec.docker_scanner.subprocess.run')
     def test_init_dockerfile_only(self, mock_subprocess):
         """Test initialization with only a Dockerfile (no image)."""
-        mock_subprocess.return_value = Mock(returncode=0, stdout="", stderr="")
+        mock_subprocess.return_value = Mock(returncode=0, stdout="Version: 0.60.0", stderr="")
         
         dockerfile = self.create_test_dockerfile()
         from docksec.docker_scanner import DockerSecurityScanner
@@ -163,7 +170,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
         from docksec.docker_scanner import DockerSecurityScanner
         
         # Mock successful tool check
-        mock_subprocess.return_value = Mock(returncode=0, stdout="", stderr="")
+        mock_subprocess.return_value = Mock(returncode=0, stdout="Version: 0.60.0", stderr="")
         
         scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
         scanner.required_tools = ['docker', 'trivy']
@@ -420,7 +427,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
         identical inputs could disagree, which is indefensible for a number a CI
         gate and a compliance report both depend on.
         """
-        mock_subprocess.return_value = Mock(returncode=0, stdout="", stderr="")
+        mock_subprocess.return_value = Mock(returncode=0, stdout="Version: 0.60.0", stderr="")
         dockerfile = self.create_test_dockerfile()
 
         from docksec.docker_scanner import DockerSecurityScanner
@@ -430,7 +437,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
 
     @patch('docksec.docker_scanner.subprocess.run')
     def test_identical_inputs_produce_identical_scores(self, mock_subprocess):
-        mock_subprocess.return_value = Mock(returncode=0, stdout="", stderr="")
+        mock_subprocess.return_value = Mock(returncode=0, stdout="Version: 0.60.0", stderr="")
         dockerfile = self.create_test_dockerfile()
 
         from docksec.docker_scanner import DockerSecurityScanner
@@ -535,6 +542,32 @@ class TestDockerSecurityScanner(unittest.TestCase):
                     gaps = completeness.build(results).to_dict()
                     self.assertTrue(gaps["has_detection_gap"])
                     self.assertEqual(scanner.cache.cache, {})
+
+    @patch('docksec.findings.scan_dockerfile_findings')
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image', return_value=(True, "ok"))
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json', return_value=(True, []))
+    def test_failed_dockerfile_scanner_is_not_cached(self, _json, _image, mock_findings):
+        """The next run has to try again, or its findings stay missing for a day."""
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        finding = {"VulnerabilityID": "DL3008", "Severity": "MEDIUM",
+                   "Title": "Pin versions in apt get install", "PkgName": "dockerfile"}
+        mock_findings.side_effect = [([], ["Hadolint timed out"]), ([finding], [])]
+        with tempfile.TemporaryDirectory() as folder:
+            scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+            scanner.image_name = "test:latest"
+            scanner.dockerfile_path = "Dockerfile"
+            scanner.use_cache = True
+            scanner.cache = ScanResultsCache(folder)
+            scanner._cache_image_id = Mock(return_value="sha256:abc")
+
+            failed, complete, cached = (scanner.run_full_scan() for _ in range(3))
+
+        self.assertEqual(failed["dockerfile_scan_errors"], ["Hadolint timed out"])
+        self.assertEqual(complete["json_data"], [finding])
+        # A complete result with findings is still cached: the third run scans nothing.
+        self.assertEqual(cached["json_data"], [finding])
+        self.assertEqual(mock_findings.call_count, 2)
 
     @patch('docksec.findings.scan_dockerfile_findings')
     @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
@@ -800,6 +833,129 @@ class TestDockerSecurityScanner(unittest.TestCase):
             self.assertEqual(score, 85.5)
 
 
+class TestCompromisedScannerRelease(unittest.TestCase):
+    """A compromised Trivy is refused, and only an exact version is refused."""
+
+    def test_the_version_line_is_parsed(self):
+        output = "Version: 0.69.5\nVulnerability DB:\n  Version: 2\n  UpdatedAt: 2026-03-01\n"
+        self.assertEqual(trivy_version(output), "0.69.5")
+
+    def test_a_release_that_merely_starts_with_a_compromised_number_is_allowed(self):
+        for output in ("Version: 0.69.40", "Version: 0.69.50", "Version: 0.69.41"):
+            self.assertEqual(trivy_version(output), output.split()[-1])
+            refuse_compromised_release("trivy", output)  # does not raise
+
+    def test_a_number_off_the_version_line_does_not_match(self):
+        # Neither number sits on an anchored Version: line, so neither is read
+        # as the release; with no release to read, the check fails closed.
+        for output in ("Vulnerability DB:\n  Version: 2\n  UpdatedAt: 2026-03-01",
+                       "Java DB: 0.69.4-bundled"):
+            self.assertIsNone(trivy_version(output))
+            with self.assertRaises(CompromisedScannerError):
+                refuse_compromised_release("trivy", output)
+    def test_indented_prefixed_and_bare_versions_are_read(self):
+        for output in ("  Version: 0.69.5\n", "trivy 0.69.5\n",
+                       "Version: 0.69.5\r\nVulnerability DB:\n  Version: 2\n",
+                       "WARN a warning line came first\nVersion: 0.69.5\n"):
+            self.assertEqual(trivy_version(output), "0.69.5")
+            with self.assertRaises(CompromisedScannerError):
+                refuse_compromised_release("trivy", output)
+
+    def test_a_bare_number_without_the_tool_name_fails_closed(self):
+        # A release token alone could be another component's version.
+        self.assertIsNone(trivy_version("0.69.5\n"))
+        with self.assertRaises(CompromisedScannerError):
+            refuse_compromised_release("trivy", "0.69.5\n")
+
+    def test_an_unindented_version_wins_over_a_database_section(self):
+        output = ("Checks Bundle: 2026-03-01\n  Version: 1.2.3\n"
+                  "Vulnerability DB:\n  Version: 2\nVersion: 0.69.5\n")
+        self.assertEqual(trivy_version(output), "0.69.5")
+        with self.assertRaises(CompromisedScannerError):
+            refuse_compromised_release("trivy", output)
+
+    def test_the_real_version_output_of_the_shipped_image_is_read(self):
+        # Verbatim, captured twice from the image DockSec publishes:
+        #   docker run --rm --entrypoint trivy ghcr.io/owasp/docksec:latest --version
+        #   → "Version: 0.74.0" (the same after `trivy fs --download-db-only`, so
+        #   --version prints no database section: this fixture is the whole answer).
+        fixtures = Path(__file__).parent / "fixtures"
+        output = (fixtures / "trivy_version_shipped_image.txt").read_text(encoding="utf-8")
+        self.assertEqual(output.splitlines()[0], "Version: 0.74.0")
+        self.assertEqual(trivy_version(output), "0.74.0")
+        refuse_compromised_release("trivy", output)  # does not raise
+
+    def test_a_database_section_does_not_supply_the_release(self):
+        # Not captured output: a tolerance case, because other Trivy subcommands
+        # and versions do print a database block, and its indented `Version: 2`
+        # must not be read as the scanner's release.
+        fixture = (Path(__file__).parent / "fixtures" /
+                   "trivy_version_db_section_synthetic.txt")
+        output = fixture.read_text(encoding="utf-8")
+        self.assertEqual(trivy_version(output), "0.74.0")
+        refuse_compromised_release("trivy", output)  # does not raise
+
+    def test_a_suffixed_compromised_release_is_still_refused(self):
+        # It came from the compromised release line, whatever the suffix says.
+        for output in ("Version: 0.69.5+build1\n", "Version: 0.69.5-rc1\n",
+                       "Version: 0.69.4+build.9\n"):
+            with self.assertRaises(CompromisedScannerError) as caught:
+                refuse_compromised_release("trivy", output)
+            self.assertIn(output.split()[-1], str(caught.exception))
+
+    def test_a_suffix_on_a_clean_release_is_allowed(self):
+        for output in ("Version: 0.70.0-rc.1\n", "Version: 0.70.0+build5\n"):
+            refuse_compromised_release("trivy", output)  # does not raise
+
+    def test_only_trivy_is_checked(self):
+        refuse_compromised_release("hadolint", "Haskell Dockerfile Linter 2.15.1")
+        self.assertIsNone(trivy_version("Haskell Dockerfile Linter 2.15.1"))
+
+    def test_a_compromised_trivy_is_refused_and_named(self):
+        with self.assertRaises(CompromisedScannerError) as caught:
+            refuse_compromised_release("trivy", "Version: 0.69.5\n")
+        message = str(caught.exception)
+        self.assertIn("0.69.5", message)
+        self.assertIn("GHSA-69fq-xp46-6x23", message)
+
+    def test_a_trivy_whose_version_cannot_be_read_fails_closed(self):
+        with self.assertRaises(CompromisedScannerError) as caught:
+            refuse_compromised_release("trivy", "trivy: something unexpected\n")
+        self.assertIn("Could not determine", str(caught.exception))
+
+    def test_a_newer_trivy_passes_the_refusal(self):
+        refuse_compromised_release("trivy", "Version: 0.69.40\n")
+
+    def test_a_missing_trivy_is_reported_as_missing_not_refused(self):
+        def run(command, **kwargs):
+            if command[0] == "trivy":
+                raise FileNotFoundError("trivy")
+            completed = Mock()
+            completed.stdout = "Version: 9.9.9"
+            completed.stderr = ""
+            return completed
+
+        with patch("docksec.docker_scanner.subprocess.run", side_effect=run):
+            with self.assertRaises(ValueError) as caught:
+                DockerSecurityScanner(None, "alpine:3.20")
+        self.assertIn("trivy", str(caught.exception))
+        self.assertNotIsInstance(caught.exception, CompromisedScannerError)
+
+    def test_the_probe_that_decides_is_the_one_check_tools_already_ran(self):
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command[0])
+            completed = Mock()
+            completed.stdout = "Version: 0.69.5" if command[0] == "trivy" else "Version: 9.9.9"
+            completed.stderr = ""
+            return completed
+
+        with patch("docksec.docker_scanner.subprocess.run", side_effect=run):
+            with self.assertRaises(CompromisedScannerError):
+                DockerSecurityScanner(None, "alpine:3.20")
+        self.assertEqual(calls.count("trivy"), 1, "one probe per tool, not two")
+
+
 if __name__ == '__main__':
     unittest.main()
-

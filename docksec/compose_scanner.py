@@ -1,6 +1,6 @@
 import os
 import re
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 from pathlib import Path
 
 try:
@@ -10,17 +10,111 @@ except ImportError:
 
 from docksec.chains import (
     SENSITIVE_SERVICE_PORTS,
+    _mounts_docker_socket,
     _normalize_posix_path,
     _parse_volume,
 )
 from docksec.enums import Severity
-from docksec.redact import has_url_password
+from docksec.redact import has_url_password, starts_with_variable
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
+from docksec.errors import CompromisedScannerError
 
 logger = get_custom_logger(__name__)
 
 RULE_DOC_BASE_URL = "https://github.com/OWASP/DockSec/blob/main/docs/rules"
+
+
+_VARIABLE_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+
+def _closing_brace(text: str, start: int) -> Optional[int]:
+    """Index of the ``}`` that closes a ``${`` opened just before ``start``.
+
+    A nested ``${...}`` inside a default is counted, so the outer expression
+    ends at its own closing brace.
+    """
+    depth = 1
+    index = start
+    while index < len(text):
+        if text.startswith('${', index):
+            depth += 1
+            index += 2
+            continue
+        if text[index] == '}':
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _default_value(expression: str) -> Optional[str]:
+    """The default of an expression like ``VAR:-default``, or None.
+
+    Only the ``:-`` and ``-`` forms carry a default. A bare variable and the
+    ``:?`` / ``:+`` forms need a value DockSec does not have, so they return
+    None and the text is kept as written.
+    """
+    match = _VARIABLE_NAME.match(expression)
+    if not match:
+        return None
+    rest = expression[match.end():]
+    if rest.startswith(':-'):
+        default = rest[2:]
+    elif rest.startswith('-'):
+        default = rest[1:]
+    else:
+        return None
+    return _expand_defaults(default)
+
+
+def _expand_defaults(text: str) -> str:
+    """Use the defaults written in a Compose value.
+
+    ``${VAR:-default}`` and ``${VAR-default}`` become the default, nested ones
+    included. A variable without a default, and the ``:?`` / ``:+`` forms, are
+    left as written. So is ``$$``, a literal dollar sign in Compose: as a single
+    ``$`` it would read as the start of a variable.
+    """
+    if '$' not in text:
+        return text
+    parts: List[str] = []
+    index = 0
+    while index < len(text):
+        if text[index] == '$' and index + 1 < len(text):
+            following = text[index + 1]
+            if following == '$':
+                parts.append('$$')
+                index += 2
+                continue
+            if following == '{':
+                close = _closing_brace(text, index + 2)
+                if close is not None:
+                    default = _default_value(text[index + 2:close])
+                    if default is None:
+                        parts.append(text[index:close + 1])
+                    else:
+                        parts.append(default)
+                    index = close + 1
+                    continue
+        parts.append(text[index])
+        index += 1
+    return ''.join(parts)
+
+
+def expand_compose_defaults(text: str) -> str:
+    """Expand Compose variable defaults in the text of a Compose file.
+
+    Compose interpolates the file before parsing it as YAML, so expanding the
+    defaults at that point keeps a value's type as written: ``${RO:-true}``
+    becomes a boolean and ``${DB_PORT:-5432}`` a number, as a literal would.
+    DockSec has no environment to read and does not read .env or the shell, so
+    only a default written in the file is used: the same file gives the same
+    result on every machine. A variable without a default and the ``:?`` /
+    ``:+`` forms stay as written, and so does ``$$``, a literal dollar sign.
+    """
+    return _expand_defaults(text)
 
 
 class ComposeScanner:
@@ -34,8 +128,9 @@ class ComposeScanner:
         
     def parse(self) -> bool:
         try:
-            with open(self.compose_path, 'r') as f:
-                self.data = self.yaml.load(f)
+            with open(self.compose_path, 'r', encoding='utf-8') as f:
+                text = f.read()
+            self.data = self.yaml.load(expand_compose_defaults(text))
             if not isinstance(self.data, dict):
                 logger.error("Invalid compose file: not a dictionary")
                 return False
@@ -131,9 +226,7 @@ class ComposeScanner:
         if not isinstance(volumes, list):
             return
         for i, vol in enumerate(volumes):
-            vol_str = str(vol)
-            # Also matches /var/run/docker.sock, which is the same socket.
-            if '/run/docker.sock' in vol_str:
+            if _mounts_docker_socket(vol):
                 line = self._get_line(volumes, default_line)
                 if hasattr(volumes, 'lc') and hasattr(volumes.lc, 'data') and volumes.lc.data:
                     # Try to get specific item line
@@ -212,7 +305,7 @@ class ComposeScanner:
             for item in env:
                 if isinstance(item, str) and '=' in item:
                     k, v = item.split('=', 1)
-                    if (self._is_secret_key(k) and v and not v.startswith('${')) or has_url_password(v):
+                    if (self._is_secret_key(k) and v and not starts_with_variable(v)) or has_url_password(v):
                         self._add_finding(
                             "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                             "A likely secret in an environment value.",
@@ -222,7 +315,7 @@ class ComposeScanner:
         elif isinstance(env, dict):
             for k, v in env.items():
                 val = "" if v is None else str(v)
-                if (self._is_secret_key(k) and val and not val.startswith('${')) or has_url_password(val):
+                if (self._is_secret_key(k) and val and not starts_with_variable(val)) or has_url_password(val):
                     self._add_finding(
                         "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
                         "A likely secret in an environment value.",
@@ -309,7 +402,7 @@ class ComposeScanner:
         Docker accepts both ``seccomp:unconfined`` and ``seccomp=unconfined``.
         """
         name, _, value = str(opt).strip().lower().replace('=', ':', 1).partition(':')
-        return name, value
+        return name.strip(), value.strip()
 
     def _check_disabled_security_opt(self, service: str, config: dict, default_line: int):
         sec_opt = config.get('security_opt', [])
@@ -350,7 +443,7 @@ class ComposeScanner:
             if 'resources' in config['deploy'] and isinstance(config['deploy']['resources'], dict):
                 if 'limits' in config['deploy']['resources']:
                     has_limits = True
-        if 'mem_limit' in config or 'cpu_limit' in config:
+        if 'mem_limit' in config or 'cpus' in config:
             has_limits = True
             
         if not has_limits:
@@ -514,6 +607,7 @@ class ComposeOrchestrator:
         dockerfile_outputs = []
         image_outputs = []
         all_success = True
+        any_dockerfile_linted = False
         failed_services = []
         missing_dockerfiles: List[Dict[str, str]] = []
         
@@ -578,6 +672,8 @@ class ComposeOrchestrator:
                         })
                     if df_output:
                         dockerfile_outputs.append(f"--- Service: {service_name} ---\n{df_output}")
+                    if df_success or (df_output and re.search(r'\b(?:DL|SC)\d{4}\b', df_output)):
+                        any_dockerfile_linted = True
                 elif image_name and not dockerfile_path:
                     # Only image
                     res = service_scanner.run_image_only_scan(severity)
@@ -620,6 +716,17 @@ class ComposeOrchestrator:
 
                     if res['dockerfile_scan'].get('output') and not res['dockerfile_scan'].get('skipped'):
                         dockerfile_outputs.append(f"--- Service: {service_name} ---\n{res['dockerfile_scan']['output']}") # type: ignore
+                        df_findings = res.get('dockerfile_findings')
+                        if df_findings is None:
+                            df_findings = [
+                                f for f in (res.get('json_data') or [])
+                                if f.get('PkgName') == 'dockerfile'
+                            ]
+                        if not any(
+                            f.get('VulnerabilityID') == 'DOCKERFILE_EMPTY'
+                            for f in df_findings
+                        ):
+                            any_dockerfile_linted = True
                     if res['image_scan'].get('output') and not res['image_scan'].get('skipped'):
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
@@ -627,6 +734,10 @@ class ComposeOrchestrator:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
                             f['Image'] = image_name
                         all_findings.extend(res['json_data'])
+            except CompromisedScannerError:
+                # A refused binary is not a failed service: it stops the run, so
+                # the CLI can exit 3 instead of reporting every service as failed.
+                raise
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
                 all_success = False
@@ -640,7 +751,8 @@ class ComposeOrchestrator:
             'dockerfile_scan': {
                 'success': all_success,
                 'output': "\n\n".join(dockerfile_outputs) if dockerfile_outputs else "No Dockerfile issues found or scanned.",
-                'skipped': not bool(dockerfile_outputs)
+                'skipped': not bool(dockerfile_outputs),
+                'linted': any_dockerfile_linted,
             },
             'image_scan': {
                 'success': all_success,

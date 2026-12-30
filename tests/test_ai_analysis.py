@@ -6,10 +6,14 @@ silently, that untrusted file content is framed as data, and that a model
 failure never costs the user their scan results.
 """
 
+import re
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from docksec import ai_analysis, completeness
+from docksec import ai_analysis, completeness, epss, kev
+from docksec.compose_scanner import ComposeOrchestrator
 from docksec.utils import AIFinding, CorrelatedAnalysis, ExploitChain
 
 
@@ -185,7 +189,7 @@ class TestContextAssembly(unittest.TestCase):
         context = ai_analysis.build_context("FROM x", "Dockerfile", {"json_data": findings})
         listed = context.count("- CVE-2021-")
         self.assertLessEqual(listed, ai_analysis.MAX_VULNERABILITIES_IN_CONTEXT)
-        self.assertIn("further lower-severity findings not listed", context)
+        self.assertIn("further lower-ranked findings not listed", context)
 
     def test_omitted_compose_services_are_reported(self):
         services = {f"svc{i:02d}": {"image": "nginx"} for i in range(25)}
@@ -215,6 +219,27 @@ class TestContextAssembly(unittest.TestCase):
         )
         self.assertNotIn("not listed", context)
 
+    def _service_context(self, ports, env_keys, volumes):
+        service = {
+            "ports": [f"{8000 + i}:80" for i in range(ports)],
+            "environment": {f"KEY{i}": "x" for i in range(env_keys)},
+            "volumes": [f"vol{i}:/data{i}" for i in range(volumes)],
+        }
+        return ai_analysis.build_context(
+            "services: {}", "docker-compose file", {"json_data": []},
+            {"services": {"web": service}},
+        )
+
+    def test_omitted_service_details_are_reported(self):
+        context = self._service_context(ports=8, env_keys=13, volumes=5)
+        self.assertIn("... and 2 more not listed", context)
+        self.assertIn("... and 3 more env keys not listed", context)
+        self.assertIn("... and 1 more volumes not listed", context)
+
+    def test_service_details_at_the_limit_have_no_notice(self):
+        context = self._service_context(ports=6, env_keys=10, volumes=4)
+        self.assertNotIn("not listed", context)
+
     def test_most_severe_findings_are_listed_first(self):
         findings = [
             {"VulnerabilityID": "CVE-2021-00001", "Severity": "LOW", "PkgName": "a",
@@ -227,6 +252,106 @@ class TestContextAssembly(unittest.TestCase):
             context.index("CVE-2021-00002"), context.index("CVE-2021-00001"),
             "CRITICAL findings must be listed before LOW ones",
         )
+
+
+def _vuln(number, severity, percentile=None):
+    """A package finding, tiered from its EPSS percentile the way a scan does it."""
+    finding = {
+        "VulnerabilityID": f"CVE-2099-{number:05d}", "Severity": severity,
+        "PkgName": f"pkg{number}", "InstalledVersion": "1.0", "FixedVersion": "2.0",
+    }
+    if percentile is not None:
+        finding["EPSSPercentile"] = percentile
+        finding["Priority"] = epss.compute_priority(severity, percentile)
+    return finding
+
+
+def _mark_kev(*findings):
+    catalog = {f["VulnerabilityID"]: {} for f in findings}
+    with patch.object(kev, "load_catalog", return_value=(catalog, True)):
+        kev.annotate(list(findings))
+
+
+class TestVulnerabilityRanking(unittest.TestCase):
+    """Only some findings fit in the context, so their order decides what the
+    model sees: known exploited, then other Fix Now, then severity."""
+
+    def _context(self, findings):
+        return ai_analysis.build_context("FROM x", "Dockerfile", {"json_data": findings})
+
+    def _listed(self, findings):
+        return re.findall(r"^- (CVE-\S+)", self._context(findings), re.MULTILINE)
+
+    def _criticals(self, count, percentile=0.5):
+        return [_vuln(i, "CRITICAL", percentile) for i in range(1, count + 1)]
+
+    def test_known_exploited_finding_is_listed_first_whatever_its_severity(self):
+        for severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"):
+            with self.subTest(severity=severity):
+                exploited = _vuln(9999, severity)
+                _mark_kev(exploited)
+                listed = self._listed(self._criticals(40) + [exploited])
+                self.assertEqual(listed[0], exploited["VulnerabilityID"])
+
+    def test_fix_now_from_epss_outranks_a_higher_severity(self):
+        likely = _vuln(9999, "HIGH", percentile=0.97)
+        listed = self._listed(self._criticals(40) + [likely])
+        self.assertEqual(listed[0], likely["VulnerabilityID"])
+
+    def test_known_exploited_outranks_other_fix_now(self):
+        exploited = _vuln(1, "LOW")
+        _mark_kev(exploited)
+        likely = _vuln(2, "CRITICAL", percentile=0.99)
+        critical = _vuln(3, "CRITICAL", percentile=0.5)
+        self.assertEqual(
+            self._listed([critical, likely, exploited]),
+            ["CVE-2099-00001", "CVE-2099-00002", "CVE-2099-00003"],
+        )
+
+    def test_severity_orders_findings_within_a_tier(self):
+        exploited = [_vuln(1, "MEDIUM"), _vuln(2, "CRITICAL")]
+        _mark_kev(*exploited)
+        likely = [_vuln(3, "HIGH", percentile=0.95), _vuln(4, "CRITICAL", percentile=0.95)]
+        self.assertEqual(
+            self._listed(exploited + likely),
+            ["CVE-2099-00002", "CVE-2099-00001", "CVE-2099-00004", "CVE-2099-00003"],
+        )
+
+    def test_high_epss_below_fix_now_does_not_outrank_severity(self):
+        monitored = _vuln(1, "MEDIUM", percentile=0.99)
+        critical = _vuln(2, "CRITICAL", percentile=0.1)
+        self.assertEqual(
+            self._listed([monitored, critical]), ["CVE-2099-00002", "CVE-2099-00001"]
+        )
+
+    def test_unscored_critical_is_not_displaced_by_tiered_lows(self):
+        lows = [_vuln(i, "LOW", percentile=0.1) for i in range(1, 41)]
+        unscored = _vuln(9999, "CRITICAL")
+        listed = self._listed(lows + [unscored])
+        self.assertEqual(listed[0], unscored["VulnerabilityID"])
+
+    def test_ties_keep_scanner_order(self):
+        findings = [_vuln(n, "HIGH", percentile=0.5) for n in (30, 10, 20)]
+        self.assertEqual(
+            self._listed(findings),
+            ["CVE-2099-00030", "CVE-2099-00010", "CVE-2099-00020"],
+        )
+
+    def test_known_exploited_findings_are_capped_like_any_other(self):
+        exploited = [_vuln(i, "HIGH") for i in range(1, 46)]
+        _mark_kev(*exploited)
+        context = self._context(exploited)
+        self.assertEqual(
+            context.count("kev=known_exploited"),
+            ai_analysis.MAX_VULNERABILITIES_IN_CONTEXT,
+        )
+        self.assertIn("... and 5 further lower-ranked findings not listed", context)
+
+    def test_scan_results_keep_their_order(self):
+        low, critical = _vuln(1, "LOW"), _vuln(2, "CRITICAL")
+        findings = [low, critical]
+        self._context(findings)
+        self.assertEqual(findings, [low, critical])
 
 
 class TestPromptInjectionHardening(unittest.TestCase):
@@ -260,13 +385,111 @@ class TestPromptInjectionHardening(unittest.TestCase):
         )
 
 
+def _tagged_results(critical_in="web", high_in="worker", scan_mode="compose"):
+    """Findings as a Compose scan tags them: "<service> (<source>)"."""
+    package = {"PkgName": "libexample", "InstalledVersion": "1.0"}
+    return {
+        "scan_mode": scan_mode,
+        "json_data": [
+            {**package, "VulnerabilityID": "CVE-2099-0001", "Severity": "CRITICAL",
+             "Target": f"{critical_in} (shop/{critical_in} (debian 12.5))"},
+            {**package, "VulnerabilityID": "CVE-2099-0002", "Severity": "HIGH",
+             "Target": f"{high_in} (shop/{high_in} (debian 12.5))"},
+            {"VulnerabilityID": "DS002", "Severity": "HIGH", "PkgName": "dockerfile",
+             "InstalledVersion": "N/A", "Line": 4, "Title": "Runs as root",
+             "Target": "web (/home/alice/shop (old)/web/Dockerfile.prod)"},
+        ],
+    }
+
+
+def _line(context, finding_id):
+    return next(line for line in context.splitlines() if finding_id in line)
+
+
+class TestComposeAttribution(unittest.TestCase):
+    """Without the service, the model cannot tell which of two containers a
+    finding belongs to."""
+
+    def _context(self, results):
+        return ai_analysis.build_context("services: {}", "docker-compose file", results)
+
+    def test_package_findings_name_their_service(self):
+        context = self._context(_tagged_results())
+        self.assertIn("service=web", _line(context, "CVE-2099-0001"))
+        self.assertIn("service=worker", _line(context, "CVE-2099-0002"))
+
+    def test_swapping_the_owners_changes_the_prompt(self):
+        self.assertNotEqual(
+            self._context(_tagged_results("web", "worker")),
+            self._context(_tagged_results("worker", "web")),
+        )
+
+    def test_dockerfile_findings_name_their_service_and_file(self):
+        line = _line(self._context(_tagged_results()), "DS002")
+        self.assertIn("service=web  file=Dockerfile.prod  line=4", line)
+
+    def test_local_directories_never_reach_the_prompt(self):
+        context = self._context(_tagged_results())
+        self.assertNotIn("/home/alice", context)
+        self.assertNotIn("shop (old)", context)
+
+    def test_other_scans_are_not_given_a_service(self):
+        """A Trivy image target also has brackets, and is not a service."""
+        context = self._context(_tagged_results(scan_mode="image_only"))
+        self.assertNotIn("service=", context)
+        self.assertNotIn("file=", context)
+
+    def test_an_untagged_compose_finding_gets_no_service(self):
+        results = _tagged_results()
+        for finding in results["json_data"]:
+            finding["Target"] = "/home/alice/web/Dockerfile"
+        context = self._context(results)
+        self.assertNotIn("service=", context)
+        self.assertNotIn("/home/alice", context)
+
+    def test_a_folder_with_brackets_is_not_read_as_a_service(self):
+        results = _tagged_results()
+        for finding in results["json_data"]:
+            finding["Target"] = "/home/alice/shop (old)/Dockerfile"
+        context = self._context(results)
+        self.assertNotIn("service=", context)
+        self.assertNotIn("/home/alice", context)
+
+    def test_the_orchestrator_tags_reach_the_prompt(self):
+        """Ties the prompt builder to the Target format the scanner writes."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "Dockerfile").write_text("FROM alpine:3.20\n")
+            compose = Path(folder, "compose.yml")
+            compose.write_text(
+                "services:\n  api:\n    build: .\n    image: shop/api:1.0\n"
+            )
+            with patch("docksec.compose_scanner.DockerSecurityScanner") as scanner:
+                scanner.return_value.run_full_scan.return_value = {
+                    "dockerfile_scan": {"success": True},
+                    "image_scan": {"success": True},
+                    "json_data": [{
+                        "VulnerabilityID": "DS002", "Severity": "HIGH",
+                        "PkgName": "dockerfile", "InstalledVersion": "N/A",
+                        "Title": "Runs as root",
+                        "Target": str(Path(folder, "Dockerfile")),
+                    }],
+                }
+                results = ComposeOrchestrator(str(compose)).run_full_scan()
+            context = self._context(results)
+
+        self.assertIn("service=api  file=Dockerfile", _line(context, "DS002"))
+        self.assertNotIn(folder, context)
+
+
 class TestPromptVersioning(unittest.TestCase):
     """Prompt text is product behavior; a silent edit is a silent behavior
     change."""
 
     def test_prompt_version_is_set(self):
         # v3: KEV known-exploited marker added to the vulnerability context.
-        self.assertGreaterEqual(ai_analysis.PROMPT_VERSION, 3)
+        # v4: Compose service and Dockerfile name added to finding lines.
+        # v5: package vulnerabilities ranked by KEV and Fix Now before severity.
+        self.assertGreaterEqual(ai_analysis.PROMPT_VERSION, 5)
 
     def test_kev_marker_reaches_the_prompt(self):
         results = _results()
