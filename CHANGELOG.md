@@ -62,6 +62,11 @@ All notable changes to DockSec are documented in this file.
   replaced sections with a similar heading, such as `## DockSec exceptions`.
   (#553)
 
+- **A Dockerfile scanner that stops halfway is no longer reported as a clean
+  scan.** When Hadolint or `trivy config` was killed while it wrote its results,
+  DockSec could not read them and said "No Dockerfile issues found". The scan
+  is now reported as incomplete, as when the scanner is not installed. (#543)
+
 - **DockSec no longer fails to start from a read-only working directory.** It
   created a `results` folder in the current directory on every run, even with
   `--output-dir`, so a scan in a container with the code mounted read-only
