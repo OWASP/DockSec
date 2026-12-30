@@ -426,8 +426,17 @@ class TestBaseImages(unittest.TestCase):
             'RUN echo "a <<EOF b"',
             "RUN echo 'a <<EOF'",
             "RUN echo $((1 << 2))",
+            "RUN echo $(( 1<<8 ))",
+            "RUN echo $(( (1<<8) + (2<<4) ))",
+            "RUN echo $((1<<8))",
+            "RUN echo ok # <<EOF",
+            "RUN echo ok;# <<EOF",
             "RUN cat <<<EOF",
+            "RUN cat <<<<EOF",
             "RUN echo x<<EOF",
+            "RUN echo foo=1<<EOF",
+            'RUN ["echo", "<<EOF"]',
+            "RUN cat <<'EOF",
             "LABEL a=<<EOF",
             "CMD <<EOF",
         ):
@@ -439,7 +448,24 @@ class TestBaseImages(unittest.TestCase):
             ("RUN python3 <<'PY' && echo ok", "FROM x\nPY"),
             ('RUN <<"E.O-F"', "FROM x\nE.O-F"),
             ("RUN 3<<EOF cat", "FROM x\nEOF"),
+            ("RUN cat <<\\EOF", "FROM x\nEOF"),
+            ("RUN cat <<-\\EOF", "\tFROM x\n\tEOF"),
+            ("RUN cat <<E\\OF", "FROM x\nEOF"),
+            ("RUN cat <<E'O'F", "FROM x\nEOF"),
+            ("RUN cat <<EOF>/tmp/a", "FROM x\nEOF"),
+            ("RUN cat <<EOF>>/tmp/a", "FROM x\nEOF"),
+            ("RUN cat <<EOF;echo ok", "FROM x\nEOF"),
+            ("RUN cat <<EOF|wc -l", "FROM x\nEOF"),
+            ("RUN cat <<EOF&&echo ok", "FROM x\nEOF"),
+            ("RUN (cat <<EOF)", "FROM x\nEOF"),
+            ("RUN echo $(cat <<EOF)", "FROM x\nEOF"),
+            ("RUN cat <<A>/tmp/a && cat <<B>/tmp/b", "FROM x\nA\nFROM y\nB"),
+            ("RUN echo foo#bar <<EOF", "FROM x\nEOF"),
+            ("RUN cat <<'EOF>a'", "FROM x\nEOF>a"),
+            ("RUN echo $(( (1<<8) )) && cat <<EOF", "FROM x\nEOF"),
+            ("RUN [ -f /tmp/a ] && cat <<EOF", "FROM x\nEOF"),
             ("COPY <<A <<B /etc/", "FROM x\nA\nFROM y\nB"),
+            ("COPY <<\\EOF /etc/app.conf", "FROM x\nEOF"),
             ("ONBUILD RUN <<EOF", "FROM x\nEOF"),
         ):
             with self.subTest(run=run):
@@ -447,7 +473,13 @@ class TestBaseImages(unittest.TestCase):
                 self.assertEqual(self.lines(dockerfile), [1, dockerfile.count("\n")])
 
     def test_undecidable_dockerfiles_are_an_error(self):
-        for dockerfile in ("FROM a\nRUN <<EOF\nFROM b\n", "ARG A=1\n", ""):
+        for dockerfile in (
+            "FROM a\nRUN <<EOF\nFROM b\n",
+            "FROM a\nRUN cat <<\\EOF\nFROM b\n",
+            "FROM a\nRUN cat <<EOF>/tmp/a\nFROM b\n",
+            "ARG A=1\n",
+            "",
+        ):
             with self.subTest(dockerfile=dockerfile):
                 with self.assertRaises(provenance.DockerfileError):
                     self.images(dockerfile)
