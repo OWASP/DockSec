@@ -573,13 +573,17 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 "specified" if shared == {"default"}
                 else f"network '{sorted(shared)[0]}'"
             )
+            finding_ids = ["compose-plaintext-secret-env"]
+            # That finding is only reported when no service sets networks.
+            if not any("networks" in s["config"] for s in view.values()):
+                finding_ids.append("compose-no-network-segmentation")
             chains.append(_chain(
                 "chain-lateral-to-datastore",
                 f"'{entry_name}' is internet-facing and can reach '{target_name}' "
                 f"with a committed credential",
                 Severity.HIGH.value,
                 [entry_name, target_name],
-                ["compose-plaintext-secret-env", "compose-no-network-segmentation"],
+                finding_ids,
                 f"'{entry_name}' accepts connections from outside the host and shares "
                 f"{network_note} with '{target_name}'. '{target_name}' is not exposed "
                 f"directly, but its credential ({', '.join(target['credentials'])}) is "

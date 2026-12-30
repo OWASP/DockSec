@@ -346,6 +346,31 @@ class TestLateralMovement(unittest.TestCase):
             [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
         )
 
+    def test_segmentation_finding_only_when_no_service_sets_networks(self):
+        rule = "compose-no-network-segmentation"
+        web = {"image": "nginx", "ports": ["80:80"]}
+        db = {"image": "postgres:16", "environment": {"POSTGRES_PASSWORD": "x"}}
+        found = chains.detect(_stack({"web": web, "db": db}))
+        lateral = [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"]
+        self.assertEqual(len(lateral), 1)
+        self.assertIn(rule, lateral[0]["finding_ids"])
+        for network in ("app", "default"):
+            found = chains.detect(_stack({
+                "web": {**web, "networks": [network]},
+                "db": {**db, "networks": [network]},
+            }))
+            lateral = [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"]
+            self.assertEqual(len(lateral), 1)
+            self.assertNotIn(rule, lateral[0]["finding_ids"])
+        found = chains.detect(_stack({
+            "web": web,
+            "db": db,
+            "other": {"image": "busybox", "networks": ["isolated"]},
+        }))
+        lateral = [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"]
+        self.assertEqual(len(lateral), 1)
+        self.assertNotIn(rule, lateral[0]["finding_ids"])
+
 
 class TestLateralEscape(unittest.TestCase):
     """An internet-facing service that can reach one able to control the host."""
