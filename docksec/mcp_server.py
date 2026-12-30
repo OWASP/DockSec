@@ -77,6 +77,19 @@ def _redact(value: Any) -> Any:
     return value
 
 
+def _gap_messages(payload: Any) -> List[str]:
+    """Return the completeness gap messages of a scan payload, if it has any."""
+    for key in ("scan_info", "completeness", "gaps"):
+        payload = payload.get(key) if isinstance(payload, dict) else None
+    if not isinstance(payload, list):
+        return []
+    return [
+        gap["message"]
+        for gap in payload
+        if isinstance(gap, dict) and isinstance(gap.get("message"), str)
+    ]
+
+
 def run_scan(kind: str, target: str, root: Path) -> Dict[str, Any]:
     """Run one scan and return its `--json` payload, redacted."""
     args = scan_args(kind, target, root)
@@ -97,12 +110,13 @@ def run_scan(kind: str, target: str, root: Path) -> Dict[str, Any]:
         payload = json.loads(completed.stdout)
     except json.JSONDecodeError:
         payload = None
+    if not isinstance(payload, dict):
+        payload = None
     # Exit 1 means findings at or above --fail-on, which is still a result.
     # Exit 3 means the scan could not look, which is not the same as clean.
     if completed.returncode in (0, 1) and payload is not None:
         return _redact(payload)
-    gaps = (payload or {}).get("scan_info", {}).get("completeness", {}).get("gaps", [])
-    reason = "; ".join(gap["message"] for gap in gaps) or completed.stderr
+    reason = "; ".join(_gap_messages(payload)) or completed.stderr
     reason = redact_content(reason)[0][-MAX_ERROR_CHARS:]
     raise ValueError(f"Scan failed (exit {completed.returncode}): {reason}")
 

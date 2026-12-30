@@ -101,6 +101,9 @@ def test_scan_output_is_redacted(monkeypatch, workdir):
 INCOMPLETE = json.dumps(
     {"scan_info": {"completeness": {"gaps": [{"message": "Trivy did not run"}]}}}
 )
+ONE_GAP_UNNAMED = json.dumps(
+    {"scan_info": {"completeness": {"gaps": [{}, {"message": "Trivy did not run"}]}}}
+)
 
 
 @pytest.mark.parametrize(
@@ -108,6 +111,9 @@ INCOMPLETE = json.dumps(
     [
         (3, "", "Missing required tools: hadolint", "exit 3.*hadolint"),
         (3, INCOMPLETE, "", "exit 3.*Trivy did not run"),
+        (3, ONE_GAP_UNNAMED, "", "exit 3.*Trivy did not run"),
+        (3, '["not", "a", "report"]', "Trivy crashed", "exit 3.*Trivy crashed"),
+        (0, '"not a report"', "bad output", "exit 0.*bad output"),
         (2, "", "error: unrecognized arguments", "exit 2.*unrecognized"),
         (1, '{"vulnerabilities": []}', "", None),
     ],
