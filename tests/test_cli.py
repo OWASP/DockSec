@@ -481,7 +481,7 @@ class TestCLIHelpers(unittest.TestCase):
         counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
         lines = _quick_take_lines(results, counts, run_ai=True)
         self.assertTrue(
-            any("2 of 3 services could not be scanned: web, db" in line for line in lines)
+            any("2 of 3 services could not be fully scanned: web, db" in line for line in lines)
         )
 
     def test_quick_take_counts_a_doubly_failed_service_once(self):
@@ -499,7 +499,7 @@ class TestCLIHelpers(unittest.TestCase):
         counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
         lines = _quick_take_lines(results, counts, run_ai=True)
         self.assertTrue(
-            any("1 of 2 services could not be scanned: web" in line for line in lines)
+            any("1 of 2 services could not be fully scanned: web" in line for line in lines)
         )
 
     def test_quick_take_reports_failures_without_a_service_total(self):
@@ -512,7 +512,7 @@ class TestCLIHelpers(unittest.TestCase):
         counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
         lines = _quick_take_lines(results, counts, run_ai=True)
         self.assertTrue(
-            any("1 service(s) could not be scanned: web" in line for line in lines)
+            any("1 service(s) could not be fully scanned: web" in line for line in lines)
         )
 
     def test_quick_take_stays_silent_when_every_service_scanned(self):
@@ -526,7 +526,7 @@ class TestCLIHelpers(unittest.TestCase):
         }
         counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
         lines = _quick_take_lines(results, counts, run_ai=True)
-        self.assertFalse(any("could not be scanned" in line for line in lines))
+        self.assertFalse(any("could not be fully scanned" in line for line in lines))
 
     def test_suggest_next_command_recommends_image_scan(self):
         from docksec.cli import _suggest_next_command
