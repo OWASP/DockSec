@@ -473,6 +473,53 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 fix,
             ))
 
+    # Chain 6: lateral movement to a container escape. An internet-facing service
+    # shares a network with a service that is not exposed but can control the host.
+    for entry_name, entry in view.items():
+        if not entry["internet_facing"]:
+            continue
+        # Already covered by chain-exposed-escape-path.
+        if entry["privileged"] or entry["socket_mounted"]:
+            continue
+        for target_name, target in view.items():
+            if target_name == entry_name or target["internet_facing"]:
+                continue
+            if not (target["privileged"] or target["socket_mounted"]):
+                continue
+            # Published on localhost only: left out, as issue #293 asks.
+            if target["config"].get("ports"):
+                continue
+            shared = entry["networks"] & target["networks"]
+            if not shared:
+                continue
+
+            mechanism = (
+                "mounts the Docker socket" if target["socket_mounted"]
+                else "runs privileged"
+            )
+            escape_finding = (
+                "compose-docker-socket-mount" if target["socket_mounted"]
+                else "compose-privileged"
+            )
+            finding_ids = [escape_finding]
+            # That finding is only reported when no service sets networks.
+            if not any("networks" in s["config"] for s in view.values()):
+                finding_ids.append("compose-no-network-segmentation")
+            chains.append(_chain(
+                "chain-lateral-to-escape",
+                f"'{entry_name}' is internet-facing and can reach '{target_name}', "
+                f"which {mechanism}",
+                Severity.CRITICAL.value,
+                [entry_name, target_name],
+                finding_ids,
+                f"'{entry_name}' accepts connections from outside the host and shares "
+                f"network '{sorted(shared)[0]}' with '{target_name}', which {mechanism}. "
+                f"Compromising '{entry_name}' and then '{target_name}' leads to control "
+                f"of the host.",
+                f"Put '{target_name}' on its own network that '{entry_name}' does not "
+                f"join.",
+            ))
+
     # Chain 3: lateral movement. An internet-facing service shares a network
     # with a credentialed datastore that is not itself exposed. Each service
     # looks acceptable alone; together they are a path.

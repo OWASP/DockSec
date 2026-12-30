@@ -108,6 +108,13 @@ All notable changes to DockSec are documented in this file.
   DockSec printed the file as a relative path, and Windows has none between two
   drives. It now shows the full path. (#572)
 
+### Added
+
+- **A new `chain-lateral-to-escape` exploit chain flags an internet-facing service that
+  shares a network with a privileged or Docker-socket-mounting service.** The second
+  service is not exposed itself, so `chain-exposed-escape-path` did not cover the pair.
+  It is always CRITICAL. (#293)
+
 ## 2026.12.29
 
 ### Fixed

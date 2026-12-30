@@ -282,6 +282,75 @@ class TestLateralMovement(unittest.TestCase):
         )
 
 
+class TestLateralEscape(unittest.TestCase):
+    """An internet-facing service that can reach one able to control the host."""
+
+    WEB = {"image": "nginx", "ports": ["80:80"]}
+    WORKER = {"image": "worker", "privileged": True}
+
+    def _found(self, web, worker):
+        return [
+            c for c in chains.detect(_stack({"web": web, "worker": worker}))
+            if c["chain_id"] == "chain-lateral-to-escape"
+        ]
+
+    def test_privileged_service_is_critical(self):
+        found = self._found(self.WEB, self.WORKER)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "CRITICAL")
+        self.assertEqual(found[0]["services"], ["web", "worker"])
+        self.assertIn("compose-privileged", found[0]["finding_ids"])
+
+    def test_socket_mounting_service_is_critical(self):
+        found = self._found(self.WEB, {
+            "image": "worker",
+            "volumes": ["/var/run/docker.sock:/var/run/docker.sock"],
+        })
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "CRITICAL")
+        self.assertIn("compose-docker-socket-mount", found[0]["finding_ids"])
+
+    def test_ordinary_service_is_not_a_chain(self):
+        self.assertEqual(self._found(self.WEB, {"image": "worker"}), [])
+
+    def test_separate_networks_are_not_a_chain(self):
+        self.assertEqual(self._found(
+            {**self.WEB, "networks": ["front"]},
+            {**self.WORKER, "networks": ["back"]},
+        ), [])
+
+    def test_localhost_only_entry_is_not_a_chain(self):
+        self.assertEqual(self._found(
+            {"image": "nginx", "ports": ["127.0.0.1:80:80"]}, self.WORKER,
+        ), [])
+
+    def test_localhost_only_target_is_not_a_chain(self):
+        self.assertEqual(self._found(
+            self.WEB, {**self.WORKER, "ports": ["127.0.0.1:9000:9000"]},
+        ), [])
+
+    def test_exposed_target_is_left_to_the_escape_path_chain(self):
+        self.assertEqual(self._found(
+            self.WEB, {**self.WORKER, "ports": ["9000:9000"]},
+        ), [])
+
+    def test_entry_that_can_already_escape_is_not_double_reported(self):
+        self.assertEqual(self._found(
+            {**self.WEB, "privileged": True}, self.WORKER,
+        ), [])
+
+    def test_segmentation_finding_only_when_no_service_sets_networks(self):
+        rule = "compose-no-network-segmentation"
+        self.assertIn(rule, self._found(self.WEB, self.WORKER)[0]["finding_ids"])
+        for network in ("app", "default"):
+            found = self._found(
+                {**self.WEB, "networks": [network]},
+                {**self.WORKER, "networks": [network]},
+            )
+            self.assertEqual(len(found), 1)
+            self.assertNotIn(rule, found[0]["finding_ids"])
+
+
 class TestExposedHostMount(unittest.TestCase):
     """An internet-facing service that bind-mounts a sensitive host path."""
 
