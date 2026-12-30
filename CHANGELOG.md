@@ -113,6 +113,11 @@ All notable changes to DockSec are documented in this file.
   gap, so `--incomplete-policy fail` exits with 3. Failed image scans are no
   longer cached. (#493)
 
+- **A failed Dockerfile scan is no longer cached.** When Hadolint or Trivy's
+  config scan failed once in a scan with an image, the incomplete result was
+  reused for 24 hours, so `--fail-on` kept passing after the scanner worked
+  again. The next run now scans again. (#586)
+
 - **`--baseline` no longer accepts more than what was saved.** After one
   dangerous capability, host mount, published port or plaintext secret of a
   service was in the baseline, every other one in that service passed
