@@ -454,6 +454,31 @@ def test_redacts_secret_after_trailing_backslash_in_quotes(
             f"ENV API_KEY={REDACTED}x FOO=bar",
             1,
         ),
+        (
+            'ENV NOTE="a \\" API_KEY="x"',
+            f'ENV NOTE="a \\" API_KEY={REDACTED}',
+            1,
+        ),
+        (
+            'ENV NOTE="a \\" API_KEY="x',
+            f'ENV NOTE="a \\" API_KEY={REDACTED}',
+            1,
+        ),
+        (
+            'ENV NOTE="a \\" API_KEY=hunter2',
+            f'ENV NOTE="a \\" API_KEY={REDACTED}',
+            1,
+        ),
+        (
+            "      password: ${X} TOKEN=literal",
+            f"      password: {REDACTED}",
+            1,
+        ),
+        (
+            "      password: ${X} KEY=val",
+            f"      password: {REDACTED}",
+            1,
+        ),
     ],
 )
 def test_redacts_unclosed_quote_eq_assignment(line, expected, expected_count):
