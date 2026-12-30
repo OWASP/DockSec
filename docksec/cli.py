@@ -674,6 +674,9 @@ def main() -> None:
             f"{type(exc).__name__}: run failed", only_if_empty=True
         )
         final_code = _write_audit_record(audit_state, 3)
+        # Say why, on the terminal only: the record must not carry the text.
+        from docksec import output
+        output.error(f"{type(exc).__name__}: {exc}")
         sys.exit(final_code if final_code != 0 else 3)
     if code in (2, 3):
         audit_state.set_error(
