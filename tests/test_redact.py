@@ -263,3 +263,70 @@ def test_redacts_secrets_in_command_arguments(line, expected):
 )
 def test_leaves_command_arguments_without_a_literal_secret_alone(line):
     assert redact_content(f"{line}\nUSER app\n") == (f"{line}\nUSER app\n", 0)
+
+
+@pytest.mark.parametrize(
+    "line, expected, expected_count",
+    [
+        # YAML mapping values containing inner key=val must redact the whole value.
+        ('      api_key: "REAL_SECRET_VALUE token=v2"', f"      api_key: {REDACTED}", 1),
+        ('      password: "s3cr3t;pwd=dummy"', f"      password: {REDACTED}", 1),
+        (
+            '      token: "https://example.com/?auth=1&sig=REAL_SECRET"',
+            f"      token: {REDACTED}",
+            1,
+        ),
+        ("      password: ${X} TOKEN=literal", f"      password: {REDACTED}", 1),
+        ("      password: ${X} KEY=val", f"      password: {REDACTED}", 1),
+        ("      password: 'it''s secret token=v2'", f"      password: {REDACTED}", 1),
+        # Escaped quotes and trailing backslashes inside quoted KEY=value pairs.
+        (r'ENV API_KEY="foo \"REAL_SECRET_TAIL\""', f"ENV API_KEY={REDACTED}", 1),
+        (
+            r'ENV API_KEY="a \\" OTHER_SECRET=hunter2',
+            f"ENV API_KEY={REDACTED} OTHER_SECRET={REDACTED}",
+            2,
+        ),
+        # Secrets inside trailing YAML comments on redacted list/mapping lines.
+        (
+            "      - DB_PASSWORD=first # backup_password=second",
+            f"      - DB_PASSWORD={REDACTED} # backup_password={REDACTED}",
+            2,
+        ),
+        (
+            '      - "DB_PASSWORD=first" # backup_password=second',
+            f'      - "DB_PASSWORD={REDACTED}" # backup_password={REDACTED}',
+            2,
+        ),
+        (
+            '      api_key: "secret token=v2" # backup_token=other',
+            f"      api_key: {REDACTED} # backup_token={REDACTED}",
+            2,
+        ),
+        (
+            r'      password: "foo" # backup_password="bar \"baz\""',
+            f"      password: {REDACTED} # backup_password={REDACTED}",
+            2,
+        ),
+        # Placeholder values followed by a secret in a trailing comment.
+        (
+            "      password: ${X} # old_password=hunter2",
+            f"      password: ${{X}} # old_password={REDACTED}",
+            1,
+        ),
+        (
+            "      - API_TOKEN=${API_TOKEN} # old_password=hunter2",
+            f"      - API_TOKEN=${{API_TOKEN}} # old_password={REDACTED}",
+            1,
+        ),
+        # Quoted value followed by a plain comment stays count=1.
+        (
+            '      api_key: "secret token=v2" # dev only',
+            f"      api_key: {REDACTED} # dev only",
+            1,
+        ),
+    ],
+)
+def test_redacts_yaml_key_val_escaped_quotes_and_comment_secrets(
+    line, expected, expected_count
+):
+    assert redact_content(f"{line}\n") == (f"{expected}\n", expected_count)

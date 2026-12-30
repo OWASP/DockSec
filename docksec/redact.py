@@ -48,14 +48,15 @@ _URL_CREDENTIALS = re.compile(
     r"(?P<prefix>[a-zA-Z][a-zA-Z0-9+.-]*://[^:@/\s]*:)(?P<pw>[^@/\s]+)(?P<at>@)"
 )
 
-# KEY=value pairs (Dockerfile ENV/ARG, compose list-style environment, .env
-# lines). Values may be quoted; interpolations like ${VAR} are left alone.
-_ASSIGN_EQ = re.compile(
-    r"(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)=(?P<val>\"[^\"]*\"|'[^']*'|[^\s]+)"
-)
-
 # A complete YAML quoted string, with \" or '' for a quote inside it.
 _QUOTED = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')"""
+
+# KEY=value pairs (Dockerfile ENV/ARG, compose list-style environment, .env
+# lines). Values may be quoted (including escaped quotes); interpolations like
+# ${VAR} are left alone.
+_ASSIGN_EQ = re.compile(
+    rf"(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)=(?P<val>{_QUOTED}|[^\s]+)"
+)
 
 # YAML mapping style: KEY: value (compose dict-style environment). The key may
 # be quoted. In YAML, a "#" starts a comment only after whitespace and outside
@@ -255,8 +256,8 @@ def redact_content(content: str) -> Tuple[str, int]:
 
     lines = []
     for line in content.split("\n"):
-        original = line
         m = _ASSIGN_LIST_ITEM.match(line)
+        cm = _ASSIGN_COLON.match(line) if not m else None
         if (
             m
             and _SECRET_KEY.search(m.group("key"))
@@ -264,26 +265,19 @@ def redact_content(content: str) -> Tuple[str, int]:
         ):
             count += 1
             quote = m.group("quote")
-            line = (
-                f"{m.group('lead')}{quote}{m.group('key')}={REDACTED}{quote}"
-                f"{m.group('comment') or ''}"
-            )
+            comment = _ASSIGN_EQ.sub(_sub_eq, m.group("comment") or "")
+            line = f"{m.group('lead')}{quote}{m.group('key')}={REDACTED}{quote}{comment}"
+        elif (
+            cm
+            and _SECRET_KEY.search(cm.group("key"))
+            and not _is_placeholder(cm.group("val") or cm.group("rest"))
+        ):
+            count += 1
+            quote = cm.group("quote")
+            comment = _ASSIGN_EQ.sub(_sub_eq, cm.group("comment") or "")
+            line = f"{cm.group('lead')}{quote}{cm.group('key')}{quote}: {REDACTED}{comment}"
         else:
             line = _ASSIGN_EQ.sub(_sub_eq, line)
-
-        if line == original:
-            m = _ASSIGN_COLON.match(line)
-            if (
-                m
-                and _SECRET_KEY.search(m.group("key"))
-                and not _is_placeholder(m.group("val") or m.group("rest"))
-            ):
-                count += 1
-                quote = m.group("quote")
-                line = (
-                    f"{m.group('lead')}{quote}{m.group('key')}{quote}: {REDACTED}"
-                    f"{m.group('comment') or ''}"
-                )
 
         # Passwords embedded in URL userinfo (scheme://user:password@host).
         def _sub_url(match: re.Match) -> str:
