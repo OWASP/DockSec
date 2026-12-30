@@ -318,6 +318,26 @@ def test_leaves_command_arguments_without_a_literal_secret_alone(line):
             f"      - API_TOKEN=${{API_TOKEN}} # old_password={REDACTED}",
             1,
         ),
+        (
+            "      - API_TOKEN=${X} other_password=hunter2",
+            f"      - API_TOKEN={REDACTED}",
+            1,
+        ),
+        (
+            '      - "API_TOKEN=${X}" # other_password=hunter2',
+            f'      - "API_TOKEN=${{X}}" # other_password={REDACTED}',
+            1,
+        ),
+        (
+            '      - "API_TOKEN=${X}" other_password=hunter2',
+            f'      - "API_TOKEN=${{X}}" other_password={REDACTED}',
+            1,
+        ),
+        (
+            "      - DB_HOST=x # backup_password=hunter2",
+            f"      - DB_HOST=x # backup_password={REDACTED}",
+            1,
+        ),
         # Quoted value followed by a plain comment stays count=1.
         (
             '      api_key: "secret token=v2" # dev only',
