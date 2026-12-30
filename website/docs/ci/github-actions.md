@@ -9,7 +9,7 @@ sidebar_position: 0
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: OWASP/DockSec@v2026.12.29
+- uses: OWASP/DockSec@v2026.12.30
   with:
     dockerfile: Dockerfile
     scan_only: 'true'
@@ -25,7 +25,7 @@ With `compose` or `image_only: 'true'`, `dockerfile` is not used, so the
 repository does not need one:
 
 ```yaml
-- uses: OWASP/DockSec@v2026.12.29
+- uses: OWASP/DockSec@v2026.12.30
   with:
     compose: docker-compose.yml
     scan_only: 'true'
@@ -40,7 +40,7 @@ request and in the Security tab:
 
 ```yaml
 - name: Run DockSec
-  uses: OWASP/DockSec@v2026.12.29
+  uses: OWASP/DockSec@v2026.12.30
   with:
     dockerfile: Dockerfile
     scan_only: 'true'
