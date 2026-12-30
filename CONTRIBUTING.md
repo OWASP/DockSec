@@ -94,6 +94,9 @@ Unsure where to begin? Look for issues labeled:
 - `help wanted` - Issues where we need community help
 - `documentation` - Documentation improvements
 
+Optional: [star DockSec on GitHub](https://github.com/OWASP/DockSec) if it helps your work.
+Stars help others discover the project.
+
 ### Pull Requests
 
 1. **Fork the repository** and create your branch from `main`
