@@ -1930,3 +1930,212 @@ def test_existing_audit_file_mode_is_respected(tmp_path):
     audit_path.chmod(0o640)
     audit_log.append_record(str(audit_path), {"exit_code": 0})
     assert audit_path.stat().st_mode & 0o777 == 0o640
+
+
+def test_long_rule_ids_gap_codes_and_standard_basenames_not_redacted():
+    rule_ids = [
+        "compose-missing-healthcheck",
+        "compose-docker-socket-mount",
+        "compose-dangerous-capabilities",
+        "compose-disabled-security-opt",
+        "compose-env-file-secret-risk",
+        "compose-latest-or-untagged-image",
+        "compose-no-network-segmentation",
+        "compose-plaintext-secret-env",
+        "compose-port-bound-all-interfaces",
+        "compose-sensitive-host-mount",
+        "dockerfile-ai-baked-credential",
+        "dockerfile-ai-unverified-model-download",
+        "image-unexpected-signer",
+    ]
+    gap_codes = [
+        "COMPOSE_SERVICE_SCAN_FAILED",
+        "COMPOSE_DOCKERFILE_NOT_FOUND",
+        "COMPOSE_INCLUDE_NOT_SCANNED",
+        "IMAGE_SIGNATURE_NOT_CHECKED",
+    ]
+    basenames = [
+        "docker-compose.override.yml",
+        "docker-compose.production.yml",
+        "Dockerfile.production.linux",
+        "docker-compose-insecure.yml",
+        "Dockerfile.ai-serving-hardened",
+        "Dockerfile.ai-serving-insecure",
+        "Dockerfile.golang-multistage",
+        "docker-compose.staging-v2.yml",
+    ]
+
+    record = audit_log.build_record(
+        version="2026.12.29.1",
+        scan_mode="compose",
+        targets={
+            "dockerfile": "/repo/examples/dockerfile/Dockerfile.ai-serving-hardened",
+            "image": None,
+            "compose_file": "/repo/docker-compose.production.yml",
+        },
+        exit_code=1,
+        waivers={
+            "count": len(rule_ids),
+            "ids": rule_ids,
+            "configured_ids": rule_ids,
+            "ignore_file": "/repo/.docksec-ignore.production.yml",
+        },
+        disabled_rules={
+            "count": len(rule_ids),
+            "ids": rule_ids,
+            "configured": rule_ids,
+        },
+        completeness={
+            "complete": False,
+            "has_detection_gap": True,
+            "has_remediation_gap": False,
+            "gaps": [
+                {"impact": "detection", "code": code, "message": "raw detail"}
+                for code in gap_codes
+            ],
+        },
+        fix={
+            "status": "applied",
+            "dry_run": False,
+            "files_edited": [f"/repo/{name}" for name in basenames],
+            "findings_before": 1,
+            "findings_after": 0,
+            "edits_applied": 1,
+            "rules": rule_ids,
+        },
+    )
+
+    assert record["targets"]["dockerfile"] == "Dockerfile.ai-serving-hardened"
+    assert record["targets"]["compose_file"] == "docker-compose.production.yml"
+    assert record["waivers"]["ids"] == rule_ids
+    assert record["waivers"]["configured_ids"] == rule_ids
+    assert record["waivers"]["ignore_file"] == ".docksec-ignore.production.yml"
+    assert record["disabled_rules"]["ids"] == rule_ids
+    assert record["disabled_rules"]["configured"] == rule_ids
+    assert record["fix"]["files_edited"] == basenames
+    assert record["fix"]["rules"] == rule_ids
+    assert [gap["code"] for gap in record["completeness"]["gaps"]] == gap_codes
+    assert record["completeness"]["gaps"][0]["message"] == (
+        "One or more compose services could not be scanned."
+    )
+
+
+def test_all_source_of_truth_rule_ids_and_gap_codes_pass_audit_sanitizer():
+    import ast
+    from pathlib import Path
+
+    from docksec import eol, findings, provenance
+
+    repo_root = Path(__file__).resolve().parent.parent
+
+    completeness_tree = ast.parse(
+        (repo_root / "docksec" / "completeness.py").read_text(encoding="utf-8")
+    )
+    gap_codes = {
+        node.args[0].value
+        for node in ast.walk(completeness_tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("detection_gap", "remediation_gap")
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    }
+
+    compose_tree = ast.parse(
+        (repo_root / "docksec" / "compose_scanner.py").read_text(encoding="utf-8")
+    )
+    compose_ids = {
+        node.value
+        for node in ast.walk(compose_tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.startswith("compose-")
+    }
+
+    rules_dir = repo_root / "docs" / "rules"
+    documented_ids = {
+        path.stem for path in rules_dir.glob("*.md") if path.name != "README.md"
+    }
+
+    registry_ids = {
+        findings.AI_PICKLE_MODEL_RULE,
+        findings.AI_UNVERIFIED_DOWNLOAD_RULE,
+        findings.AI_BAKED_CREDENTIAL_RULE,
+        eol.RULE_ID,
+        provenance.RULE_UNSIGNED,
+        provenance.RULE_WRONG_SIGNER,
+    }
+
+    all_ids = (
+        gap_codes
+        | compose_ids
+        | documented_ids
+        | registry_ids
+        | set(audit_log._GAP_MESSAGES)
+    )
+    assert gap_codes
+    assert compose_ids
+    assert documented_ids
+
+    for identifier in sorted(all_ids):
+        assert audit_log._sanitize_id(identifier) == identifier
+        assert identifier.lower() in audit_log._KNOWN_AUDIT_IDS
+
+    # Keep _KNOWN_AUDIT_IDS in exact sync with the real registries.
+    assert audit_log._KNOWN_AUDIT_IDS == {item.lower() for item in all_ids}
+
+
+def test_passphrase_and_token_secrets_still_redacted():
+    secret_ids = [
+        "correct-horse-battery-staple",
+        "hunter-two-long-password-here",
+        "my_database_root_password_value",
+        "SOME_LONG_UPPERCASE_SECRET_VALUE",
+        "baresecretvalue1234567890abcdef",
+        "prefix-abcdefghijklmnopqrstuvwxyz",
+        "abcd1234-efgh5678-ijkl9012",
+        "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        "12345678-90123456-78901234",
+        "my-service-prod-1234567890abcdef",
+        "AbCdEfGh-IjKlMnOp-QrStUvWx",
+        "aBcDeFgH-iJkLmNoP-qRsTuVwX",
+    ]
+    secret_paths = [
+        "/srv/correct-horse-battery-staple.yml",
+        "/srv/Dockerfile.correct-horse-battery-staple",
+        "/srv/docker-compose.correct-horse-battery-staple.yml",
+        "/srv/AbCdEfGh-IjKlMnOp-QrStUvWx.yml",
+        "/srv/my-service-prod-1234567890abcdef.yml",
+    ]
+    record = audit_log.build_record(
+        version="2026.12.29.1",
+        scan_mode="full",
+        targets={
+            "dockerfile": secret_paths[1],
+            "image": None,
+            "compose_file": secret_paths[2],
+        },
+        exit_code=0,
+        waivers={
+            "count": len(secret_ids),
+            "ids": secret_ids,
+            "ignore_file": secret_paths[0],
+        },
+        fix={
+            "status": "applied",
+            "dry_run": False,
+            "files_edited": secret_paths,
+            "findings_before": 1,
+            "findings_after": 0,
+            "edits_applied": 1,
+            "rules": secret_ids,
+        },
+    )
+
+    assert record["waivers"]["ids"] == [REDACTED] * len(secret_ids)
+    assert record["waivers"]["ignore_file"] == REDACTED
+    assert record["targets"]["dockerfile"] == REDACTED
+    assert record["targets"]["compose_file"] == REDACTED
+    assert record["fix"]["files_edited"] == [REDACTED] * len(secret_paths)
+    assert record["fix"]["rules"] == [REDACTED] * len(secret_ids)

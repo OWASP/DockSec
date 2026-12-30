@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 OPENVEX_CONTEXT = "https://openvex.dev/ns/v0.2.0"
 
@@ -50,23 +51,89 @@ def _tooling() -> str:
         return "docksec"
 
 
+def _split_image_reference(ref: str) -> Tuple[str, str, str, Optional[str], Optional[str]]:
+    """Split a container image reference into ``(registry, path, name, tag, digest)``."""
+    if "@" in ref:
+        name_and_tag, digest = ref.split("@", 1)
+    else:
+        name_and_tag, digest = ref, None
+
+    last_slash = name_and_tag.rfind("/")
+    last_colon = name_and_tag.rfind(":")
+    if last_colon > last_slash:
+        repo_path = name_and_tag[:last_colon]
+        tag: Optional[str] = name_and_tag[last_colon + 1:] or None
+    else:
+        repo_path, tag = name_and_tag, None
+
+    if "/" in repo_path:
+        first, rest = repo_path.split("/", 1)
+        if "." in first or ":" in first or first == "localhost":
+            if first in ("docker.io", "index.docker.io", "registry-1.docker.io"):
+                registry = "index.docker.io"
+            else:
+                registry = first
+            path = rest
+        else:
+            registry = "index.docker.io"
+            path = repo_path
+    else:
+        registry = "index.docker.io"
+        path = repo_path
+
+    if registry == "index.docker.io" and "/" not in path:
+        path = f"library/{path}"
+
+    name = path.rsplit("/", 1)[-1]
+    return registry, path, name, tag, digest
+
+
 def product_identifiers(image: Optional[str] = None,
                         dockerfile: Optional[str] = None) -> List[str]:
     """Return the OpenVEX product identifiers for the scanned target.
 
-    An image reference with a digest becomes an ``pkg:oci`` purl, since the
-    digest pins the exact artifact the waiver applies to. A plain image
-    reference is kept as a ``pkg:docker`` purl, and a Dockerfile becomes its
-    file URI. Falls back to an empty list when neither is known.
+    An image reference with a digest becomes a single ``pkg:oci`` purl with
+    ``repository_url``, since the digest pins the exact artifact. An image
+    reference without a digest emits both a ``pkg:oci`` purl (with
+    ``repository_url`` and optional ``tag``) for Grype and a valid
+    ``pkg:docker`` purl (using ``@`` for tags) for Docker Scout. A Dockerfile
+    becomes its file URI. Falls back to an empty list when neither is known.
     """
     products: List[str] = []
     if image:
         ref = image.strip()
-        if "@" in ref:
-            name, digest = ref.split("@", 1)
-            products.append(f"pkg:oci/{name}@{digest}")
+        registry, path, name, tag, digest = _split_image_reference(ref)
+        repository_url = f"{registry}/{path}"
+        encoded_name = quote(name, safe="")
+        encoded_repo_url = quote(repository_url, safe="")
+        encoded_path = "/".join(quote(segment, safe="") for segment in path.split("/"))
+        if digest:
+            # Prefer the immutable digest over any accompanying tag (e.g. nginx:1.27@sha256:...).
+            encoded_digest = quote(digest, safe="")
+            products.append(
+                f"pkg:oci/{encoded_name}@{encoded_digest}?repository_url={encoded_repo_url}"
+            )
         else:
-            products.append(f"pkg:docker/{ref}")
+            oci_purl = f"pkg:oci/{encoded_name}?repository_url={encoded_repo_url}"
+            if tag:
+                encoded_tag = quote(tag, safe="")
+                oci_purl += f"&tag={encoded_tag}"
+            products.append(oci_purl)
+
+            # Per purl-spec docker examples, official Docker Hub images omit library/.
+            docker_path = (
+                encoded_name
+                if registry == "index.docker.io" and path.startswith("library/")
+                else encoded_path
+            )
+            if tag:
+                encoded_tag = quote(tag, safe="")
+                docker_purl = f"pkg:docker/{docker_path}@{encoded_tag}"
+            else:
+                docker_purl = f"pkg:docker/{docker_path}"
+            if registry != "index.docker.io":
+                docker_purl += f"?repository_url={quote(registry, safe='')}"
+            products.append(docker_purl)
     if not products and dockerfile:
         products.append(Path(dockerfile).resolve().as_uri())
     return products
