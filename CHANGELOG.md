@@ -34,6 +34,12 @@ All notable changes to DockSec are documented in this file.
   waived. Dockerfiles with several findings score lower than before, so
   `score_version` is now 8. (#581)
 
+- **The AI pass now sees known-exploited and Fix Now vulnerabilities first.** It
+  is sent at most 40 package vulnerabilities, chosen by severity alone, so a KEV
+  or `Fix Now` CVE could be left out. KEV findings now come first, then other
+  `Fix Now` findings, then severity. The limit, the scanner findings, the
+  security score and exit codes are unchanged. `PROMPT_VERSION` is now 5. (#522)
+
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
   and 4 volumes per service, and cut the rest without a note. (#531)
@@ -112,6 +118,11 @@ All notable changes to DockSec are documented in this file.
   unreadable output, the image was reported as clean. This is now a detection
   gap, so `--incomplete-policy fail` exits with 3. Failed image scans are no
   longer cached. (#493)
+
+- **A failed Dockerfile scan is no longer cached.** When Hadolint or Trivy's
+  config scan failed once in a scan with an image, the incomplete result was
+  reused for 24 hours, so `--fail-on` kept passing after the scanner worked
+  again. The next run now scans again. (#586)
 
 - **`--baseline` no longer accepts more than what was saved.** After one
   dangerous capability, host mount, published port or plaintext secret of a
