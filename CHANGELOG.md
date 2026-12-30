@@ -65,6 +65,16 @@ All notable changes to DockSec are documented in this file.
   exploit chain detection but gave no plaintext secret finding. Keys ending in
   `_FILE` or `_PATH` and `${VAR}` references are still not flagged. (#654)
 
+- **`--fix` no longer breaks `docker build` when the `appuser` user or group
+  already exists.** The `RUN` line that `--fix` added to create `appuser` failed
+  the build if that name was already taken, although DockSec listed the change
+  as applied. If a `RUN` line in the final image (or a stage it builds on)
+  already creates `appuser` with `useradd`, `adduser`, `groupadd` or `addgroup`,
+  no user is added and the finding is listed for review with its line number.
+  Otherwise the added line first checks with `id -u appuser` and creates the
+  user only if it is missing. A group named `appuser` without a user, from the
+  base image, a heredoc or a build argument, can still break the build. (#657)
+
 ## 2026.12.30
 
 ### Changed
