@@ -1987,11 +1987,12 @@ def test_legitimate_long_rule_ids_gap_codes_and_basenames_not_redacted():
             "dry_run": False,
             "files_edited": [
                 "Dockerfile.production.linux",
+                "production.linux.Dockerfile",
                 "examples/compose/docker-compose-insecure.yml",
                 "examples/dockerfile/Dockerfile.ai-serving-insecure",
                 "examples/dockerfile/Dockerfile.golang-multistage",
             ],
-            "edits_applied": 4,
+            "edits_applied": 5,
             "rules": rule_ids,
         },
     )
@@ -2009,6 +2010,7 @@ def test_legitimate_long_rule_ids_gap_codes_and_basenames_not_redacted():
     )
     assert record["fix"]["files_edited"] == [
         "Dockerfile.production.linux",
+        "production.linux.Dockerfile",
         "docker-compose-insecure.yml",
         "Dockerfile.ai-serving-insecure",
         "Dockerfile.golang-multistage",
@@ -2025,6 +2027,14 @@ def test_legitimate_long_rule_ids_gap_codes_and_basenames_not_redacted():
         "12345678-90123456-78901234",
         "prefix-abcd1234567890efgh.yml",
         "AbCdEfGh-IjKlMnOp-QrStUvWx",
+        "correct-horse-battery-staple",
+        "CORRECT-HORSE-BATTERY-STAPLE",
+        "abcdefgh-ijklmnop-qrstuvwx",
+        "alpha-bravo-charlie-delta-echo-7",
+        "compose-correct-horse-battery-staple",
+        "Dockerfile.correct-horse-battery-staple",
+        "docker-compose.alpha-bravo-charlie-delta-echo-7.yml",
+        "correct-horse-battery-staple.Dockerfile",
         "compose-missing-health\u0441heck",
     ],
 )
@@ -2035,6 +2045,8 @@ def test_split_and_random_tokens_still_redacted(token):
         targets={"dockerfile": f"/srv/{token}", "image": None, "compose_file": None},
         exit_code=0,
         waivers={"ids": [token]},
+        fix={"status": "applied", "files_edited": [f"/srv/{token}"], "edits_applied": 1},
     )
     assert record["targets"]["dockerfile"] == REDACTED
     assert record["waivers"]["ids"] == [REDACTED]
+    assert record["fix"]["files_edited"] == [REDACTED]
