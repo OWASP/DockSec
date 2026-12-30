@@ -224,6 +224,111 @@ def test_latest_or_untagged_image_handles_registry_port(
     assert ("compose-latest-or-untagged-image" in finding_ids) is expected_finding
 
 
+@pytest.mark.parametrize(
+    ("dockerfile", "expected_finding"),
+    [
+        (
+            "FROM alpine:3.20\nUSER app\nCMD [\"sleep\", \"infinity\"]\n",
+            False,
+        ),
+        (
+            "FROM alpine:3.20\nUSER root\nCMD [\"sleep\", \"infinity\"]\n",
+            True,
+        ),
+        (
+            "FROM alpine:3.20\nCMD [\"sleep\", \"infinity\"]\n",
+            True,
+        ),
+        (
+            "FROM alpine:3.20 AS build\nUSER app\n"
+            "FROM alpine:3.20\nCMD [\"sleep\", \"infinity\"]\n",
+            True,
+        ),
+        (
+            "FROM alpine:3.20 AS build\nUSER root\n"
+            "FROM alpine:3.20\nUSER 1000:1000\nCMD [\"sleep\", \"infinity\"]\n",
+            False,
+        ),
+    ],
+)
+def test_compose_non_root_user_checks_build_dockerfile(
+    tmp_path, dockerfile, expected_finding
+):
+    (tmp_path / "Dockerfile").write_text(dockerfile)
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    build: .\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert ("compose-no-non-root-user" in finding_ids) is expected_finding
+
+
+def test_compose_non_root_user_checks_build_dict_dockerfile(tmp_path):
+    (tmp_path / "Dockerfile.app").write_text(
+        "FROM alpine:3.20\nUSER app\nCMD [\"sleep\", \"infinity\"]\n"
+    )
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    build:\n"
+        "      context: .\n"
+        "      dockerfile: Dockerfile.app\n"
+    )
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-no-non-root-user" not in finding_ids
+
+
+@pytest.mark.parametrize(
+    "build_yaml",
+    [
+        "build: https://example.com/repo.git\n",
+        "build:\n      dockerfile_inline: \"FROM alpine:3.20\\nUSER app\\n\"\n",
+        "build: 42\n",
+        "build: .\n",
+    ],
+)
+def test_compose_non_root_user_ignores_unusable_build(tmp_path, build_yaml):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    " + build_yaml)
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-no-non-root-user" in finding_ids
+
+
+def test_compose_non_root_user_ignores_dynamic_user(tmp_path):
+    (tmp_path / "Dockerfile").write_text(
+        "FROM alpine:3.20\nUSER $APP_USER\nCMD [\"sleep\", \"infinity\"]\n"
+    )
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    build: .\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-no-non-root-user" in finding_ids
+
+
+def test_compose_non_root_user_ignores_unreadable_dockerfile(tmp_path, monkeypatch):
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.20\nUSER app\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    build: .\n")
+
+    scanner = ComposeScanner(str(compose))
+
+    def raise_oserror(*args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr("builtins.open", raise_oserror)
+    assert scanner._dockerfile_sets_non_root_user({"build": "."}) is False
+
+
 def test_line_numbers(vulnerable_compose_file):
     scanner = ComposeScanner(vulnerable_compose_file)
     scanner.parse()

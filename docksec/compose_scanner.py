@@ -422,12 +422,70 @@ class ComposeScanner:
 
     def _check_no_non_root_user(self, service: str, config: dict, default_line: int):
         if 'user' not in config:
+            if self._dockerfile_sets_non_root_user(config):
+                return
             self._add_finding(
                 "compose-no-non-root-user", Severity.MEDIUM, "No Non-Root User",
                 "A service has no user directive and the image likely runs as root.",
                 "Set a non-root user.",
                 service, default_line
             )
+
+    def _build_dockerfile_path(self, config: dict) -> Optional[str]:
+        """Return the local Dockerfile for a service's ``build:``, if any."""
+
+        build = config.get('build')
+        if not build or not _expects_local_dockerfile(build):
+            return None
+        if isinstance(build, str):
+            context, dockerfile = build, 'Dockerfile'
+        elif isinstance(build, dict):
+            context = build.get('context', '.')
+            dockerfile = build.get('dockerfile', 'Dockerfile')
+        else:
+            return None
+
+        path = os.path.expanduser(os.path.join(context, dockerfile))
+        candidates = (
+            os.path.join(os.path.dirname(self.compose_path), path),
+            path,
+        )
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+        return None
+
+    def _dockerfile_sets_non_root_user(self, config: dict) -> bool:
+        """Whether the local Dockerfile's final stage ends with a non-root USER."""
+
+        dockerfile_path = self._build_dockerfile_path(config)
+        if not dockerfile_path:
+            return False
+        try:
+            with open(dockerfile_path, 'r', encoding='utf-8', errors='replace') as f:
+                lines = f.readlines()
+        except OSError:
+            return False
+
+        final_user = None
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line or line.startswith('#'):
+                continue
+            parts = line.split(None, 1)
+            instruction = parts[0].upper()
+            if instruction == 'FROM':
+                # Only the final build stage determines the image user.
+                final_user = None
+            elif instruction == 'USER' and len(parts) > 1:
+                final_user = parts[1].strip().split()[0]
+
+        if not final_user:
+            return False
+        principal = final_user.split(':', 1)[0].strip().strip('"\'').lower()
+        if not principal or principal in ('root', '0') or principal.startswith('$'):
+            return False
+        return True
 
     def _check_latest_or_untagged_image(self, service: str, config: dict, default_line: int):
         image = config.get('image', '')
