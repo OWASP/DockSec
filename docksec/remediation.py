@@ -167,19 +167,37 @@ def _package_manager_hint(finding: Dict) -> Optional[str]:
     return _PACKAGE_MANAGERS_BY_NAME.get(target.rsplit("/", 1)[-1])
 
 
+# "a", "b" and "m" only count in front of a number: 2.0.0b1 and 11.0.0-M17 are
+# pre-releases, OpenSSL 1.1.1b is not.
+_PRE_RELEASE = re.compile(
+    r"(alpha|beta|canary|cr|dev|milestone|pre|preview|rc|snapshot|[abm](?=[0-9]))"
+    r"(?![A-Za-z])",
+    re.IGNORECASE,
+)
+
+
 def _parse_version_key(version: str):
     """Sort key for version strings: every run of digits compared numerically.
 
     Digits are split from letters, so deb12u10 ranks above deb12u9 and r10 above
-    r9. A number ranks above letters in the same position, as in RPM.
+    r9. A number ranks above letters in the same position, as in RPM. A
+    pre-release ranks below the end of the version: 5.0.0-beta.3 below 5.0.0.
 
     Good enough to pick the highest of a set of candidate fix versions, without
     taking on a full PEP 440 / semver dependency for a display concern.
     """
-    return [
-        (1, int(part), "") if part.isdigit() else (0, 0, part)
-        for part in re.findall(r"[0-9]+|[A-Za-z]+", version)
-    ]
+    key = []
+    for token in re.finditer(r"[0-9]+|[A-Za-z]+", version):
+        part = token.group()
+        if part.isdigit():
+            key.append((1, int(part), ""))
+        else:
+            key.append((-1 if _PRE_RELEASE.match(version, token.start()) else 0, 0, part))
+    return key + [(0, -1, "")]
+
+
+def _is_stable(version: str) -> bool:
+    return all(rank >= 0 for rank, _, _ in _parse_version_key(version))
 
 
 def _best_fixed_version(raw: str) -> str:
@@ -187,13 +205,13 @@ def _best_fixed_version(raw: str) -> str:
 
     Trivy reports every fixed version across an advisory's affected ranges, so
     for npm packages this arrives as "10.2.1, 9.0.6, 8.0.5, ...". Pasting the
-    whole list produces a command that cannot run; the highest version is the
-    one a user upgrading today wants.
+    whole list produces a command that cannot run; the highest stable version is
+    the one a user upgrading today wants.
     """
     candidates = [part.strip() for part in str(raw).split(",") if part.strip()]
     if len(candidates) <= 1:
         return candidates[0] if candidates else str(raw).strip()
-    return max(candidates, key=_parse_version_key)
+    return max(candidates, key=lambda v: (_is_stable(v), _parse_version_key(v)))
 
 
 def _upgrade_command(package: str, version: str, manager: Optional[str]) -> str:
