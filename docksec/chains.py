@@ -258,10 +258,16 @@ def _normalize_posix_path(path: str) -> str:
 
 
 def _mounts_docker_socket(entry) -> bool:
-    """Return True if a volume entry names the Docker socket on either side."""
-    source, _ = _parse_volume(entry) or ("", False)
-    # Matching /run/docker.sock also covers /var/run/docker.sock, the same socket.
-    return "/run/docker.sock" in f"{entry} {_normalize_posix_path(source)}"
+    """Return True if the host source is the rootful Docker socket."""
+    parsed = _parse_volume(entry)
+    if not parsed:
+        return False
+
+    source, _ = parsed
+    normalized = _normalize_posix_path(source)
+
+    # /var/run is commonly a symlink to /run on Linux.
+    return normalized in ("/run/docker.sock", "/var/run/docker.sock")
 
 
 def _is_sensitive_host_path(source: str) -> bool:

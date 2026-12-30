@@ -251,6 +251,18 @@ class TestExposedEscapePath(unittest.TestCase):
         self.assertTrue(any(c["chain_id"] == "chain-exposed-escape-path" for c in found))
         self.assertIn("Docker socket", found[0]["title"])
 
+    def test_socket_destination_does_not_trigger_escape_chain(self):
+        found = chains.detect(_stack({
+            "web": {
+                "image": "nginx",
+                "ports": ["80:80"],
+                "volumes": ["./fake.sock:/var/run/docker.sock"],
+            }
+        }))
+        self.assertFalse(any(
+            c["chain_id"] == "chain-exposed-escape-path" for c in found
+        ))
+
     def test_socket_mount_is_found_in_every_spelling(self):
         for source in ("/var/run//docker.sock", "/var/run/./docker.sock"):
             for volume in (f"{source}:/s", {"type": "bind", "source": source, "target": "/s"}):
