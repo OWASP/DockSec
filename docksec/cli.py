@@ -1155,11 +1155,18 @@ def _main_impl(audit_state: _AuditState) -> int:
                 try:
                     ai_file_content, redacted_count = redact_compose_content(ai_file_content)
                 except ValueError:
+                    from docksec.redact import redact_content
+
+                    ai_file_content, redacted_count = redact_content(ai_file_content)
                     output.warn(
-                        "Compose AI analysis skipped because the file could not be "
-                        "safely parsed and redacted. Scanner results are unaffected."
+                        "Compose YAML redaction could not be applied; "
+                        "using fallback secret redaction for AI analysis."
                     )
-                    ai_file_content = None
+                    if redacted_count:
+                        output.info(
+                            f"Masked {redacted_count} secret-looking value(s) "
+                            "before AI analysis"
+                        )
                 else:
                     if redacted_count:
                         output.info(

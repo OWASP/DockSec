@@ -12,6 +12,7 @@ values and full-fidelity analysis is preferred).
 """
 
 import re
+from bisect import bisect_left, bisect_right
 from typing import List, Tuple
 
 from ruamel.yaml import YAML
@@ -195,15 +196,22 @@ def redact_compose_content(content: str) -> Tuple[str, int]:
     known_secrets = set()
     secret_lines = set()
 
+    scalar_tokens = {
+        token.start_mark.index: token
+        for token in tokens
+        if token.__class__.__name__ == "ScalarToken"
+    }
+    scalar_starts = sorted(scalar_tokens)
+
     def scalar_span(node):
+        first = bisect_left(scalar_starts, node.start_mark.index)
+        last = bisect_right(scalar_starts, node.end_mark.index)
         candidates = [
-            token
-            for token in tokens
-            if token.__class__.__name__ == "ScalarToken"
-            and token.value == node.value
-            and token.style == node.style
-            and token.start_mark.index >= node.start_mark.index
-            and token.end_mark.index <= node.end_mark.index
+            scalar_tokens[position]
+            for position in scalar_starts[first:last]
+            if scalar_tokens[position].value == node.value
+            and scalar_tokens[position].style == node.style
+            and scalar_tokens[position].end_mark.index <= node.end_mark.index
         ]
 
         if len(candidates) != 1:
@@ -268,25 +276,31 @@ def redact_compose_content(content: str) -> Tuple[str, int]:
         if updated != value:
             add_replacement(start, end, value, yaml_scalar=True)
 
-    def walk(node):
+
+    def walk(node, secret_context=False):
         if isinstance(node, MappingNode):
             for key, value in node.value:
-                if isinstance(key, ScalarNode) and isinstance(value, ScalarNode):
-                    inspect_scalar(
-                        value,
-                        secret_key=bool(_SECRET_KEY.search(str(key.value))),
-                    )
-                elif isinstance(value, ScalarNode):
-                    inspect_scalar(value)
+                key_is_secret = secret_context or (
+                    isinstance(key, ScalarNode)
+                    and bool(_SECRET_KEY.search(str(key.value)))
+                )
+
+                if isinstance(value, ScalarNode):
+                    inspect_scalar(value, secret_key=key_is_secret)
                 elif isinstance(value, (MappingNode, SequenceNode)):
-                    walk(value)
+                    walk(value, secret_context=key_is_secret)
 
         elif isinstance(node, SequenceNode):
             for child in node.value:
                 if isinstance(child, ScalarNode):
-                    inspect_scalar(child, assignment=True)
+                    inspect_scalar(
+                        child,
+                        secret_key=secret_context,
+                        assignment=not secret_context,
+                    )
                 else:
-                    walk(child)
+                    walk(child, secret_context=secret_context)
+
 
     try:
         walk(root)
@@ -346,8 +360,33 @@ def redact_content(content: str) -> Tuple[str, int]:
             return f"{key}={REDACTED}"
         return match.group(0)
 
+    source_lines = content.split("\n")
+    index = 0
+    while index < len(source_lines):
+        header = _ASSIGN_COLON.match(source_lines[index])
+        if header and _SECRET_KEY.search(header.group("key")):
+            indicator = (header.group("val") or "").strip()
+            if re.fullmatch(r"[|>](?:[1-9][+-]?|[+-][1-9]?)?", indicator):
+                parent_indent = len(source_lines[index]) - len(
+                    source_lines[index].lstrip()
+                )
+                cursor = index + 1
+                while cursor < len(source_lines):
+                    candidate = source_lines[cursor]
+                    if not candidate.strip():
+                        cursor += 1
+                        continue
+                    indent = len(candidate) - len(candidate.lstrip())
+                    if indent <= parent_indent:
+                        break
+                    source_lines[cursor] = candidate[:indent] + REDACTED
+                    cursor += 1
+                index = cursor
+                continue
+        index += 1
+
     lines = []
-    for line in content.split("\n"):
+    for line in source_lines:
         original = line
         quoted_list = _ASSIGN_QUOTED_LIST.match(line)
         if (

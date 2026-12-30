@@ -379,3 +379,90 @@ def test_redacts_hash_that_does_not_start_a_comment(line, expected):
 )
 def test_leaves_compose_lines_without_a_literal_secret_alone(line):
     assert redact_content(f"{line}\n") == (f"{line}\n", 0)
+
+
+def test_compose_redacts_nested_auth_mapping():
+    content = "auth:\n  user: admin\n  pass: hunter2\n"
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 2
+    assert parsed["auth"]["user"] == REDACTED
+    assert parsed["auth"]["pass"] == REDACTED
+    assert "admin" not in redacted
+    assert "hunter2" not in redacted
+
+
+def test_compose_redacts_nested_credentials_mapping():
+    content = "credentials:\n  username: sam\n  password: secret123\n"
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 2
+    assert parsed["credentials"]["username"] == REDACTED
+    assert parsed["credentials"]["password"] == REDACTED
+    assert "sam" not in redacted
+    assert "secret123" not in redacted
+
+
+def test_compose_redacts_secret_key_sequence():
+    content = "token: [abc123, xyz456]\n"
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 2
+    assert parsed["token"] == [REDACTED, REDACTED]
+    assert "abc123" not in redacted
+    assert "xyz456" not in redacted
+
+
+def test_compose_preserves_non_secret_nested_mapping():
+    content = "app:\n  name: demo\n  mode: production\n"
+    redacted, count = redact_compose_content(content)
+
+    assert count == 0
+    assert redacted == content
+
+def test_fallback_redacts_literal_secret_block_scalar():
+    content = (
+        "environment:\n"
+        "  DB_PASSWORD: |\n"
+        "    multiline-secret\n"
+        "    another-secret\n"
+        "  APP_MODE: production\n"
+    )
+
+    redacted, count = redact_content(content)
+
+    assert count == 1
+    assert "multiline-secret" not in redacted
+    assert "another-secret" not in redacted
+    assert "APP_MODE: production" in redacted
+
+
+def test_fallback_redacts_folded_secret_block_scalar():
+    content = (
+        "environment:\n"
+        "  API_TOKEN: >-\n"
+        "    folded-secret\n"
+        "    another-secret\n"
+    )
+
+    redacted, count = redact_content(content)
+
+    assert count == 1
+    assert "folded-secret" not in redacted
+    assert "another-secret" not in redacted
+
+def test_compose_redacts_repeated_scalar_values():
+    content = (
+        "environment: { DB_PASSWORD: shared-secret, "
+        "API_TOKEN: shared-secret }\n"
+    )
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 2
+    assert parsed["environment"]["DB_PASSWORD"] == REDACTED
+    assert parsed["environment"]["API_TOKEN"] == REDACTED
+    assert "shared-secret" not in redacted
