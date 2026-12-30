@@ -24,6 +24,13 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **`DOCKSEC_MAX_RETRIES_LLM` now counts retries for Gemini.** The value was
+  used as the total number of attempts, so Gemini retried one time fewer than
+  configured, and not at all at `1`. This changes how many requests existing
+  configurations send: at the default of `2`, a failing request is now attempted
+  3 times instead of 2, so a stalled request takes longer to give up and can use
+  more quota. On `google-genai` below 1.68.0, a value of `0` used to send 5
+  requests and now sends 1.
 - **A Compose scan now finds the Docker socket however its path is written.** A
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
   socket, but neither the rule nor the exploit chain reported it. (#562)
