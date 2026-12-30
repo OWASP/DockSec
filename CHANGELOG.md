@@ -30,6 +30,13 @@ All notable changes to DockSec are documented in this file.
   whitespace and outside quotes, as in YAML. References such as `${DB_PASSWORD}`
   are still left alone. (#527)
 
+- **Secrets passed as command arguments no longer reach the AI provider.**
+  Redaction matched `--password=value` but not `--password value`,
+  `docker login -p`, `curl -u user:value`, a header such as
+  `Authorization: Bearer value`, the same options in an exec-form `CMD`, or an
+  `ENV KEY` with its value on the next line. References such as `$TOKEN` and
+  `$(cat /run/secrets/token)` stay visible. (#568)
+
 ### Fixed
 
 - **`DOCKSEC_MAX_RETRIES_LLM` now counts retries for Gemini.** The value was
