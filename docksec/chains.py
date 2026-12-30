@@ -19,6 +19,7 @@ bearing for the detection itself.
 
 import ipaddress
 import posixpath
+import re
 from typing import Dict, List, Optional, Tuple
 
 from docksec.enums import Severity
@@ -72,26 +73,32 @@ def is_loopback_host(host: object) -> bool:
 
 
 def _parse_port(entry) -> tuple:
-    """Return (host_ip, published_port) for a compose port entry."""
-    if isinstance(entry, dict):
-        published = entry.get("published") or entry.get("target")
-        try:
-            return entry.get("host_ip"), int(str(published))
-        except (TypeError, ValueError):
-            return entry.get("host_ip"), None
+    """Return (host_ip, published_port) for a compose port entry.
 
-    text = str(entry).split("/")[0]
-    parts = text.rsplit(":", 2)
-    host_ip, published = None, None
-    if len(parts) == 3:
-        # An IPv6 host IP is written in brackets here: "[::1]:5432:5432".
-        host_ip, published = parts[0].strip("[]"), parts[1]
-    elif len(parts) == 2:
-        published = parts[0]
+    published_port is an int, an inclusive (start, end) tuple for a port range
+    ("5432-5433"), or None when it cannot be determined.
+    """
+    if isinstance(entry, dict):
+        host_ip = entry.get("host_ip")
+        published = entry.get("published") or entry.get("target")
     else:
-        published = parts[0]
+        text = str(entry).split("/")[0]
+        parts = text.rsplit(":", 2)
+        host_ip, published = None, None
+        if len(parts) == 3:
+            # An IPv6 host IP is written in brackets here: "[::1]:5432:5432".
+            host_ip, published = parts[0].strip("[]"), parts[1]
+        elif len(parts) == 2:
+            published = parts[0]
+        else:
+            published = parts[0]
+    text = str(published)
+    port_range = re.fullmatch(r"([0-9]+)-([0-9]+)", text.strip())
     try:
-        return host_ip, int(str(published))
+        if port_range:
+            start, end = int(port_range[1]), int(port_range[2])
+            return host_ip, (start, end) if start <= end else None
+        return host_ip, int(text)
     except (TypeError, ValueError):
         return host_ip, None
 
@@ -338,8 +345,15 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             continue
         exposed_sensitive = []
         for entry in config.get("ports") or []:
-            host_ip, port = _parse_port(entry)
-            if port in SENSITIVE_SERVICE_PORTS:
+            host_ip, published = _parse_port(entry)
+            if isinstance(published, tuple):
+                # Compare each sensitive port with the bounds instead of
+                # expanding the range, so a huge range costs no more.
+                start, end = published
+                sensitive = sorted(p for p in SENSITIVE_SERVICE_PORTS if start <= p <= end)
+            else:
+                sensitive = [published] if published in SENSITIVE_SERVICE_PORTS else []
+            for port in sensitive:
                 bound_locally = is_loopback_host(host_ip)
                 exposed_sensitive.append({
                     "port": port,

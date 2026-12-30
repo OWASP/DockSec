@@ -135,6 +135,43 @@ class TestExposedCredentialedDatastore(unittest.TestCase):
         self.assertTrue(found)
 
 
+class TestPublishedPortRanges(unittest.TestCase):
+    """A sensitive port inside a published range is exposed too (#626)."""
+
+    def _found(self, port):
+        return chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": [port],
+                "environment": {"POSTGRES_PASSWORD": "hunter2"},
+            }
+        }))
+
+    def _assert_postgres_exposed(self, port):
+        found = self._found(port)
+        self.assertEqual(
+            [c["chain_id"] for c in found],
+            ["chain-exposed-credentialed-datastore"],
+        )
+        self.assertIn("PostgreSQL", found[0]["title"])
+        self.assertIn("Port 5432", found[0]["narrative"])
+
+    def test_single_port_is_exposed(self):
+        self._assert_postgres_exposed("5432:5432")
+
+    def test_range_including_sensitive_port_is_exposed(self):
+        self._assert_postgres_exposed("5432-5433:5432-5433")
+
+    def test_long_syntax_range_including_sensitive_port_is_exposed(self):
+        self._assert_postgres_exposed({"target": 80, "published": "5432-5433"})
+
+    def test_range_without_sensitive_port_is_not_a_chain(self):
+        self.assertEqual(self._found("8000-8010:8000-8010"), [])
+
+    def test_loopback_range_is_not_a_chain(self):
+        self.assertEqual(self._found("127.0.0.1:5432-5433:5432-5433"), [])
+
+
 class TestUnauthenticatedAIServices(unittest.TestCase):
     """AI and notebook services have no login to steal.
 
