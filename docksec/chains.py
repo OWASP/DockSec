@@ -192,7 +192,9 @@ def _is_root_user(config: Dict) -> bool:
     user = config.get("user")
     if user is None:
         return True
-    return str(user).strip().lower() in ("", "0", "0:0", "root", "root:root")
+    # "user:group": the group does not change which user the process runs as.
+    name = str(user).split(":", 1)[0].strip().lower()
+    return name in ("", "0", "root")
 
 
 def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
@@ -224,6 +226,13 @@ def _normalize_posix_path(path: str) -> str:
     """Normalize redundant slashes and dot segments while keeping POSIX roots."""
     collapsed = posixpath.normpath("/" + path.lstrip("/"))
     return "/" if collapsed == "//" else collapsed
+
+
+def _mounts_docker_socket(entry) -> bool:
+    """Return True if a volume entry names the Docker socket on either side."""
+    source, _ = _parse_volume(entry) or ("", False)
+    # Matching /run/docker.sock also covers /var/run/docker.sock, the same socket.
+    return "/run/docker.sock" in f"{entry} {_normalize_posix_path(source)}"
 
 
 def _is_sensitive_host_path(source: str) -> bool:
@@ -324,9 +333,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "sensitive_ports": exposed_sensitive,
             "internet_facing": _is_internet_facing(config),
             "privileged": bool(config.get("privileged")),
-            "socket_mounted": any(
-                "/run/docker.sock" in str(v) for v in volume_list
-            ),
+            "socket_mounted": any(_mounts_docker_socket(v) for v in volume_list),
             "sensitive_host_mounts": _sensitive_host_mounts(config),
             "root_user": _is_root_user(config),
             "mounts": _service_mounts(config),

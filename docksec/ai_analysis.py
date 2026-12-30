@@ -32,6 +32,7 @@ from typing import Dict, List, Optional, Tuple
 
 from docksec.completeness import DETECTION
 from docksec.enums import Severity
+from docksec.epss import FIX_NOW
 from docksec.findings import is_package_finding
 from docksec.utils import get_custom_logger
 
@@ -40,7 +41,7 @@ logger = get_custom_logger(__name__)
 # Bumped whenever the prompt or the expected output shape changes. Recorded in
 # the results payload so a change in AI output can be attributed to a prompt
 # revision rather than mistaken for drift in the model.
-PROMPT_VERSION = 4
+PROMPT_VERSION = 5
 
 # Bound the context sent to the model. A 400-CVE image would otherwise produce a
 # prompt that is mostly noise, and the findings that matter are the ranked ones.
@@ -99,6 +100,19 @@ def _severity_sort_key(finding: Dict):
     return -Severity.rank(finding.get("Severity"))
 
 
+def _vulnerability_sort_key(finding: Dict):
+    """Known exploited first, then other Fix Now findings, then severity.
+
+    The other priority tiers are not used: a finding without an EPSS score has
+    none, and an unscored CRITICAL would fall below a scored LOW.
+    """
+    return (
+        not finding.get("KEV"),
+        finding.get("Priority") != FIX_NOW,
+        _severity_sort_key(finding),
+    )
+
+
 def _compose_origin(finding: Dict) -> Tuple[str, str]:
     """Split the "<service> (<source>)" target a Compose scan writes.
 
@@ -113,12 +127,12 @@ def _compose_origin(finding: Dict) -> Tuple[str, str]:
 
 
 def _format_vulnerabilities(vulnerabilities: List[Dict], compose: bool = False) -> str:
-    """Render package vulnerabilities, most severe first, with fix and exploitation data."""
+    """Render package vulnerabilities, most urgent first, with fix and exploitation data."""
     package_vulns = [v for v in vulnerabilities if is_package_finding(v)]
     if not package_vulns:
         return "No package vulnerabilities were found."
 
-    package_vulns.sort(key=_severity_sort_key)
+    package_vulns.sort(key=_vulnerability_sort_key)
     shown = package_vulns[:MAX_VULNERABILITIES_IN_CONTEXT]
 
     lines = []
@@ -147,7 +161,7 @@ def _format_vulnerabilities(vulnerabilities: List[Dict], compose: bool = False) 
 
     omitted = len(package_vulns) - len(shown)
     if omitted:
-        lines.append(f"- ... and {omitted} further lower-severity findings not listed")
+        lines.append(f"- ... and {omitted} further lower-ranked findings not listed")
     return "\n".join(lines)
 
 

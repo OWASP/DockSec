@@ -10,6 +10,7 @@ so a shell script that dropped every command-line argument passed green.
 import os
 import shutil
 import subprocess
+import sys
 import unittest
 
 from docksec.completeness import coverage_notes
@@ -205,6 +206,62 @@ class TestCoverageReportsScannerVersions(unittest.TestCase):
     def test_no_version_note_when_nothing_is_detected(self):
         notes = coverage_notes({"tool_versions": {}})
         self.assertFalse(any("scanner versions" in n for n in notes))
+
+
+class TestEmptyDockerfileCli(unittest.TestCase):
+    """Empty Dockerfiles must reach score, reports, and the policy gate."""
+
+    def test_empty_dockerfile_is_reported_scored_and_gated(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            dockerfile = Path(directory) / "Dockerfile"
+            dockerfile.write_text("")
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "\n".join((
+                        "from docksec import docker_scanner",
+                        "docker_scanner.DockerSecurityScanner._check_tools = "
+                        "lambda _: []",
+                        "from docksec.cli import main",
+                        "main()",
+                    )),
+                    str(dockerfile),
+                    "--offline",
+                    "--no-config",
+                    "--fail-on",
+                    "HIGH",
+                    "--json",
+                    "--sarif",
+                    "--output-dir",
+                    directory,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            payload = json.loads(completed.stdout)
+            finding = next(
+                item for item in payload["vulnerabilities"]
+                if item["VulnerabilityID"] == "DOCKERFILE_EMPTY"
+            )
+            self.assertEqual(finding["Severity"], "HIGH")
+            self.assertLess(payload["scan_info"]["analysis_score"], 100)
+            self.assertGreaterEqual(payload["scan_info"]["score_version"], 7)
+
+            sarif_path = next(Path(directory).glob("*_scan_results.sarif"))
+            sarif = json.loads(sarif_path.read_text())
+            self.assertEqual(
+                sarif["runs"][0]["results"][0]["ruleId"],
+                "DOCKERFILE_EMPTY",
+            )
 
 
 if __name__ == "__main__":

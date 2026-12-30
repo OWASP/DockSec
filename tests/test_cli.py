@@ -375,6 +375,24 @@ class TestCLI(unittest.TestCase):
         finally:
             self._close_file_handlers()
 
+    def test_config_on_another_drive_shows_the_full_path(self):
+        """On Windows, relpath raises when the config is on another drive."""
+        from docksec.cli import main
+
+        config = os.path.join(self.test_dir, "docksec.yml")
+        with open(config, "w") as f:
+            f.write("severity: HIGH\n")
+        argv = ["docksec", self.test_dockerfile, "--scan-only", "--config", config]
+
+        with patch("sys.argv", argv), patch.dict(os.environ), \
+             patch("docksec.cli.os.path.relpath", side_effect=ValueError), \
+             patch("docksec.docker_scanner.DockerSecurityScanner", side_effect=SystemExit), \
+             patch("docksec.output.kv") as kv:
+            with self.assertRaises(SystemExit):
+                main()
+
+        kv.assert_any_call("Config", config)
+
 
 class TestCLIHelpers(unittest.TestCase):
     """Test cases for the CLI summary helper functions."""

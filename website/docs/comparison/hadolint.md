@@ -6,6 +6,8 @@ description: How OWASP DockSec relates to Hadolint, which it runs internally.
 
 # DockSec vs Hadolint
 
+Last checked: December 2026, against Hadolint 2.18.0.
+
 As with Trivy: **DockSec runs Hadolint.** It is a dependency, not a rival.
 
 ## The relationship
@@ -36,8 +38,9 @@ number is carried across when Trivy lacks one.
 |---|---|---|
 | Dockerfile rules | The engine | Runs Hadolint, plus `trivy config` |
 | Image CVEs | No | Yes, via Trivy |
+| Shell in `RUN` lines | Yes, with ShellCheck | Via Hadolint |
 | Compose files | No | Yes, 17 rules plus chain analysis |
-| Prioritisation | No | EPSS tiering |
+| Prioritisation | Severity levels you can override per rule | CVEs tiered by severity, EPSS and KEV |
 | Fixes | Advice in the message | Runnable commands and `--fix` |
 | Line numbers in SARIF | Yes | Yes, carried through |
 

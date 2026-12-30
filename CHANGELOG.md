@@ -4,6 +4,12 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- **Empty Dockerfiles no longer receive a perfect security score.** Files with
+  only whitespace or comments now produce a HIGH `DOCKERFILE_EMPTY` finding,
+  included in scoring and `--fail-on`.
+
 ### Security
 
 - **A compromised scanner release is refused.** Trivy 0.69.4, 0.69.5 and 0.69.6
@@ -17,6 +23,22 @@ All notable changes to DockSec are documented in this file.
   still refused. There is no flag to skip the check: install a supported release.
 
 ### Fixed
+
+- **A Compose scan now finds the Docker socket however its path is written.** A
+  mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
+  socket, but neither the rule nor the exploit chain reported it. (#562)
+
+- **Every Dockerfile finding now lowers the score.** The Dockerfile part of the
+  score lost 5 points once, whether a scan had 1 finding or 30, and also when
+  all findings were waived. It now loses 5 points per finding that is not
+  waived. Dockerfiles with several findings score lower than before, so
+  `score_version` is now 8. (#581)
+
+- **The AI pass now sees known-exploited and Fix Now vulnerabilities first.** It
+  is sent at most 40 package vulnerabilities, chosen by severity alone, so a KEV
+  or `Fix Now` CVE could be left out. KEV findings now come first, then other
+  `Fix Now` findings, then severity. The limit, the scanner findings, the
+  security score and exit codes are unchanged. `PROMPT_VERSION` is now 5. (#522)
 
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
@@ -39,6 +61,12 @@ All notable changes to DockSec are documented in this file.
   ended with "Read-only file system: '/work/results'". Reports are written to
   `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
 
+- **The comparison pages match current tool versions.** Each page shows the date and
+  version it was checked against. Local edits, fix pull requests and verified
+  rebuilds are now separate rows, as are Compose rule checks and exploit chains,
+  and network use is described per tool. The privacy page and README now say what
+  a scan sends, including through Docker Scout and Trivy. (#312)
+
 - **Compose files that use `${VAR:-default}` or `${VAR-default}` are now scanned
   with the default value filled in.** DockSec read the text as written, so
   values that came from a default were missed, `image:
@@ -54,15 +82,19 @@ All notable changes to DockSec are documented in this file.
   gave a CRITICAL exploit chain. A literal password that starts with an escaped
   dollar sign, such as `postgres://user:$$hunter2@db/app`, is now reported. (#533)
 
+- **The GitHub Action can scan a Compose file or an image in a repository
+  without a Dockerfile.** `dockerfile` defaults to `Dockerfile` and was always
+  passed on, so `compose` and `image_only` stopped with "Dockerfile not found"
+  and exit code 2 when there was none. (#528)
+
 - **The HTML, Markdown and PDF reports now list the most urgent findings first.**
   They show only the first 50 findings (20 in the PDF), in the order of the
   scan, which Trivy sorts by package name. CRITICAL and known-exploited findings
   could be left out while less severe ones were listed. (#555)
 
-- **The GitHub Action can scan a Compose file or an image in a repository
-  without a Dockerfile.** `dockerfile` defaults to `Dockerfile` and was always
-  passed on, so `compose` and `image_only` stopped with "Dockerfile not found"
-  and exit code 2 when there was none. (#528)
+- **`--config` no longer crashes on Windows when the file is on another drive.**
+  DockSec printed the file as a relative path, and Windows has none between two
+  drives. It now shows the full path. (#572)
 
 ## 2026.12.29
 
@@ -91,6 +123,11 @@ All notable changes to DockSec are documented in this file.
   unreadable output, the image was reported as clean. This is now a detection
   gap, so `--incomplete-policy fail` exits with 3. Failed image scans are no
   longer cached. (#493)
+
+- **A failed Dockerfile scan is no longer cached.** When Hadolint or Trivy's
+  config scan failed once in a scan with an image, the incomplete result was
+  reused for 24 hours, so `--fail-on` kept passing after the scanner worked
+  again. The next run now scans again. (#586)
 
 - **`--baseline` no longer accepts more than what was saved.** After one
   dangerous capability, host mount, published port or plaintext secret of a
@@ -318,6 +355,23 @@ All notable changes to DockSec are documented in this file.
   Trivy, Hadolint, Docker, the AI provider, the results directory and the
   repository config files, with a fix for anything not OK. `--json` is available
   for CI. (#289)
+- **`--audit-log FILE` appends one NDJSON audit record per scan run.**
+  Utility exits before audit setup (`--help`, `--version`, argument-parse
+  errors, `doctor`, `install-skill`, `completion`) write no record. Each record
+  carries the timestamp, DockSec version, scan mode, targets, severity
+  counts, score and `score_version`, waivers and disabled rules applied,
+  completeness status, `--fix` changes, and the exit code - including for
+  failed scans. Records are append-only; free-text fields are sanitized
+  (userinfo stripped, paths reduced to base names, identifiers
+  allowlisted, errors reduced to a fixed category) with secret redaction
+  on top (best-effort, not a guarantee - treat audit logs as sensitive).
+  An audit path that is unusable up front (unwritable, a FIFO,
+  `/dev/null`) exits 2. If the final append writes nothing, a clean run
+  exits 3 and attempts one follow-up record documenting the failure,
+  while a run that already failed keeps its code; a partial fragment
+  is left as-is with a non-zero exit, and a record written in full
+  whose sync/close fails makes a clean run exit 3 with a follow-up
+  record documenting the durability failure. (#255)
 
 - **Shell completion for bash, zsh and fish.** `docksec completion bash|zsh|fish`
   prints a script generated from the CLI parser. It completes flags, values such
