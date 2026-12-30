@@ -506,7 +506,7 @@ class TestAIDockerfileOutputContract(unittest.TestCase):
                 encoding="utf-8",
             )
             entries, _ = load_ignore_file(str(ignore_path))
-            kept, waived = apply_ignores(self.findings, entries)
+            kept, waived, _ = apply_ignores(self.findings, entries)
             self.assertEqual(waived, 2)
             self.assertEqual(len(kept), 2)
             self.assertEqual(
