@@ -46,7 +46,8 @@ breaks a build gets switched off, and then it fixes nothing at all.
 
 ## Safety
 
-- The original is kept as `.bak`
+- The original is kept as `.bak`. If that file exists, the next free name is
+  used (`.bak.1`, `.bak.2`), so no earlier backup is overwritten
 - `--dry-run` prints a unified diff and writes nothing
 - A file with uncommitted changes is refused unless `--force` is passed, so
   git can always undo the result
