@@ -23,7 +23,7 @@ docksec examples/dockerfile/Dockerfile.node-insecure --scan-only
 | `Dockerfile.java-hardened` | none | - |
 | `Dockerfile.golang-multistage` | 1 LOW | DS026 |
 | `Dockerfile.buildkit-secrets` | none | - |
-| `Dockerfile.ai-serving-insecure` | 2 HIGH, 2 MEDIUM (static AI checks; additional base image/user/healthcheck findings when Hadolint/Trivy run) | `dockerfile-ai-baked-credential`, `dockerfile-ai-pickle-model`, `dockerfile-ai-unverified-model-download` |
+| `Dockerfile.ai-serving-insecure` | 2 HIGH, 2 MEDIUM (static AI checks; plus Trivy/Hadolint findings below when those scanners run) | DS031, DS002, DS026, DL3059, DL3064, `dockerfile-ai-baked-credential`, `dockerfile-ai-pickle-model`, `dockerfile-ai-unverified-model-download` |
 | `Dockerfile.ai-serving-hardened` | none | - |
 
 Two of these are worth a second look:

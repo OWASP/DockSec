@@ -8,7 +8,8 @@ title: "compose-dangerous-capabilities: Dangerous capability added"
 
 ## What it catches
 
-`cap_add` includes `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, or `ALL`.
+`cap_add` includes `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`, `SYS_RAWIO`,
+`DAC_READ_SEARCH`, or `ALL`.
 
 ## Example
 
@@ -25,7 +26,9 @@ services:
 `SYS_ADMIN` is broad enough to be near-equivalent to privileged: it permits mount
 operations, which opens several documented escape paths. `SYS_PTRACE` lets the container inspect and
 modify the memory of other processes it can see. `NET_ADMIN` allows reconfiguring interfaces and
-firewall rules. `ALL` grants everything.
+firewall rules. `SYS_MODULE` can load code into the host kernel, `SYS_RAWIO` gives raw access to I/O
+ports and memory devices, and `DAC_READ_SEARCH` skips the permission checks for reading files. `ALL`
+grants everything.
 
 ## How to fix it
 

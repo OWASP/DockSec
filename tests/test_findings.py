@@ -6,8 +6,10 @@ secret-carrying Dockerfile.
 """
 
 import json
+import subprocess
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from docksec.findings import (
     AI_BAKED_CREDENTIAL_RULE,
@@ -18,9 +20,15 @@ from docksec.findings import (
     check_ai_dockerfile_content,
     deduplicate,
     deduplicate_ai_findings,
+    dockerfile_has_instructions,
+    empty_dockerfile_finding,
     parse_hadolint_json,
     parse_trivy_config_json,
+    report,
+    run_hadolint,
+    run_trivy_config,
     scan_ai_dockerfile_findings,
+    scan_dockerfile_findings,
     summarize,
 )
 from docksec.remediation import build_plan
@@ -109,6 +117,53 @@ class TestTrivyConfigParsing(unittest.TestCase):
         for raw in ("", "not json", "{}", '{"Results": null}'):
             with self.subTest(raw=raw):
                 self.assertEqual(parse_trivy_config_json(raw, "Dockerfile"), [])
+
+
+class TestUnreadableScannerOutput(unittest.TestCase):
+    """Output that cannot be read is a failed scan, not a clean one."""
+
+    HADOLINT = json.dumps([_hadolint("DL3002")])
+    TRIVY = _trivy_result([_misconfig("DS002")])
+
+    def _run(self, scan, stdout, returncode):
+        result = subprocess.CompletedProcess([], returncode, stdout=stdout, stderr="")
+        with patch("docksec.findings.subprocess.run", return_value=result):
+            return scan("Dockerfile")
+
+    def test_incomplete_or_unexpected_output_is_a_failure(self):
+        for scan, stdout, returncode in (
+            (run_hadolint, self.HADOLINT[:-5], -9),
+            (run_hadolint, "not json", 0),
+            (run_hadolint, "{}", 0),
+            (run_trivy_config, self.TRIVY[:-5], -9),
+            (run_trivy_config, "Usage: trivy config", 0),
+            (run_trivy_config, "[]", 0),
+        ):
+            with self.subTest(scan=scan.__name__, stdout=stdout):
+                ok, findings, error = self._run(scan, stdout, returncode)
+                self.assertFalse(ok)
+                self.assertEqual(findings, [])
+                self.assertIn("not valid JSON", error)
+
+    def test_complete_output_is_read(self):
+        """Hadolint exits 1 when it finds something, which is not a failure."""
+        for scan, stdout, returncode, expected in (
+            (run_hadolint, self.HADOLINT, 1, ["DL3002"]),
+            (run_hadolint, "[]", 0, []),
+            (run_trivy_config, self.TRIVY, 0, ["DS002"]),
+            (run_trivy_config, "{}", 0, []),
+        ):
+            with self.subTest(scan=scan.__name__, stdout=stdout):
+                ok, findings, error = self._run(scan, stdout, returncode)
+                self.assertTrue(ok)
+                self.assertEqual([f["VulnerabilityID"] for f in findings], expected)
+                self.assertIsNone(error)
+
+    def test_failed_scanner_is_not_reported_as_no_issues(self):
+        for errors, said in (([], True), (["Hadolint failed"], False)):
+            with self.subTest(errors=errors), patch("docksec.findings.ui") as ui:
+                report([], errors)
+                self.assertEqual(ui.success.called, said)
 
 
 class TestDeduplication(unittest.TestCase):
@@ -226,6 +281,82 @@ class TestSummary(unittest.TestCase):
         self.assertIn("CRITICAL: 1", text)
         self.assertIn("HIGH: 2", text)
 
+
+
+class TestEmptyDockerfile(unittest.TestCase):
+    def test_empty_and_comment_only_dockerfiles_have_no_instructions(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            for name, content in (
+                ("empty", ""),
+                ("whitespace", " \n\t\n"),
+                ("comments", "# syntax=docker/dockerfile:1\n"
+                 "\n# no instructions\n"),
+            ):
+                path = Path(directory) / name
+                path.write_text(content)
+                self.assertFalse(dockerfile_has_instructions(str(path)))
+
+    def test_dockerfile_with_an_instruction_is_scannable(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Dockerfile"
+            path.write_text("# comment\nFROM alpine:3.20\n")
+            self.assertTrue(dockerfile_has_instructions(str(path)))
+
+    def test_unreadable_dockerfile_is_left_for_scanners_to_report(self):
+        from unittest.mock import patch
+
+        with patch(
+            "builtins.open", side_effect=PermissionError("read denied")
+        ):
+            self.assertTrue(dockerfile_has_instructions("Dockerfile"))
+
+    def test_non_utf8_bytes_are_not_misclassified_as_empty(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            invalid_only = Path(directory) / "Dockerfile.invalid"
+            invalid_only.write_bytes(b"\xff\xfe")
+            self.assertTrue(dockerfile_has_instructions(str(invalid_only)))
+
+            comment_with_invalid = Path(directory) / "Dockerfile.comment"
+            comment_with_invalid.write_bytes(b"# \xff\xfe\n")
+            self.assertFalse(dockerfile_has_instructions(str(comment_with_invalid)))
+
+    def test_scan_reports_a_structured_finding_without_running_tools(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Dockerfile"
+            path.write_text("")
+            with patch("docksec.findings.run_hadolint") as hadolint, patch(
+                "docksec.findings.run_trivy_config"
+            ) as trivy:
+                findings, errors = scan_dockerfile_findings(str(path))
+
+            hadolint.assert_not_called()
+            trivy.assert_not_called()
+            self.assertEqual(errors, [])
+            self.assertEqual(len(findings), 1)
+            self.assertEqual(
+                findings[0]["VulnerabilityID"], "DOCKERFILE_EMPTY"
+            )
+            self.assertEqual(findings[0]["Severity"], "HIGH")
+
+    def test_empty_finding_uses_the_shared_finding_shape(self):
+        finding = empty_dockerfile_finding("Dockerfile")
+        for key in (
+            "VulnerabilityID", "Severity", "Title", "Target", "PkgName"
+        ):
+            self.assertIn(key, finding)
 
 class TestAIDockerfileChecks(unittest.TestCase):
     """Tests for static AI model serving Dockerfile checks."""
