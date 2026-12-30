@@ -24,6 +24,12 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **`DOCKSEC_TIMEOUT_LLM` now applies to Ollama.** The value was silently
+  ignored, so a stalled Ollama server could leave a scan waiting with no reports
+  written. Ollama requests now have the same 60 second default as the setting
+  documents. If a large or slow-loading local model now times out, raise
+  `DOCKSEC_TIMEOUT_LLM`. (#594)
+
 - **A Compose scan now reads `privileged` and `read_only` in every spelling.**
   Compose accepts `yes`, `on`, `y` and quoted values as booleans. `privileged: yes`
   gave no finding, `read_only: "true"` was reported as a writable root
