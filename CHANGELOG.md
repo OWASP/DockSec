@@ -6,6 +6,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Changed
 
+- **An unfinished AI reply now fails the AI pass.** A reply cut off by a token
+  limit, a safety filter or a dropped stream could be read as a complete
+  analysis with fewer findings, or none. DockSec now checks the provider's stop
+  reason and exits `3`, as it does for any other AI failure.
+
 - **Empty Dockerfiles no longer receive a perfect security score.** Files with
   only whitespace or comments now produce a HIGH `DOCKERFILE_EMPTY` finding,
   included in scoring and `--fail-on`.

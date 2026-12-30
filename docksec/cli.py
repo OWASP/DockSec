@@ -1769,6 +1769,44 @@ def _load_compose_topology(compose_path):
         return None
 
 
+# What each provider reports when the model finished its answer. "completed" is
+# the OpenAI Responses API; the others are chat finish, stop, and done reasons.
+_FINISHED_REASONS = (
+    "stop", "end_turn", "tool_use", "tool_calls", "function_call", "stop_sequence",
+    "completed",
+    # Spellings used by OpenAI-compatible servers.
+    "eos", "eos_token", "end_of_turn", "complete",
+)
+
+
+def _complete_reply(result, provider):
+    """Return the parsed analysis, or raise if the model did not finish it.
+
+    LangChain repairs JSON that was cut off, so a partial reply parses and looks
+    like a model that found less. Only the provider's own stop reason tells them
+    apart. The Anthropic and Google APIs always state one on a finished reply.
+    Some OpenAI-compatible servers send none, so that is accepted for OpenAI.
+    Ollama marks a finished reply with "done", so a stream that stopped before
+    that is not one.
+    """
+    from docksec.enums import LLMProvider
+
+    metadata = result["raw"].response_metadata
+    keys = ("finish_reason", "stop_reason", "done_reason", "status")
+    reason = next((metadata[key] for key in keys if metadata.get(key)), None)
+    if provider == LLMProvider.OLLAMA:
+        unconfirmed = not metadata.get("done")
+    else:
+        unconfirmed = not reason and provider != LLMProvider.OPENAI
+    if unconfirmed or (reason and str(reason).lower() not in _FINISHED_REASONS):
+        raise ValueError(f"The model did not finish its reply (stop reason: {reason})")
+    if result["parsing_error"]:
+        raise result["parsing_error"]
+    if result["parsed"] is None:
+        raise ValueError("The model returned no analysis")
+    return result["parsed"]
+
+
 def _run_ai_correlation(output, file_content, file_type, results, compose_data=None):
     """Run the AI correlation pass over the scan output.
 
@@ -1777,6 +1815,7 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
     should still deliver them when the optional analysis layer is unavailable.
     """
     from docksec import ai_analysis
+    from docksec.config_manager import get_config
     from docksec.utils import CorrelatedAnalysis, get_llm
 
     try:
@@ -1784,7 +1823,7 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
         # LangChain's default sends the answer format with the request for every
         # provider. OpenAI's json_mode does not, and it rejects a prompt that
         # never mentions JSON.
-        structured = llm.with_structured_output(CorrelatedAnalysis)
+        structured = llm.with_structured_output(CorrelatedAnalysis, include_raw=True)
 
         context = ai_analysis.build_context(
             file_content, file_type, results=results, compose_data=compose_data
@@ -1797,7 +1836,9 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
             f"(prompt v{ai_analysis.PROMPT_VERSION})"
         )
 
-        response = structured.invoke(messages)
+        response = _complete_reply(
+            structured.invoke(messages), get_config().llm_provider
+        )
         analysis = ai_analysis.normalize_response(response)
         output.ai_analysis(analysis)
         return ai_analysis.to_legacy_shape(analysis), True

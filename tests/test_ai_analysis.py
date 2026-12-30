@@ -658,7 +658,12 @@ class TestFailureHandling(unittest.TestCase):
             )],
         )
         structured = MagicMock()
-        structured.invoke.return_value = response
+        from langchain_core.messages import AIMessage
+
+        raw = AIMessage(content="", response_metadata={"finish_reason": "stop"})
+        structured.invoke.return_value = {
+            "raw": raw, "parsed": response, "parsing_error": None,
+        }
         llm = MagicMock()
         llm.with_structured_output.return_value = structured
 
