@@ -116,8 +116,42 @@ class TestUnmeasuredAxes(unittest.TestCase):
             dockerfile_success=False,
             dockerfile_output="--- Service: web ---\n\nDL3002 warning: root\n",
         )
+        results["scan_mode"] = "compose"
         breakdown = self.calc.get_score_breakdown(results)
         self.assertEqual(breakdown["dockerfile"], 95.0)
+
+
+class TestDockerfileAxis(unittest.TestCase):
+    """Each Dockerfile finding costs 5 points. The count used to come from the
+    scan output, a one-line summary, so any number of findings cost 5 points."""
+
+    FINDING = {**_finding("LOW", "DL3059"), "PkgName": "dockerfile"}
+
+    def _axis(self, findings, scan_mode="full"):
+        from docksec.findings import summarize
+
+        results = _results(
+            findings, dockerfile_path="Dockerfile", dockerfile_skipped=False,
+            dockerfile_success=False,
+            # What the scan found, before any waiver removed something.
+            dockerfile_output=summarize([self.FINDING] * 3),
+        )
+        results["scan_mode"] = scan_mode
+        return SecurityScoreCalculator().get_score_breakdown(results)["dockerfile"]
+
+    def test_every_finding_is_counted(self):
+        for count, expected in ((1, 95.0), (2, 90.0), (19, 5.0), (20, 0.0), (21, 0.0)):
+            with self.subTest(count=count):
+                self.assertEqual(self._axis([self.FINDING] * count), expected)
+
+    def test_waived_findings_are_not_counted(self):
+        self.assertEqual(self._axis([]), 100.0)
+
+    def test_image_findings_are_not_counted(self):
+        self.assertEqual(self._axis([{**_finding("HIGH"), "PkgName": "openssl"}]), 100.0)
+
+    def test_compose_findings_of_a_service_with_an_image_are_counted(self):
+        self.assertEqual(self._axis([self.FINDING] * 3, scan_mode="compose"), 85.0)
 
 
 class TestSeverityCeilings(unittest.TestCase):
