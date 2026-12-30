@@ -28,7 +28,8 @@ All notable changes to DockSec are documented in this file.
   Compose accepts `yes`, `on`, `y` and quoted values as booleans. `privileged: yes`
   gave no finding, `read_only: "true"` was reported as a writable root
   filesystem, and `privileged: "false"` counted as privileged in exploit chains
-  and in the AI context. (#608)
+  and in the AI context. Scores can change for these files, so `score_version`
+  is now 9. (#608)
 
 - **A Compose scan now finds the Docker socket however its path is written.** A
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
