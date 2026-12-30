@@ -1,6 +1,8 @@
 import pytest
 
-from docksec.redact import REDACTED, has_url_password, redact_content
+from ruamel.yaml import YAML
+
+from docksec.redact import REDACTED, has_url_password, redact_content, redact_compose_content
 
 
 def test_redacts_dockerfile_env_equals():
@@ -139,6 +141,191 @@ def test_has_url_password_reads_variables_like_compose(value, expected):
 
 
 @pytest.mark.parametrize(
+    "content, expected",
+    [
+        (
+            "POSTGRES_PASSWORD: hunter2 # dev only",
+            f"POSTGRES_PASSWORD: {REDACTED} # dev only",
+        ),
+        (
+            "POSTGRES_PASSWORD: hunter#2",
+            f"POSTGRES_PASSWORD: {REDACTED}",
+        ),
+        (
+            '"POSTGRES_PASSWORD": hunter2',
+            f'"POSTGRES_PASSWORD": {REDACTED}',
+        ),
+        (
+            '- "DB_PASSWORD=correct horse battery"',
+            f'- "DB_PASSWORD={REDACTED}"',
+        ),
+        (
+            'DB_PASSWORD: "abc # def"',
+            f"DB_PASSWORD: {REDACTED}",
+        ),
+        (
+            "DB_PASSWORD: 'abc # def'",
+            f"DB_PASSWORD: {REDACTED}",
+        ),
+    ],
+)
+def test_redacts_compose_secret_edge_cases(content, expected):
+    redacted, count = redact_content(content)
+    assert count == 1
+    assert redacted == expected
+
+
+def test_preserves_hash_in_non_secret_value():
+    content = "APP_NAME: hunter#2 # development"
+    redacted, count = redact_content(content)
+    assert count == 0
+    assert redacted == content
+
+
+def test_compose_redacts_mapping_and_preserves_string_type():
+    content = "environment:\n  DB_PASSWORD: hunter2\n  APP_NAME: demo\n"
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 1
+    assert parsed["environment"]["DB_PASSWORD"] == REDACTED
+    assert isinstance(parsed["environment"]["DB_PASSWORD"], str)
+    assert parsed["environment"]["APP_NAME"] == "demo"
+    assert "hunter2" not in redacted
+
+
+def test_compose_redacts_quoted_list_assignment():
+    content = 'environment:\n  - "DB_PASSWORD=hunter2"\n'
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 1
+    assert parsed["environment"][0] == f"DB_PASSWORD={REDACTED}"
+    assert "hunter2" not in redacted
+
+
+def test_compose_redacts_flow_mapping_and_sequence():
+    mapping = "environment: { DB_PASSWORD: hunter2, APP_NAME: demo }\n"
+    sequence = 'environment: ["DB_PASSWORD=correct horse battery"]\n'
+
+    redacted_mapping, count_mapping = redact_compose_content(mapping)
+    redacted_sequence, count_sequence = redact_compose_content(sequence)
+
+    assert count_mapping == 1
+    assert count_sequence == 1
+    assert YAML(typ="safe").load(redacted_mapping)["environment"]["DB_PASSWORD"] == REDACTED
+    assert YAML(typ="safe").load(redacted_sequence)["environment"][0] == f"DB_PASSWORD={REDACTED}"
+    assert "hunter2" not in redacted_mapping
+    assert "correct horse battery" not in redacted_sequence
+
+
+def test_compose_redacts_block_scalar():
+    content = "environment:\n  DB_PASSWORD: |\n    first-secret\n    second-secret\n"
+    redacted, count = redact_compose_content(content)
+
+    assert count == 1
+    assert "first-secret" not in redacted
+    assert "second-secret" not in redacted
+    YAML(typ="safe").load(redacted)
+
+
+def test_compose_redacts_repeated_secret_in_comment():
+    content = "environment:\n  DB_PASSWORD: hunter2 # old value was hunter2\n"
+    redacted, count = redact_compose_content(content)
+
+    assert count == 2
+    assert "hunter2" not in redacted
+    assert "old value was" not in redacted
+    YAML(typ="safe").load(redacted)
+
+
+def test_compose_redacts_escaped_quote_secret():
+    content = 'environment:\n  DB_PASSWORD: "abc\\" # DEF"\n'
+    redacted, count = redact_compose_content(content)
+
+    assert count == 1
+    assert "abc" not in redacted
+    assert "DEF" not in redacted
+    YAML(typ="safe").load(redacted)
+
+
+def test_compose_redacts_anchor_and_preserves_alias():
+    content = (
+        "environment:\n"
+        "  DB_PASSWORD: &db_secret hunter2\n"
+        "  BACKUP_PASSWORD: *db_secret\n"
+    )
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 1
+    assert "hunter2" not in redacted
+    assert parsed["environment"]["DB_PASSWORD"] == REDACTED
+    assert parsed["environment"]["BACKUP_PASSWORD"] == REDACTED
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "environment:\n  DB_PASSWORD: [unterminated\n",
+        "environment:\n  DB_PASSWORD: first\n  DB_PASSWORD: second\n",
+    ],
+)
+def test_compose_rejects_malformed_or_duplicate_yaml(content):
+    with pytest.raises(ValueError):
+        redact_compose_content(content)
+
+
+def test_compose_preserves_pure_variable_reference():
+    content = "environment:\n  DB_PASSWORD: ${DB_PASSWORD}\n"
+    redacted, count = redact_compose_content(content)
+
+    assert count == 0
+    assert redacted == content
+
+
+def test_compose_redacts_variable_default_with_literal_secret():
+    content = "environment:\n  DB_PASSWORD: ${DB_PASSWORD:-hunter2}\n"
+    redacted, count = redact_compose_content(content)
+
+    assert count == 1
+    assert "hunter2" not in redacted
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "environment:\n  DB_PASSWORD: hunter2 #x y\n",
+        "environment:\n  DB_PASSWORD: passphrase # remaining secret text\n",
+    ],
+)
+def test_compose_does_not_preserve_secret_text_in_trailing_comment(content):
+    redacted, _ = redact_compose_content(content)
+
+    assert "hunter2" not in redacted
+    assert "remaining secret text" not in redacted
+    assert "x y" not in redacted
+    YAML(typ="safe").load(redacted)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "environment:\n  - 'DB_PASSWORD=it''s secret'\n",
+        'environment:\n  - "DB_PASSWORD=abc\\"def"\n',
+    ],
+)
+def test_compose_redacts_quoted_list_assignments_with_embedded_quotes(content):
+    redacted, count = redact_compose_content(content)
+
+    assert count == 1
+    assert "secret" not in redacted
+    assert "abc" not in redacted
+    assert "def" not in redacted
+    YAML(typ="safe").load(redacted)
+
+
+@pytest.mark.parametrize(
     "line, expected",
     [
         # A comment after the value
@@ -194,6 +381,91 @@ def test_leaves_compose_lines_without_a_literal_secret_alone(line):
     assert redact_content(f"{line}\n") == (f"{line}\n", 0)
 
 
+def test_compose_redacts_nested_auth_mapping():
+    content = "auth:\n  user: admin\n  pass: hunter2\n"
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 2
+    assert parsed["auth"]["user"] == REDACTED
+    assert parsed["auth"]["pass"] == REDACTED
+    assert "admin" not in redacted
+    assert "hunter2" not in redacted
+
+
+def test_compose_redacts_nested_credentials_mapping():
+    content = "credentials:\n  username: sam\n  password: secret123\n"
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 2
+    assert parsed["credentials"]["username"] == REDACTED
+    assert parsed["credentials"]["password"] == REDACTED
+    assert "sam" not in redacted
+    assert "secret123" not in redacted
+
+
+def test_compose_redacts_secret_key_sequence():
+    content = "token: [abc123, xyz456]\n"
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 2
+    assert parsed["token"] == [REDACTED, REDACTED]
+    assert "abc123" not in redacted
+    assert "xyz456" not in redacted
+
+
+def test_compose_preserves_non_secret_nested_mapping():
+    content = "app:\n  name: demo\n  mode: production\n"
+    redacted, count = redact_compose_content(content)
+
+    assert count == 0
+    assert redacted == content
+
+def test_fallback_redacts_literal_secret_block_scalar():
+    content = (
+        "environment:\n"
+        "  DB_PASSWORD: |\n"
+        "    multiline-secret\n"
+        "    another-secret\n"
+        "  APP_MODE: production\n"
+    )
+
+    redacted, count = redact_content(content)
+
+    assert count == 1
+    assert "multiline-secret" not in redacted
+    assert "another-secret" not in redacted
+    assert "APP_MODE: production" in redacted
+
+
+def test_fallback_redacts_folded_secret_block_scalar():
+    content = (
+        "environment:\n"
+        "  API_TOKEN: >-\n"
+        "    folded-secret\n"
+        "    another-secret\n"
+    )
+
+    redacted, count = redact_content(content)
+
+    assert count == 1
+    assert "folded-secret" not in redacted
+    assert "another-secret" not in redacted
+
+def test_compose_redacts_repeated_scalar_values():
+    content = (
+        "environment: { DB_PASSWORD: shared-secret, "
+        "API_TOKEN: shared-secret }\n"
+    )
+    redacted, count = redact_compose_content(content)
+
+    parsed = YAML(typ="safe").load(redacted)
+    assert count == 2
+    assert parsed["environment"]["DB_PASSWORD"] == REDACTED
+    assert parsed["environment"]["API_TOKEN"] == REDACTED
+    assert "shared-secret" not in redacted
 @pytest.mark.parametrize(
     "line, expected",
     [
