@@ -4,6 +4,12 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- **Empty Dockerfiles no longer receive a perfect security score.** Files with
+  only whitespace or comments now produce a HIGH `DOCKERFILE_EMPTY` finding,
+  included in scoring and `--fail-on`.
+
 ### Security
 
 - **A compromised scanner release is refused.** Trivy 0.69.4, 0.69.5 and 0.69.6
@@ -21,6 +27,18 @@ All notable changes to DockSec are documented in this file.
 - **A Compose scan now finds the Docker socket however its path is written.** A
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
   socket, but neither the rule nor the exploit chain reported it. (#562)
+
+- **Every Dockerfile finding now lowers the score.** The Dockerfile part of the
+  score lost 5 points once, whether a scan had 1 finding or 30, and also when
+  all findings were waived. It now loses 5 points per finding that is not
+  waived. Dockerfiles with several findings score lower than before, so
+  `score_version` is now 8. (#581)
+
+- **The AI pass now sees known-exploited and Fix Now vulnerabilities first.** It
+  is sent at most 40 package vulnerabilities, chosen by severity alone, so a KEV
+  or `Fix Now` CVE could be left out. KEV findings now come first, then other
+  `Fix Now` findings, then severity. The limit, the scanner findings, the
+  security score and exit codes are unchanged. `PROMPT_VERSION` is now 5. (#522)
 
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
@@ -69,6 +87,10 @@ All notable changes to DockSec are documented in this file.
   scan, which Trivy sorts by package name. CRITICAL and known-exploited findings
   could be left out while less severe ones were listed. (#555)
 
+- **`--config` no longer crashes on Windows when the file is on another drive.**
+  DockSec printed the file as a relative path, and Windows has none between two
+  drives. It now shows the full path. (#572)
+
 ## 2026.12.29
 
 ### Fixed
@@ -96,6 +118,11 @@ All notable changes to DockSec are documented in this file.
   unreadable output, the image was reported as clean. This is now a detection
   gap, so `--incomplete-policy fail` exits with 3. Failed image scans are no
   longer cached. (#493)
+
+- **A failed Dockerfile scan is no longer cached.** When Hadolint or Trivy's
+  config scan failed once in a scan with an image, the incomplete result was
+  reused for 24 hours, so `--fail-on` kept passing after the scanner worked
+  again. The next run now scans again. (#586)
 
 - **`--baseline` no longer accepts more than what was saved.** After one
   dangerous capability, host mount, published port or plaintext secret of a

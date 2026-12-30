@@ -1092,7 +1092,8 @@ class DockerSecurityScanner:
                 scan_status = False
 
             # Cache results, but never a failed scan: the next run has to try again.
-            if self.use_cache and results['image_scan']['success']:
+            if (self.use_cache and results['image_scan']['success']
+                    and not results.get('dockerfile_scan_errors')):
                 self.cache.set(cache_id, results, severity, extra=dockerfile_fp)
 
         # Print final summary
