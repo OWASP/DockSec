@@ -10,8 +10,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from docksec.cli import _run_ai_correlation
+from docksec.cli import _complete_reply, _run_ai_correlation
 from docksec.config_manager import reset_config
+from docksec.enums import LLMProvider
 
 pytest.importorskip("langchain_anthropic")
 pytest.importorskip("langchain_google_genai")
@@ -33,6 +34,10 @@ NOTHING = json.dumps({"summary": "Nothing material", "findings": [], "chains": [
 
 def _body(provider, text, reason):
     """One reply in the provider's wire shape. ``text`` is the JSON the model wrote."""
+    if provider == "openai-responses-details":
+        # The status and the details disagree.
+        body = _body("openai-responses", text, reason)
+        return {**body, "incomplete_details": {"reason": "max_output_tokens"}}
     if provider == "openai-responses":
         return {"id": "resp_1", "object": "response", "created_at": 0, "model": "m",
                 "status": reason, "parallel_tool_calls": False, "tool_choice": "auto",
@@ -140,7 +145,7 @@ def analyse(monkeypatch):
         if provider == "openai-tools":
             # An older model LangChain asks through tool calling.
             monkeypatch.setenv("LLM_MODEL", "gpt-4-turbo")
-        if provider == "openai-responses":
+        if provider.startswith("openai-responses"):
             # A model LangChain sends to the Responses API.
             monkeypatch.setenv("LLM_MODEL", "gpt-5-pro")
         reset_config()
@@ -239,3 +244,30 @@ def test_an_incomplete_status_wins_over_readable_text(analyse):
 def test_an_unreadable_finished_reply_still_says_what_was_wrong(analyse):
     assert analyse("anthropic", "{}", "tool_use") == (None, False)
     assert "Field required" in analyse.output.error.call_args.args[0]
+
+
+def test_incomplete_details_win_over_a_completed_status(analyse):
+    assert analyse("openai-responses-details", FULL, "completed") == (None, False)
+    assert "max_output_tokens" in analyse.output.error.call_args.args[0]
+
+
+# No provider sends these pairs today, so the message is built by hand.
+@pytest.mark.parametrize("provider", list(LLMProvider), ids=lambda provider: provider.value)
+@pytest.mark.parametrize("metadata,unfinished", [
+    ({"finish_reason": "stop", "status": "incomplete"}, "incomplete"),
+    ({"finish_reason": "stop", "stop_reason": "max_tokens"}, "max_tokens"),
+    ({"stop_reason": "end_turn", "done_reason": "length"}, "length"),
+    ({"finish_reason": "length", "status": "completed"}, "length"),
+], ids=["status", "stop", "done", "finish"])
+def test_one_unfinished_signal_outweighs_a_finished_one(provider, metadata, unfinished):
+    raw = MagicMock(response_metadata={**metadata, "done": True})
+    result = {"raw": raw, "parsed": object(), "parsing_error": None}
+    with pytest.raises(ValueError, match=f"stop reason: {unfinished}"):
+        _complete_reply(result, provider)
+
+
+def test_two_signals_that_both_say_finished_are_accepted():
+    raw = MagicMock(response_metadata={"stop_reason": "end_turn", "finish_reason": "end_turn"})
+    parsed = object()
+    result = {"raw": raw, "parsed": parsed, "parsing_error": None}
+    assert _complete_reply(result, LLMProvider.ANTHROPIC) is parsed

@@ -1787,18 +1787,24 @@ def _complete_reply(result, provider):
     apart. The Anthropic and Google APIs always state one on a finished reply.
     Some OpenAI-compatible servers send none, so that is accepted for OpenAI.
     Ollama marks a finished reply with "done", so a stream that stopped before
-    that is not one.
+    that is not one. Every reason present has to say finished: a second field, or
+    the Responses API's "incomplete_details", must not be hidden by the first.
     """
     from docksec.enums import LLMProvider
 
     metadata = result["raw"].response_metadata
     keys = ("finish_reason", "stop_reason", "done_reason", "status")
-    reason = next((metadata[key] for key in keys if metadata.get(key)), None)
+    reasons = [str(metadata[key]) for key in keys if metadata.get(key)]
     if provider == LLMProvider.OLLAMA:
         unconfirmed = not metadata.get("done")
     else:
-        unconfirmed = not reason and provider != LLMProvider.OPENAI
-    if unconfirmed or (reason and str(reason).lower() not in _FINISHED_REASONS):
+        unconfirmed = not reasons and provider != LLMProvider.OPENAI
+    unfinished = [value for value in reasons if value.lower() not in _FINISHED_REASONS]
+    details = metadata.get("incomplete_details")
+    if details:
+        unfinished.append(details.get("reason") or "incomplete")
+    if unconfirmed or unfinished:
+        reason = next(iter(unfinished or reasons), None)
         raise ValueError(f"The model did not finish its reply (stop reason: {reason})")
     if result["parsing_error"]:
         raise result["parsing_error"]
