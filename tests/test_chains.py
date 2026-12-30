@@ -281,6 +281,41 @@ class TestLateralMovement(unittest.TestCase):
             [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
         )
 
+    def test_host_network_mode_does_not_join_default_network(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "network_mode": "host"},
+            "db": {"image": "postgres:16", "environment": {"POSTGRES_PASSWORD": "x"}},
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
+        )
+
+    def test_none_network_mode_does_not_join_default_network(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"]},
+            "db": {
+                "image": "postgres:16",
+                "network_mode": "none",
+                "environment": {"POSTGRES_PASSWORD": "x"},
+            },
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
+        )
+
+    def test_two_none_network_mode_services_do_not_share_a_network(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"], "network_mode": "none"},
+            "db": {
+                "image": "postgres:16",
+                "network_mode": "none",
+                "environment": {"POSTGRES_PASSWORD": "x"},
+            },
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
+        )
+
 
 class TestLateralEscape(unittest.TestCase):
     """An internet-facing service that can reach one able to control the host."""
@@ -958,3 +993,16 @@ class TestPlaintextUrlCredentials(unittest.TestCase):
                     worker={"image": "worker:1", "environment": {"DATABASE_URL": url}},
                     db={"image": "postgres:16", **db},
                 ), [("chain-lateral-to-datastore", ["web", "db"])])
+
+    def test_network_mode_service_shares_target_networks(self):
+            self.assertEqual(self._chains(
+                proxy={"image": "nginx", "ports": ["80:80"], "network_mode": "service:web"},
+                web={"image": "web:1", "networks": ["backend"]},
+                db={"image": "postgres:16", "networks": ["backend"], "environment": {"POSTGRES_PASSWORD": "secret"}},
+            ), [("chain-lateral-to-datastore", ["proxy", "db"])])
+
+    def test_network_mode_service_cycle_does_not_recurse(self):
+        self.assertEqual(self._chains(
+            a={"image": "nginx", "ports": ["80:80"], "network_mode": "service:b"},
+            b={"image": "postgres:16", "network_mode": "service:a", "environment": {"POSTGRES_PASSWORD": "secret"}},
+        ), [])

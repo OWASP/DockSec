@@ -98,6 +98,9 @@ def _parse_port(entry) -> tuple:
 
 def _service_networks(config: Dict) -> List[str]:
     """Networks a service is attached to; the implicit default counts."""
+    network_mode = config.get("network_mode")
+    if isinstance(network_mode, str) and network_mode.strip():
+        return []
     networks = config.get("networks")
     if not networks:
         return ["default"]
@@ -357,6 +360,29 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "root_user": _is_root_user(config),
             "mounts": _service_mounts(config),
         }
+
+    # network_mode "container:<name>" is intentionally left unresolved because
+    # external container namespaces aren't defined in the compose file.
+    def _resolve_networks(service_name: str, seen: set) -> set:
+        if service_name in seen or service_name not in view:
+            return set()
+        seen.add(service_name)
+        mode = view[service_name]["config"].get("network_mode")
+        if isinstance(mode, str):
+            stripped = mode.strip()
+            if stripped.startswith("service:"):
+                target = stripped.split(":", 1)[1].strip()
+                return _resolve_networks(target, seen)
+        return view[service_name]["networks"]
+
+    resolved_networks: Dict[str, set] = {}
+    for name, data in view.items():
+        mode = data["config"].get("network_mode")
+        if isinstance(mode, str) and mode.strip().startswith("service:"):
+            target = mode.strip().split(":", 1)[1].strip()
+            resolved_networks[name] = set(_resolve_networks(target, {name}))
+    for name, networks in resolved_networks.items():
+        view[name]["networks"] = networks
 
     chains: List[Dict] = []
 
