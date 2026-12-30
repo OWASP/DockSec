@@ -43,6 +43,11 @@ All notable changes to DockSec are documented in this file.
   `DAC_READ_SEARCH` in `cap_add`.** These capabilities can break container
   isolation too, but gave no finding. (#570)
 
+- **A scan that stops on an unexpected error now says why.** With an invalid
+  setting such as `LLM_PROVIDER=gemini`, DockSec exited with code `3` and printed
+  nothing. The reason is now shown on the terminal (on stderr with `--json`). The
+  audit log still records only the type of the error. (#628)
+
 - **`DOCKSEC_MAX_RETRIES_LLM` now counts retries for Gemini.** The value was
   used as the total number of attempts, so Gemini retried one time fewer than
   configured, and not at all at `1`. This changes how many requests existing
