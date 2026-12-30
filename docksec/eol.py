@@ -83,6 +83,8 @@ CODENAME_PRODUCTS = {
     **{
         name: "debian"
         for name in (
+            "squeeze",
+            "wheezy",
             "jessie",
             "stretch",
             "buster",
@@ -95,15 +97,37 @@ CODENAME_PRODUCTS = {
     **{
         name: "ubuntu"
         for name in (
+            "lucid",
+            "precise",
+            "quantal",
+            "raring",
+            "saucy",
+            "trusty",
+            "utopic",
+            "vivid",
+            "wily",
             "xenial",
+            "yakkety",
+            "zesty",
+            "artful",
             "bionic",
+            "cosmic",
+            "disco",
+            "eoan",
             "focal",
+            "groovy",
+            "hirsute",
+            "impish",
             "jammy",
+            "kinetic",
+            "lunar",
+            "mantic",
             "noble",
             "oracular",
             "plucky",
             "questing",
             "resolute",
+            "stonking",
         )
     },
 }
@@ -278,6 +302,9 @@ def releases_for(reference: str) -> Tuple[List[Release], Optional[str]]:
 
     releases: List[Release] = []
     words = (tag or "").lower().split("-")
+    if product == "centos":
+        # CentOS also publishes "centos7" and "centos7.9.2009".
+        words[0] = words[0].removeprefix("centos")
     version = _VERSION.match(words[0])
     if version:
         releases.append(Release(product, version=version.group(1)))

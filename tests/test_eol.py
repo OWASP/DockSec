@@ -88,6 +88,21 @@ class TestAcceptance(_DockerfileTestCase):
                     self.assertEqual(findings[0]["Severity"], expected[0])
                     self.assertIn(expected[1], findings[0]["Title"])
 
+    def test_a_release_name_gives_the_same_finding_as_its_number(self):
+        cases = {
+            "ubuntu:trusty": ("ubuntu:14.04", "ubuntu 14.04"),
+            "debian:wheezy": ("debian:7", "debian 7"),
+            "centos:centos7": ("centos:7", "centos 7"),
+        }
+        for by_name, (by_number, release) in cases.items():
+            for reference in (by_name, by_number):
+                with self.subTest(reference=reference):
+                    findings, summary = self.scan(f"FROM {reference}\n")
+
+                    self.assertEqual([f["Severity"] for f in findings], ["HIGH"])
+                    self.assertIn(release, findings[0]["Title"])
+                    self.assertEqual(summary["skipped"], {})
+
     def test_a_major_only_tag_is_checked_against_its_newest_cycle(self):
         findings, summary = self.scan("FROM python:3-slim\n")
 
@@ -263,6 +278,8 @@ class TestTagMapping(unittest.TestCase):
                 eol.Release("python", version="3.11"),
                 eol.Release("debian", codename="bookworm"),
             ],
+            "ubuntu:mantic-20240530": [eol.Release("ubuntu", codename="mantic")],
+            "centos:centos7.9.2009": [eol.Release("centos", version="7.9.2009")],
             "docker.io/library/redis:7.2.4": [eol.Release("redis", version="7.2.4")],
             "eclipse-temurin:17-jre-jammy": [
                 eol.Release("eclipse-temurin", version="17"),
@@ -282,6 +299,7 @@ class TestTagMapping(unittest.TestCase):
             "acme-internal:1.0": eol.SKIP_UNKNOWN_IMAGE,
             "python": eol.SKIP_NO_VERSION,
             "node:lts-alpine": eol.SKIP_NO_VERSION,
+            "centos:latest": eol.SKIP_NO_VERSION,
         }
         for reference, reason in cases.items():
             with self.subTest(reference=reference):

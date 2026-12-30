@@ -50,6 +50,14 @@
         "isEol": true,
         "eolFrom": "2023-05-31",
         "isMaintained": true
+      },
+      {
+        "name": "14.04",
+        "codename": "Trusty Tahr",
+        "label": "14.04 'Trusty Tahr' (LTS)",
+        "isEol": true,
+        "eolFrom": "2019-04-02",
+        "isMaintained": false
       }
     ]
   }

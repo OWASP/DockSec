@@ -40,6 +40,11 @@ All notable changes to DockSec are documented in this file.
   `Fix Now` findings, then severity. The limit, the scanner findings, the
   security score and exit codes are unchanged. `PROMPT_VERSION` is now 5. (#522)
 
+- **The end-of-life check now reports old images tagged by release name.** Tags
+  such as `ubuntu:trusty`, `debian:wheezy` and `centos:centos7` were skipped as
+  "a tag with no version", while `ubuntu:14.04`, `debian:7` and `centos:7` were
+  reported. (#605)
+
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
   and 4 volumes per service, and cut the rest without a note. (#531)
