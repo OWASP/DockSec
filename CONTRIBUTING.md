@@ -104,7 +104,10 @@ See [the proposal page](docs/gsoc-2027.md) and [issue #262](https://github.com/O
 for the proposed project and places to ask questions. Implementation of selected
 scope opens when its GSoC coding period begins and mentors confirm the work plan.
 Before then, maintainers will close or defer implementation tickets and PRs
-within the reserved scope. Ask in #262 before starting work that might overlap.
+within the reserved scope. If you are unsure whether work overlaps, ask in
+[#project-docksec](https://owasp.slack.com/archives/C0APXGCUW7M) on OWASP Slack
+before you start. Prototype reserved work in your own fork and link it in your
+proposal instead of opening a pull request.
 
 Regular maintenance, documentation, and security fixes remain open to everyone.
 A merged PR is optional for GSoC applicants. The proposal page describes ways

@@ -15,7 +15,9 @@ Report skipped checks and their reasons in the PR.
 
 ## Changes and review
 
-- Keep each PR focused on its agreed issue. Respect existing assignments and the [GSoC reservation policy](CONTRIBUTING.md#google-summer-of-code-2027).
+- Work only on an issue that is assigned to you, and link it in the PR. Keep each PR focused on that issue.
+- Do not implement daemonless registry scanning or base-image comparison. This scope is reserved for Google Summer of Code 2027, and PRs for it are closed. See the [reservation policy](CONTRIBUTING.md#google-summer-of-code-2027).
+- Use [Conventional Commits](CONTRIBUTING.md#commit-message-guidelines), for example `fix(compose): ...`. Leave CHANGELOG.md alone; it is updated automatically.
 - Follow existing scan and reporting paths. Discuss new runtime dependencies and user-facing compatibility changes with maintainers.
 - Preserve finding IDs, exit codes, and the [JSON contract](docs/output-schema/v1.json). Update schemas, golden fixtures, CLI help, and user docs together when behavior changes.
 - Make test fixtures deterministic. Use synthetic data and stub external requests by default. Exercise failure and incomplete-scan paths alongside success.
