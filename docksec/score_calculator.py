@@ -40,7 +40,7 @@ logger = get_custom_logger(__name__)
 #      privileged: yes lowers the configuration score and read_only: "true"
 #      no longer does
 #  10: an end-of-life operating system in a scanned image is a finding, so an
-#      image on one scores lower than before
+#      image on one can score lower than before
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
