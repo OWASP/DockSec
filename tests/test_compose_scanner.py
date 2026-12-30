@@ -184,6 +184,31 @@ services:
 
 
 @pytest.mark.parametrize(
+    ("port", "expected_ports"),
+    [
+        pytest.param('"5432:5432"', ["5432"], id="single"),
+        pytest.param('"5432-5433:5432-5433"', ["5432"], id="range-sensitive"),
+        pytest.param('"8000-8010:8000-8010"', [], id="range-non-sensitive"),
+        pytest.param('{target: 80, published: "5432-5433"}', ["5432"], id="long-range"),
+        pytest.param('"127.0.0.1:5432-5433:5432-5433"', [], id="loopback-range"),
+    ],
+)
+def test_port_rule_checks_published_port_ranges(tmp_path, port, expected_ports):
+    """A sensitive port inside a published range is flagged too (#617)."""
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f"services:\n  db:\n    image: postgres:16\n    ports:\n      - {port}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    flagged = [
+        f["Subject"] for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-port-bound-all-interfaces"
+    ]
+    assert flagged == expected_ports
+
+
+@pytest.mark.parametrize(
     ("setting", "expected_finding"),
     [
         ("cpus: 0.5", False),
