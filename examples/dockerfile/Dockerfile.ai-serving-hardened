@@ -1,0 +1,25 @@
+# Hardened AI model-serving Dockerfile: pinned base image, safetensors weights,
+# commit-pinned Hugging Face download with BuildKit secret mount, non-root user,
+# and a healthcheck.
+FROM python:3.12.7-slim@sha256:af4e85f1cac90dd3771e47292ea7c8a9830abfabbe4faa5c53f158854c2e819d
+
+WORKDIR /app
+
+RUN --mount=type=secret,id=hf_token \
+    pip install --no-cache-dir safetensors==0.4.5 huggingface-hub==0.27.0 \
+    && HF_TOKEN="$(cat /run/secrets/hf_token)" \
+       huggingface-cli download org/demo-model \
+           --revision 0123456789abcdef0123456789abcdef01234567 \
+           --local-dir /app/models/remote
+
+COPY --chown=nobody:nogroup models/classifier.safetensors /app/models/classifier.safetensors
+COPY --chown=nobody:nogroup server.py /app/server.py
+
+USER nobody
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else 1)"
+
+CMD ["python", "server.py"]
