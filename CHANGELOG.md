@@ -28,6 +28,12 @@ All notable changes to DockSec are documented in this file.
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
   socket, but neither the rule nor the exploit chain reported it. (#562)
 
+- **Every Dockerfile finding now lowers the score.** The Dockerfile part of the
+  score lost 5 points once, whether a scan had 1 finding or 30, and also when
+  all findings were waived. It now loses 5 points per finding that is not
+  waived. Dockerfiles with several findings score lower than before, so
+  `score_version` is now 8. (#581)
+
 - **The AI pass now sees known-exploited and Fix Now vulnerabilities first.** It
   is sent at most 40 package vulnerabilities, chosen by severity alone, so a KEV
   or `Fix Now` CVE could be left out. KEV findings now come first, then other

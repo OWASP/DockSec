@@ -34,6 +34,8 @@ logger = get_custom_logger(__name__)
 #   6: sensitive port exposure checks inspect every port on EXPOSE lines,
 #      including line continuations and /tcp or /udp suffixes
 #   7: empty/comment-only Dockerfiles receive a HIGH finding
+#   8: every Dockerfile finding lowers the Dockerfile axis, instead of one
+#      deduction for all of them together
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -41,7 +43,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 7
+SCORE_VERSION = 8
 
 
 class SecurityScoreCalculator:
@@ -178,21 +180,24 @@ class SecurityScoreCalculator:
 
     @staticmethod
     def _calculate_dockerfile_score(results: Dict) -> float:
-        """Score the Dockerfile lint axis from Hadolint output.
+        """Score the Dockerfile axis: 5 points off per Dockerfile finding.
 
-        Counts only non-empty lines that look like findings, so blank lines and
-        the compose orchestrator's '--- Service: x ---' separators do not read
-        as additional issues.
+        The findings are counted in `json_data`, where waived ones are already
+        removed. The scan output is only a one-line summary of them.
         """
-        scan = results.get('dockerfile_scan', {})
-        if scan.get('success'):
-            return 100.0
-        output = scan.get('output') or ''
-        issues = [
-            line for line in output.splitlines()
-            if line.strip() and not line.strip().startswith('---')
-        ]
-        return max(0.0, 100.0 - (len(issues) * 5))
+        issues = sum(
+            finding.get('PkgName') == 'dockerfile'
+            for finding in results.get('json_data', [])
+        )
+        if results.get('scan_mode') == 'compose':
+            # A service with only `build:` has its findings in the text alone,
+            # one per line, below a '--- Service: x ---' separator (#345).
+            output = results.get('dockerfile_scan', {}).get('output') or ''
+            issues = max(issues, sum(
+                bool(line.strip()) and not line.strip().startswith('---')
+                for line in output.splitlines()
+            ))
+        return max(0.0, 100.0 - issues * 5)
 
     @staticmethod
     def _calculate_vulnerability_score(vulnerabilities: list) -> float:
