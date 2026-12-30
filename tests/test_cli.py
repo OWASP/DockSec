@@ -1204,6 +1204,7 @@ class TestBaselineGate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             compose_path = os.path.join(folder, "compose.yml")
             with open(compose_path, "w", encoding="utf-8") as f:
+                # codeql[py/clear-text-storage-sensitive-data] -- Intentional dummy secrets in temporary test fixtures.
                 f.write(content)
 
             argv = [
