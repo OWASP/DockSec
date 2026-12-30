@@ -99,6 +99,11 @@ All notable changes to DockSec are documented in this file.
   gave a CRITICAL exploit chain. A literal password that starts with an escaped
   dollar sign, such as `postgres://user:$$hunter2@db/app`, is now reported. (#533)
 
+- **The GitHub Action can scan a Compose file or an image in a repository
+  without a Dockerfile.** `dockerfile` defaults to `Dockerfile` and was always
+  passed on, so `compose` and `image_only` stopped with "Dockerfile not found"
+  and exit code 2 when there was none. (#528)
+
 - **The HTML, Markdown and PDF reports now list the most urgent findings first.**
   They show only the first 50 findings (20 in the PDF), in the order of the
   scan, which Trivy sorts by package name. CRITICAL and known-exploited findings
