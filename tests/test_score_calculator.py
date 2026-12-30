@@ -184,6 +184,7 @@ class TestUnmeasuredAxes(unittest.TestCase):
         )
         results["scan_mode"] = "compose"
         results["dockerfile_findings"] = [empty]
+        results["dockerfile_scan"]["linted"] = True
         breakdown = self.calc.get_score_breakdown(results)
 
         self.assertIn("dockerfile", breakdown["measured_axes"])
@@ -207,6 +208,7 @@ class TestUnmeasuredAxes(unittest.TestCase):
         )
         results["scan_mode"] = "compose"
         results["dockerfile_findings"] = [empty_a, empty_b]
+        results["dockerfile_scan"]["linted"] = False
         breakdown = self.calc.get_score_breakdown(results)
 
         self.assertNotIn("dockerfile", breakdown["measured_axes"])
@@ -231,6 +233,7 @@ class TestUnmeasuredAxes(unittest.TestCase):
         )
         results["scan_mode"] = "compose"
         results["dockerfile_findings"] = [empty]
+        results["dockerfile_scan"]["linted"] = False
         breakdown = self.calc.get_score_breakdown(results)
 
         self.assertNotIn("dockerfile", breakdown["measured_axes"])
@@ -259,7 +262,7 @@ class TestUnmeasuredAxes(unittest.TestCase):
         breakdown_clean = self.calc.get_score_breakdown(clean_sibling)
         self.assertIn("dockerfile", breakdown_clean["measured_axes"])
 
-        # Case 2: Fallback with a Trivy DS finding on a sibling service
+        # Case 2: Sibling service with a Trivy DS finding sets linted=True
         ds_finding = {"VulnerabilityID": "DS002", "PkgName": "trivy", "Severity": "HIGH"}
         ds_sibling = _results(
             vulnerabilities=[empty, ds_finding],
@@ -273,6 +276,7 @@ class TestUnmeasuredAxes(unittest.TestCase):
         )
         ds_sibling["scan_mode"] = "compose"
         ds_sibling["dockerfile_findings"] = [empty, ds_finding]
+        ds_sibling["dockerfile_scan"]["linted"] = True
         breakdown_ds = self.calc.get_score_breakdown(ds_sibling)
         self.assertIn("dockerfile", breakdown_ds["measured_axes"])
 
