@@ -4,6 +4,12 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- **Empty Dockerfiles no longer receive a perfect security score.** Files with
+  only whitespace or comments now produce a HIGH `DOCKERFILE_EMPTY` finding,
+  included in scoring and `--fail-on`.
+
 ### Security
 
 - **A compromised scanner release is refused.** Trivy 0.69.4, 0.69.5 and 0.69.6
@@ -26,7 +32,7 @@ All notable changes to DockSec are documented in this file.
   score lost 5 points once, whether a scan had 1 finding or 30, and also when
   all findings were waived. It now loses 5 points per finding that is not
   waived. Dockerfiles with several findings score lower than before, so
-  `score_version` is now 7. (#581)
+  `score_version` is now 8. (#581)
 
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
@@ -74,6 +80,10 @@ All notable changes to DockSec are documented in this file.
   They show only the first 50 findings (20 in the PDF), in the order of the
   scan, which Trivy sorts by package name. CRITICAL and known-exploited findings
   could be left out while less severe ones were listed. (#555)
+
+- **`--config` no longer crashes on Windows when the file is on another drive.**
+  DockSec printed the file as a relative path, and Windows has none between two
+  drives. It now shows the full path. (#572)
 
 ## 2026.12.29
 

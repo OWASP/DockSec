@@ -137,6 +137,15 @@ def coverage_notes(results: Dict, ai_ran: bool = False) -> List[str]:
             "Image-only scan: the Dockerfile was not analyzed for "
             "misconfigurations."
         )
+    if any(
+        f.get("VulnerabilityID") == "DOCKERFILE_EMPTY"
+        for key in ("dockerfile_findings", "json_data")
+        for f in (results.get(key) or [])
+    ):
+        notes.append(
+            "Dockerfile linters (Hadolint and Trivy config) did not run "
+            "because the Dockerfile contains no instructions."
+        )
     if scan_mode == "compose":
         notes.append(
             "Compose scan: exploit chains are rule-based and cover compose topology "

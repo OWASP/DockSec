@@ -120,6 +120,185 @@ class TestUnmeasuredAxes(unittest.TestCase):
         breakdown = self.calc.get_score_breakdown(results)
         self.assertEqual(breakdown["dockerfile"], 95.0)
 
+    def test_dockerfile_axis_is_not_scored_for_empty_dockerfile(self):
+        """An empty Dockerfile skips Hadolint/Trivy, so the lint axis is unmeasured."""
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from docksec.findings import empty_dockerfile_finding
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Dockerfile"
+            path.write_text("")
+            finding = empty_dockerfile_finding(str(path))
+            results = _results(
+                vulnerabilities=[finding],
+                dockerfile_path=str(path),
+                dockerfile_skipped=False,
+                dockerfile_success=False,
+                dockerfile_output="1 Dockerfile issue(s) - HIGH: 1",
+            )
+            results["dockerfile_findings"] = [finding]
+            breakdown = self.calc.get_score_breakdown(results)
+
+        self.assertNotIn("dockerfile", breakdown["measured_axes"])
+        self.assertEqual(breakdown["dockerfile"], 0.0)
+        self.assertEqual(breakdown["vulnerabilities"], 45.0)
+        self.assertLess(breakdown["overall"], 100.0)
+
+    def test_dockerfile_axis_checks_both_findings_sources_independently(self):
+        """DOCKERFILE_EMPTY in either dockerfile_findings or json_data marks the axis unmeasured."""
+        from docksec.findings import empty_dockerfile_finding
+
+        empty = empty_dockerfile_finding("Dockerfile")
+        ordinary = {"VulnerabilityID": "DS002", "Severity": "HIGH"}
+
+        for df_findings, json_data in (
+            ([ordinary], [empty]),
+            ([empty], [ordinary]),
+        ):
+            results = _results(
+                vulnerabilities=json_data,
+                dockerfile_path="Dockerfile",
+                dockerfile_skipped=False,
+                dockerfile_success=False,
+                dockerfile_output="1 Dockerfile issue(s) - HIGH: 1",
+            )
+            results["dockerfile_findings"] = df_findings
+            breakdown = self.calc.get_score_breakdown(results)
+            self.assertNotIn("dockerfile", breakdown["measured_axes"])
+            self.assertEqual(breakdown["dockerfile"], 0.0)
+
+    def test_compose_scan_keeps_dockerfile_axis_when_one_service_has_empty_dockerfile(self):
+        """An empty Dockerfile in one compose service must not discard other services' lint scores."""
+        from docksec.findings import empty_dockerfile_finding
+
+        empty = empty_dockerfile_finding("empty_svc (./empty/Dockerfile)")
+        results = _results(
+            vulnerabilities=[empty],
+            dockerfile_path="docker-compose.yml",
+            dockerfile_skipped=False,
+            dockerfile_success=False,
+            dockerfile_output=(
+                "--- Service: empty_svc ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
+                "--- Service: web ---\nDL3002 warning: root\n"
+            ),
+        )
+        results["scan_mode"] = "compose"
+        results["dockerfile_findings"] = [empty]
+        results["dockerfile_scan"]["linted"] = True
+        breakdown = self.calc.get_score_breakdown(results)
+
+        self.assertIn("dockerfile", breakdown["measured_axes"])
+        self.assertEqual(breakdown["dockerfile"], 90.0)
+
+    def test_compose_scan_marks_dockerfile_axis_unmeasured_when_all_dockerfiles_are_empty(self):
+        """When every compose service has an empty Dockerfile, no linters ran."""
+        from docksec.findings import empty_dockerfile_finding
+
+        empty_a = empty_dockerfile_finding("svc_a (./a/Dockerfile)")
+        empty_b = empty_dockerfile_finding("svc_b (./b/Dockerfile)")
+        results = _results(
+            vulnerabilities=[empty_a, empty_b],
+            dockerfile_path="docker-compose.yml",
+            dockerfile_skipped=False,
+            dockerfile_success=False,
+            dockerfile_output=(
+                "--- Service: svc_a ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
+                "--- Service: svc_b ---\n1 Dockerfile issue(s) - HIGH: 1"
+            ),
+        )
+        results["scan_mode"] = "compose"
+        results["dockerfile_findings"] = [empty_a, empty_b]
+        results["dockerfile_scan"]["linted"] = False
+        breakdown = self.calc.get_score_breakdown(results)
+
+        self.assertNotIn("dockerfile", breakdown["measured_axes"])
+        self.assertEqual(breakdown["dockerfile"], 0.0)
+        self.assertEqual(breakdown["vulnerabilities"], 45.0)
+        self.assertLess(breakdown["overall"], 100.0)
+
+    def test_compose_scan_ignores_error_output_when_only_empty_dockerfiles_present(self):
+        """Error or status messages from another service do not count as lint results."""
+        from docksec.findings import empty_dockerfile_finding
+
+        empty = empty_dockerfile_finding("svc_a (./a/Dockerfile)")
+        results = _results(
+            vulnerabilities=[empty],
+            dockerfile_path="docker-compose.yml",
+            dockerfile_skipped=False,
+            dockerfile_success=False,
+            dockerfile_output=(
+                "--- Service: svc_a ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
+                "--- Service: svc_b ---\nScan timeout"
+            ),
+        )
+        results["scan_mode"] = "compose"
+        results["dockerfile_findings"] = [empty]
+        results["dockerfile_scan"]["linted"] = False
+        breakdown = self.calc.get_score_breakdown(results)
+
+        self.assertNotIn("dockerfile", breakdown["measured_axes"])
+        self.assertEqual(breakdown["dockerfile"], 0.0)
+
+    def test_compose_scan_keeps_dockerfile_axis_when_other_service_is_clean_or_has_ds_finding(self):
+        """Explicit linted=True or clean/DS-only sibling service keeps the Dockerfile axis."""
+        from docksec.findings import empty_dockerfile_finding
+
+        empty = empty_dockerfile_finding("svc_a (./a/Dockerfile)")
+
+        # Case 1: Explicit linted=True from compose_scanner (e.g., clean sibling service)
+        clean_sibling = _results(
+            vulnerabilities=[empty],
+            dockerfile_path="docker-compose.yml",
+            dockerfile_skipped=False,
+            dockerfile_success=False,
+            dockerfile_output=(
+                "--- Service: svc_a ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
+                "--- Service: svc_b ---\nClean."
+            ),
+        )
+        clean_sibling["scan_mode"] = "compose"
+        clean_sibling["dockerfile_findings"] = [empty]
+        clean_sibling["dockerfile_scan"]["linted"] = True
+        breakdown_clean = self.calc.get_score_breakdown(clean_sibling)
+        self.assertIn("dockerfile", breakdown_clean["measured_axes"])
+
+        # Case 2: Sibling service with a Trivy DS finding sets linted=True
+        ds_finding = {"VulnerabilityID": "DS002", "PkgName": "trivy", "Severity": "HIGH"}
+        ds_sibling = _results(
+            vulnerabilities=[empty, ds_finding],
+            dockerfile_path="docker-compose.yml",
+            dockerfile_skipped=False,
+            dockerfile_success=False,
+            dockerfile_output=(
+                "--- Service: svc_a ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
+                "--- Service: svc_b ---\n1 Dockerfile issue(s) - HIGH: 1"
+            ),
+        )
+        ds_sibling["scan_mode"] = "compose"
+        ds_sibling["dockerfile_findings"] = [empty, ds_finding]
+        ds_sibling["dockerfile_scan"]["linted"] = True
+        breakdown_ds = self.calc.get_score_breakdown(ds_sibling)
+        self.assertIn("dockerfile", breakdown_ds["measured_axes"])
+
+    def test_non_utf8_dockerfile_is_not_silently_dropped_to_empty(self):
+        """Invalid UTF-8 bytes are replaced rather than ignored so config checks still run."""
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Dockerfile"
+            path.write_bytes(b"\xff\xfe")
+            content = self.calc._read_dockerfile(str(path))
+            self.assertNotEqual(content, "")
+            results = _results(
+                dockerfile_path=str(path),
+                dockerfile_skipped=False,
+                dockerfile_success=True,
+            )
+            breakdown = self.calc.get_score_breakdown(results)
+            self.assertLess(breakdown["configuration"], 100.0)
+
 
 class TestDockerfileAxis(unittest.TestCase):
     """Each Dockerfile finding costs 5 points. The count used to come from the
