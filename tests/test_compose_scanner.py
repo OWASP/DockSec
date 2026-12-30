@@ -1204,6 +1204,29 @@ def test_only_a_secret_written_in_the_file_is_reported(tmp_path, env_block, in_f
     assert ("chain-exposed-credentialed-datastore" in chain_ids) is in_file
 
 
+@pytest.mark.parametrize("env_format", ["{key}: {value}", "- {key}={value}"], ids=["dict", "list"])
+@pytest.mark.parametrize(("key", "value", "flagged"), [
+    ("DB_PASSWD", "hunter2", True),
+    ("SERVICE_APIKEY", "hunter2", True),
+    ("AWS_ACCESS_KEY_ID", "hunter2", True),
+    ("service-api-key", "hunter2", True),
+    ("aws-access-key-id", "hunter2", True),
+    ("DB_PASSWD_FILE", "/run/secrets/db_passwd", False),
+    ("DB_PASSWD_PATH", "/run/secrets/db_passwd", False),
+    ("DB_PASSWD", "${DB_PASSWD}", False),
+])
+def test_plaintext_secret_env_key_hints(tmp_path, env_format, key, value, flagged):
+    env_block = env_format.format(key=key, value=value)
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f"services:\n  db:\n    image: postgres:16\n    environment:\n      {env_block}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-plaintext-secret-env" in ids) is flagged
+
+
 def test_variable_default_image_is_scanned(tmp_path, mocker):
     compose = tmp_path / "docker-compose.yml"
     compose.write_text(
