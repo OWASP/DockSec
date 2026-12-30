@@ -684,7 +684,10 @@ class ComposeOrchestrator:
         
         dockerfile_outputs = []
         image_outputs = []
-        all_success = True
+        # As in a single-file scan, 'success' means "no issues found" for the
+        # Dockerfiles and "the scan ran" for the images.
+        dockerfiles_ok = True
+        images_ok = True
         any_dockerfile_linted = False
         failed_services = []
         missing_dockerfiles: List[Dict[str, str]] = []
@@ -739,24 +742,11 @@ class ComposeOrchestrator:
                 # Disable cache for service scans to ensure fresh results?
                 # service_scanner.use_cache = False
                 
-                if dockerfile_path and not image_name:
-                    # Only dockerfile
-                    df_success, df_output = service_scanner.scan_dockerfile()
-                    if not df_success:
-                        all_success = False
-                        failed_services.append({
-                            "service": service_name,
-                            "reason": "Dockerfile scan failed"
-                        })
-                    if df_output:
-                        dockerfile_outputs.append(f"--- Service: {service_name} ---\n{df_output}")
-                    if df_success or (df_output and re.search(r'\b(?:DL|SC)\d{4}\b', df_output)):
-                        any_dockerfile_linted = True
-                elif image_name and not dockerfile_path:
+                if not dockerfile_path:
                     # Only image
                     res = service_scanner.run_image_only_scan(severity)
                     if not res['image_scan']['success']:
-                        all_success = False
+                        images_ok = False
                         failed_services.append({
                             "service": service_name,
                             "reason": "Image scan failed"
@@ -771,35 +761,40 @@ class ComposeOrchestrator:
                             f['Image'] = image_name
                         all_findings.extend(res['json_data'])
                 else:
-                    # Both
+                    # A Dockerfile, with or without an image
                     ignored_df_ids = {"DS026"} if _service_defines_healthcheck(config) else None
                     if ignored_df_ids:
                         res = service_scanner.run_full_scan(severity, ignored_dockerfile_ids=ignored_df_ids)
                     else:
                         res = service_scanner.run_full_scan(severity)
-                    if not res['dockerfile_scan']['success'] or not res['image_scan']['success']:
-                        all_success = False
 
-                        if not res['dockerfile_scan']['success']:
-                            failed_services.append({
-                                "service": service_name,
-                                "reason": "Dockerfile scan failed"
-                            })
+                    # Findings are not a failed scan. Only a scanner that could
+                    # not run is (#345).
+                    df_errors = res.get('dockerfile_scan_errors') or []
+                    if df_errors:
+                        failed_services.append({
+                            "service": service_name,
+                            "reason": f"Dockerfile scan failed: {'; '.join(df_errors)}"
+                        })
+                    if df_errors or not res['dockerfile_scan']['success']:
+                        dockerfiles_ok = False
+                    if not res['image_scan']['success']:
+                        images_ok = False
+                        failed_services.append({
+                            "service": service_name,
+                            "reason": "Image scan failed"
+                        })
 
-                        if not res['image_scan']['success']:
-                            failed_services.append({
-                                "service": service_name,
-                                "reason": "Image scan failed"
-                            })
-
-                    if res['dockerfile_scan'].get('output') and not res['dockerfile_scan'].get('skipped'):
-                        dockerfile_outputs.append(f"--- Service: {service_name} ---\n{res['dockerfile_scan']['output']}") # type: ignore
-                        df_findings = res.get('dockerfile_findings')
-                        if df_findings is None:
-                            df_findings = [
-                                f for f in (res.get('json_data') or [])
-                                if f.get('PkgName') == 'dockerfile'
-                            ]
+                    df_findings = res.get('dockerfile_findings')
+                    if df_findings is None:
+                        df_findings = [
+                            f for f in (res.get('json_data') or [])
+                            if f.get('PkgName') == 'dockerfile'
+                        ]
+                    # With an error and no findings, the output would say that
+                    # no issues were found in a Dockerfile nothing checked.
+                    if res['dockerfile_scan'].get('output') and (df_findings or not df_errors):
+                        dockerfile_outputs.append(f"--- Service: {service_name} ---\n{res['dockerfile_scan']['output']}")
                         if not any(
                             f.get('VulnerabilityID') == 'DOCKERFILE_EMPTY'
                             for f in df_findings
@@ -810,7 +805,8 @@ class ComposeOrchestrator:
                     if res.get('json_data'):
                         for f in res['json_data']:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
-                            f['Image'] = image_name
+                            if image_name:
+                                f['Image'] = image_name
                         all_findings.extend(res['json_data'])
             except CompromisedScannerError:
                 # A refused binary is not a failed service: it stops the run, so
@@ -818,7 +814,8 @@ class ComposeOrchestrator:
                 raise
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
-                all_success = False
+                dockerfiles_ok = False
+                images_ok = False
                 failed_services.append({
                     "service": service_name,
                     "reason": str(e)
@@ -827,13 +824,13 @@ class ComposeOrchestrator:
         from datetime import datetime
         return {
             'dockerfile_scan': {
-                'success': all_success,
+                'success': dockerfiles_ok,
                 'output': "\n\n".join(dockerfile_outputs) if dockerfile_outputs else "No Dockerfile issues found or scanned.",
                 'skipped': not bool(dockerfile_outputs),
                 'linted': any_dockerfile_linted,
             },
             'image_scan': {
-                'success': all_success,
+                'success': images_ok,
                 'output': "\n\n".join(image_outputs) if image_outputs else "No image issues found or scanned.",
                 'skipped': not bool(image_outputs)
             },

@@ -59,6 +59,14 @@ All notable changes to DockSec are documented in this file.
   documents. If a large or slow-loading local model now times out, raise
   `DOCKSEC_TIMEOUT_LLM`. (#594)
 
+- **A Compose scan now reports the Dockerfile findings of services with only
+  `build:`.** They were missing from the results, so `--fail-on high` passed a
+  Dockerfile that runs as root, and Trivy never checked it. These services now
+  get the same Dockerfile scan as `docksec <Dockerfile>`. A finding also no
+  longer marks its service as "could not be scanned" with exit code `3`, with or
+  without an `image:`; only a scanner that cannot run does. Scores of Compose
+  scans with a `build:` service can change, so `score_version` is now 10. (#345)
+
 - **A Compose scan now reads `privileged` and `read_only` in every spelling.**
   Compose accepts `yes`, `on`, `y` and quoted values as booleans. `privileged: yes`
   gave no finding, `read_only: "true"` was reported as a writable root

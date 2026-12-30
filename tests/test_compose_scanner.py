@@ -1,5 +1,6 @@
 import json
 import re
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -508,7 +509,6 @@ def test_cli_reports_a_missing_dockerfile_as_a_gap(
     )
     scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
     ok = {"success": True, "output": ""}
-    scanner.scan_dockerfile.return_value = (True, "")
     scanner.run_image_only_scan.return_value = {"image_scan": ok, "json_data": []}
     scanner.run_full_scan.return_value = {
         "dockerfile_scan": ok, "image_scan": ok, "json_data": []
@@ -858,6 +858,7 @@ def test_a_refused_scanner_propagates_instead_of_failing_a_service(valid_compose
         ComposeOrchestrator(valid_compose_file, scan_only=True, offline=True).run_full_scan()
 
 
+@pytest.mark.parametrize("image", ["", "    image: app:1.0\n"])
 @pytest.mark.parametrize(
     "hc_block, expect_ds026",
     [
@@ -875,7 +876,7 @@ def test_a_refused_scanner_propagates_instead_of_failing_a_service(valid_compose
         ("", True),
     ],
 )
-def test_compose_healthcheck_suppresses_ds026(tmp_path, mocker, hc_block, expect_ds026):
+def test_compose_healthcheck_suppresses_ds026(tmp_path, mocker, hc_block, expect_ds026, image):
     """Compose-defined active healthchecks cover Dockerfile DS026 (#397)."""
     from docksec.docker_scanner import DockerSecurityScanner
 
@@ -883,7 +884,7 @@ def test_compose_healthcheck_suppresses_ds026(tmp_path, mocker, hc_block, expect
     df.write_text("FROM alpine:3.21\n")
     compose = tmp_path / "docker-compose.yml"
     compose.write_text(
-        f"services:\n  app:\n    build: .\n    image: app:1.0\n{hc_block}"
+        f"services:\n  app:\n    build: .\n{image}{hc_block}"
     )
 
     ds026 = {
@@ -1266,3 +1267,157 @@ def test_explicit_root_user_is_reported(tmp_path, user):
 def test_non_root_user_is_not_reported(tmp_path, user):
     ids = _rule_ids(tmp_path, f"{{image: 'app:1', user: {user}}}")
     assert "compose-no-non-root-user" not in ids
+
+
+def _dockerfile_finding(rule_id, severity):
+    return {
+        "VulnerabilityID": rule_id,
+        "Severity": severity,
+        "Title": rule_id,
+        "Description": "d",
+        "Remediation": "r",
+        "Target": "Dockerfile",
+        "PkgName": "dockerfile",
+        "InstalledVersion": "N/A",
+        "FixedVersion": None,
+        "Status": "affected",
+        "CVSS": "N/A",
+        "Line": 1,
+    }
+
+
+def _mock_dockerfile_scan(mocker, hadolint, trivy):
+    """Give both Dockerfile scanners a result, and every image a clean scan."""
+    import subprocess
+    from docksec.docker_scanner import DockerSecurityScanner
+
+    mocker.patch.dict("os.environ", {"DOCKSEC_USE_CACHE": "false"})
+    mocker.patch(
+        "docksec.docker_scanner.subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+    )
+    mocker.patch("docksec.findings.run_hadolint", side_effect=lambda *a, **k: deepcopy(hadolint))
+    mocker.patch("docksec.findings.run_trivy_config", side_effect=lambda *a, **k: deepcopy(trivy))
+    mocker.patch.object(DockerSecurityScanner, "scan_image", return_value=(True, "ok"))
+    mocker.patch.object(DockerSecurityScanner, "scan_image_json", return_value=(True, []))
+    mocker.patch.object(DockerSecurityScanner, "_check_tools", return_value=[])
+
+
+def _run_cli_json(mocker, capsys, *args):
+    """Run the CLI and return (exit code, JSON payload)."""
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    mocker.patch("sys.argv", [
+        "docksec", *args, "--scan-only", "--offline", "--no-config", "--no-epss", "--json",
+    ])
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+    return exit_code, json.loads(capsys.readouterr().out)
+
+
+WITH_AND_WITHOUT_IMAGE = pytest.mark.parametrize("image", ["", "    image: example/web:1.0\n"])
+
+
+@WITH_AND_WITHOUT_IMAGE
+@pytest.mark.parametrize(
+    "hadolint_rules, fail_on, expected_exit",
+    [
+        # Hadolint accepts the file, only Trivy reports the root user.
+        ([], "high", 1),
+        # A lint warning is a finding, not a failed scan.
+        (["DL3013"], "high", 1),
+        (["DL3013"], "critical", 0),
+    ],
+)
+def test_compose_reports_the_same_dockerfile_findings_as_a_standalone_scan(
+    tmp_path, monkeypatch, mocker, capsys, image, hadolint_rules, fail_on, expected_exit
+):
+    """A service with only `build:` lost its Dockerfile findings, and any finding
+    marked its service as failed, also with an image (#345)."""
+    # Away from the ignore file in the root of this repository.
+    monkeypatch.chdir(tmp_path)
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM python:3.12-slim\nRUN pip install flask\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  web:\n    build: .\n{image}")
+    _mock_dockerfile_scan(
+        mocker,
+        hadolint=(True, [_dockerfile_finding(rule, "MEDIUM") for rule in hadolint_rules], None),
+        trivy=(True, [_dockerfile_finding("DS002", "HIGH"), _dockerfile_finding("DS026", "LOW")], None),
+    )
+    options = ["--fail-on", fail_on, "--incomplete-policy", "fail", "--output-dir", str(tmp_path)]
+
+    alone_exit, alone = _run_cli_json(mocker, capsys, str(dockerfile), *options)
+    compose_exit, stack = _run_cli_json(mocker, capsys, "--compose", str(compose), *options)
+
+    def rules(payload):
+        return [
+            (f["VulnerabilityID"], f["Severity"])
+            for f in payload["vulnerabilities"] if f["PkgName"] == "dockerfile"
+        ]
+
+    assert len(rules(alone)) == 2 + len(hadolint_rules)
+    assert rules(stack) == rules(alone)
+    assert compose_exit == alone_exit == expected_exit
+    assert "failed_services" not in stack["scan_info"]
+    assert stack["scan_info"]["completeness"]["complete"]
+    assert {
+        f["Target"] for f in stack["vulnerabilities"] if f["PkgName"] == "dockerfile"
+    } == {"web (Dockerfile)"}
+
+
+@WITH_AND_WITHOUT_IMAGE
+@pytest.mark.parametrize("hadolint_rules", [[], ["DL3013"]])
+def test_a_dockerfile_scanner_that_cannot_run_fails_the_service(
+    tmp_path, monkeypatch, mocker, capsys, image, hadolint_rules
+):
+    """The findings of the other scanner are kept, but the run must not pass."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  web:\n    build: .\n{image}")
+    _mock_dockerfile_scan(
+        mocker,
+        hadolint=(True, [_dockerfile_finding(rule, "MEDIUM") for rule in hadolint_rules], None),
+        trivy=(False, [], "Trivy config scan timed out"),
+    )
+
+    results = ComposeOrchestrator(str(compose), scan_only=True, offline=True).run_full_scan()
+    exit_code, payload = _run_cli_json(
+        mocker, capsys, "--compose", str(compose), "--output-dir", str(tmp_path)
+    )
+
+    assert results["failed_services"] == [{
+        "service": "web", "reason": "Dockerfile scan failed: Trivy config scan timed out",
+    }]
+    assert results["dockerfile_scan"]["success"] is False
+    # Without a finding there is no sign that the Dockerfile was checked, so it
+    # must not be scored or reported as clean.
+    assert results["dockerfile_scan"]["linted"] is bool(hadolint_rules)
+    assert results["dockerfile_scan"]["skipped"] is not bool(hadolint_rules)
+    assert [
+        f["VulnerabilityID"] for f in results["json_data"] if f.get("PkgName") == "dockerfile"
+    ] == hadolint_rules
+    assert exit_code == 3
+    assert [entry["service"] for entry in payload["scan_info"]["failed_services"]] == ["web"]
+
+
+@pytest.mark.parametrize("rules, success", [([], True), (["DS002"], False)])
+def test_dockerfile_findings_do_not_mark_the_image_scan_as_failed(tmp_path, mocker, rules, success):
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  web:\n    build: .\n    image: example/web:1.0\n")
+    _mock_dockerfile_scan(
+        mocker, hadolint=(True, [], None),
+        trivy=(True, [_dockerfile_finding(rule, "HIGH") for rule in rules], None),
+    )
+
+    results = ComposeOrchestrator(str(compose), scan_only=True, offline=True).run_full_scan()
+
+    # The reports read this flag as "no Dockerfile issues found".
+    assert results["dockerfile_scan"]["success"] is success
+    assert results["image_scan"]["success"] is True
