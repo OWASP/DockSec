@@ -341,11 +341,11 @@ class TestScoreVersion(unittest.TestCase):
 
         self.assertEqual(payload["scan_info"]["score_version"], SCORE_VERSION)
 
-    def test_score_version_is_five(self):
-        """Empty Dockerfile scoring changes the score for unchanged input."""
+    def test_score_version_is_six(self):
+        """Empty Dockerfile and EOL scoring changes are reflected in the model version."""
         from docksec.score_calculator import SCORE_VERSION
 
-        self.assertEqual(SCORE_VERSION, 5)
+        self.assertEqual(SCORE_VERSION, 6)
 
     def test_priority_and_exploitation_signals_do_not_move_the_score(self):
         """KEV/EPSS set Priority, and Priority is not a scoring input.

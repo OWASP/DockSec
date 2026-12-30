@@ -29,7 +29,9 @@ logger = get_custom_logger(__name__)
 #      which lowers the configuration score for stacks that publish them
 #   4: the root and base image checks read the build stages instead of matching
 #      single lines
-#   5: empty/comment-only Dockerfiles receive a HIGH finding
+#   5: end-of-life base image findings (DOCKSEC-EOL-BASE) are scored, so a
+#      Dockerfile on an end-of-life base scores lower than before
+#   6: empty/comment-only Dockerfiles receive a HIGH finding
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -37,7 +39,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 5
+SCORE_VERSION = 6
 
 
 class SecurityScoreCalculator:

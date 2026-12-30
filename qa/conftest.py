@@ -81,6 +81,10 @@ def _pull_images(request):
     That is the image the image cases use, plus every image the compose examples
     name: a compose scan scans each service's image, and fails with exit 3 when it
     is not already on the machine.
+
+    Trivy's vulnerability database is downloaded once for the same reason:
+    --offline passes --skip-db-update, which Trivy refuses on a machine that has
+    never downloaded it, so every image scan would fail.
     """
     if not docker_available():
         return
@@ -95,6 +99,9 @@ def _pull_images(request):
                 images.add(stripped.split(":", 1)[1].strip().strip("'\""))
     for image in sorted(images):
         subprocess.run(["docker", "pull", "-q", image], capture_output=True, timeout=900)
+    if tool_available("trivy"):
+        subprocess.run(["trivy", "image", "--download-db-only", "--no-progress"],
+                       capture_output=True, timeout=900)
 
 
 def _shim_dir(root: Path, link_tools: bool) -> str:

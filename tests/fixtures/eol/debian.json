@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.2.1",
+  "result": {
+    "name": "debian",
+    "releases": [
+      {
+        "name": "13",
+        "codename": "Trixie",
+        "label": "13 (Trixie)",
+        "isEol": false,
+        "eolFrom": "2030-06-30",
+        "isMaintained": true
+      },
+      {
+        "name": "12",
+        "codename": "Bookworm",
+        "label": "12 (Bookworm)",
+        "isEol": false,
+        "eolFrom": "2028-06-30",
+        "isMaintained": true
+      },
+      {
+        "name": "11",
+        "codename": "Bullseye",
+        "label": "11 (Bullseye)",
+        "isEol": true,
+        "eolFrom": "2026-08-31",
+        "isMaintained": true
+      },
+      {
+        "name": "10",
+        "codename": "Buster",
+        "label": "10 (Buster)",
+        "isEol": true,
+        "eolFrom": "2024-06-30",
+        "isMaintained": true
+      }
+    ]
+  }
+}
