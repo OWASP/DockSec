@@ -39,6 +39,10 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The Compose scanner now reports `SYS_MODULE`, `SYS_RAWIO` and
+  `DAC_READ_SEARCH` in `cap_add`.** These capabilities can break container
+  isolation too, but gave no finding. (#570)
+
 - **A scan that stops on an unexpected error now says why.** With an invalid
   setting such as `LLM_PROVIDER=gemini`, DockSec exited with code `3` and printed
   nothing. The reason is now shown on the terminal (on stderr with `--json`). The

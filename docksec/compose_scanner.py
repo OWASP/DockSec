@@ -271,7 +271,7 @@ class ComposeScanner:
         cap_add = config.get('cap_add', [])
         if not isinstance(cap_add, list):
             return
-        dangerous = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'ALL'}
+        dangerous = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'SYS_RAWIO', 'DAC_READ_SEARCH', 'ALL'}
         for cap in cap_add:
             name = str(cap).upper().removeprefix('CAP_')
             if name in dangerous:
