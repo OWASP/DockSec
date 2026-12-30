@@ -22,8 +22,9 @@ from docksec.findings import is_package_finding
 from docksec.provenance import RULE_UNSIGNED, RULE_WRONG_SIGNER, split_reference
 
 # Version 1 files have no "version" key and hold the full Target. Version 2 files
-# hold neither the severity nor what a compose rule matched.
-_FORMAT_VERSION = 3
+# hold neither the severity nor what a compose rule matched. Version 3 files may
+# hold bare image tags or digests on provenance findings.
+_FORMAT_VERSION = 4
 
 # What Trivy names the OS packages of an image, "myapp:42 (alpine 3.22.8)", or
 # "web (myapp:42 (alpine 3.22.8))" in a compose scan. The tag and digest are
@@ -49,14 +50,14 @@ def _strip_bare_image_suffix(vuln_id: str, target: str, pkg: str) -> str:
     """Strip a trailing :tag or @digest from a bare provenance image Target
     when Target is an image reference for repository ``pkg``.
 
-    Registry hostnames without a repository path (such as ``localhost:5000`` or
-    ``registry.local:5000``) are never stripped.
+    Relies on ``split_reference`` so single-segment repositories containing dots
+    (such as ``my.app:1``) normalize consistently while prefix mismatches (such
+    as ``localhost:5000/api`` with ``pkg="localhost"``) and ``sha256:`` image
+    IDs are left intact.
     """
-    is_registry_host = "/" not in pkg and ("." in pkg or pkg == "localhost")
     if (
         vuln_id in _PROVENANCE_RULES
         and pkg
-        and not is_registry_host
         and not target.startswith("sha256:")
         and target.startswith(pkg)
         and _BARE_IMAGE_SUFFIX.fullmatch(target[len(pkg):])
@@ -103,9 +104,9 @@ def _upgrade(saved: str) -> str:
 
 
 def _normalize_provenance_entry(saved: str) -> str:
-    """Strip bare image tag/digest suffixes from saved provenance entries so
-    committed v2/v3 baselines continue to match across upgrades without bumping
-    the format version or altering compose subjects.
+    """Strip bare image tag/digest suffixes from saved v2/v3 provenance entries
+    so older baselines upgrade to the current fingerprint format without altering
+    compose subjects.
 
     Each previously saved entry is normalized individually, preserving entry
     multiplicity when an older baseline recorded several tags of the same
@@ -170,13 +171,13 @@ def load_baseline(path: str) -> List[str]:
             f"of strings. Save it again with --update-baseline."
         )
     version = data.get("version", 1)
-    if version not in (1, 2, _FORMAT_VERSION):
+    if version not in (1, 2, 3, _FORMAT_VERSION):
         raise ValueError(
             f"Baseline file {path} has version {version!r}, which this DockSec version "
             f"cannot read."
         )
     folder = _folder(path)
-    if version == _FORMAT_VERSION:
+    if version in (3, _FORMAT_VERSION):
         entries = []
         for entry in saved:
             known, _, severity = entry.rpartition("|")
@@ -187,8 +188,16 @@ def load_baseline(path: str) -> List[str]:
                     f"Baseline file {path} has an entry that does not end with a severity: "
                     f"{entry!r}. Save it again with --update-baseline."
                 )
-            known = _normalize_provenance_entry(_to_absolute(known, folder))
+            known = _to_absolute(known, folder)
+            if version == 3:
+                known = _normalize_provenance_entry(known)
             entries.append(f"{known}|{severity}")
+        if version == 3 and saved:
+            ui.info(
+                f"{path} was saved by an older DockSec version. Image signature "
+                f"entries are normalized without tags or digests when loaded. Review "
+                f"the findings and save it again with --update-baseline."
+            )
         return entries
     if saved:
         ui.info(

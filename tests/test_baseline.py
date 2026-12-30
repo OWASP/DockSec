@@ -107,7 +107,7 @@ class TestLoadSaveBaseline(unittest.TestCase):
             baseline.save_baseline(path, {"json_data": []})
             with open(path) as f:
                 data = json.load(f)
-            self.assertEqual(data, {"version": 3, "fingerprints": []})
+            self.assertEqual(data, {"version": 4, "fingerprints": []})
 
     def _load(self, data):
         with tempfile.TemporaryDirectory() as d:
@@ -125,14 +125,20 @@ class TestLoadSaveBaseline(unittest.TestCase):
 
     def test_load_asks_to_save_a_file_from_an_older_version_again(self):
         old = ["CVE-1|api (debian 12.8)|openssl"]
-        for data in ({"fingerprints": old}, {"version": 2, "fingerprints": old}):
+        for data in (
+            {"fingerprints": old},
+            {"version": 2, "fingerprints": old},
+            {"version": 3, "fingerprints": [f"{old[0]}|HIGH"]},
+        ):
             with self.subTest(data=data):
                 _, info = self._load(data)
                 info.assert_called_once()
                 self.assertIn("--update-baseline", info.call_args[0][0])
         for data in (
-            {"fingerprints": []}, {"version": 2, "fingerprints": []},
-            {"version": 3, "fingerprints": [f"{old[0]}|HIGH"]},
+            {"fingerprints": []},
+            {"version": 2, "fingerprints": []},
+            {"version": 3, "fingerprints": []},
+            {"version": 4, "fingerprints": [f"{old[0]}|HIGH"]},
         ):
             with self.subTest(data=data):
                 _, info = self._load(data)
@@ -140,7 +146,7 @@ class TestLoadSaveBaseline(unittest.TestCase):
 
     def test_load_does_not_change_a_file_from_this_version(self):
         entry = _fingerprint("a:b.yml:8080:3", "docker-compose")
-        for version, saved in ((2, entry), (3, f"{entry}|HIGH")):
+        for version, saved in ((2, entry), (3, f"{entry}|HIGH"), (4, f"{entry}|HIGH")):
             with self.subTest(version=version):
                 loaded, _ = self._load({"version": version, "fingerprints": [saved]})
                 self.assertEqual(loaded, [saved])
@@ -259,19 +265,22 @@ class TestLoadSaveBaseline(unittest.TestCase):
             [], None, "a|b|c", {"fingerprints": 5}, {"fingerprints": "a|b|c"},
             {"fingerprints": {"a|b|c": 1}}, {"fingerprints": [["a"]]},
             {"fingerprints": [7]}, {"fingerprints": None},
-            {"version": 4, "fingerprints": []}, {"version": None, "fingerprints": []},
+            {"version": 5, "fingerprints": []}, {"version": None, "fingerprints": []},
         ):
             with self.subTest(data=data), self.assertRaisesRegex(ValueError, "Baseline file"):
                 self._load(data)
 
     def test_load_rejects_an_entry_without_a_valid_severity(self):
         known = "DS031|./Dockerfile|dockerfile"
-        for entry in (
-            known, f"{known}|", f"{known}|CRITCAL", f"{known}|high", f"{known}|UNKNOWN",
-            f"{known}|HIGH ", "HIGH", "|HIGH", "",
-        ):
-            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "end with a severity"):
-                self._load({"version": 3, "fingerprints": [f"{known}|HIGH", entry]})
+        for version in (3, 4):
+            for entry in (
+                known, f"{known}|", f"{known}|CRITCAL", f"{known}|high", f"{known}|UNKNOWN",
+                f"{known}|HIGH ", "HIGH", "|HIGH", "",
+            ):
+                with self.subTest(version=version, entry=entry), self.assertRaisesRegex(
+                    ValueError, "end with a severity"
+                ):
+                    self._load({"version": version, "fingerprints": [f"{known}|HIGH", entry]})
 
     def test_load_rejects_invalid_json(self):
         for content in (b"", b'{"fingerprints": ["CVE-1|a', b"\xff\xfe\x00"):
@@ -449,6 +458,7 @@ class TestProvenanceBaseline(unittest.TestCase):
             ("localhost:5000/api", "localhost:5000/api:1", "localhost:5000/api:2"),
             ("localhost:5000/api", "localhost:5000/api", "localhost:5000/api:2"),
             ("python", "python:3.12", "python:3.13"),
+            ("my.app", "my.app:1", "my.app:2"),
         ]
         for repo, before, after in cases:
             with self.subTest(before=before, after=after):
@@ -490,11 +500,10 @@ class TestProvenanceBaseline(unittest.TestCase):
                 "PkgName": "sha256:cd34",
             }),
         )
-        # Registry hosts without a repository path must not have ports stripped as tags.
+        # Prefix mismatches must not be stripped.
         for target, pkg in (
-            ("localhost:5000", "localhost"),
             ("localhost:5000/api", "localhost"),
-            ("registry.local:5000", "registry.local"),
+            ("api:1", "a"),
         ):
             with self.subTest(target=target, pkg=pkg):
                 self.assertEqual(
@@ -505,6 +514,15 @@ class TestProvenanceBaseline(unittest.TestCase):
                     }),
                     f"image-unsigned|{target}|{pkg}",
                 )
+        # Single-segment repositories containing dots follow split_reference.
+        self.assertEqual(
+            baseline.fingerprint({
+                "VulnerabilityID": "image-unsigned",
+                "Target": "my.app:1",
+                "PkgName": "my.app",
+            }),
+            "image-unsigned|my.app|my.app",
+        )
 
     def test_verify_images_resolves_relative_dockerfile_path_for_baseline(self):
         from types import SimpleNamespace
@@ -571,7 +589,10 @@ class TestProvenanceBaseline(unittest.TestCase):
                     },
                     f,
                 )
-            loaded = baseline.load_baseline(path)
+            with patch("docksec.baseline.ui.info") as info:
+                loaded = baseline.load_baseline(path)
+            info.assert_called_once()
+            self.assertIn("--update-baseline", info.call_args[0][0])
             findings = [
                 {
                     "VulnerabilityID": "image-unsigned",
@@ -603,6 +624,17 @@ class TestProvenanceBaseline(unittest.TestCase):
                 baseline.new_findings({"json_data": [findings[2], other_port]}, loaded),
                 [other_port],
             )
+
+    def test_v4_baseline_entries_are_not_rewritten_on_load(self):
+        entry = "image-unsigned|ghcr.io/acme/api:42|ghcr.io/acme/api|MEDIUM"
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "baseline.json")
+            with open(path, "w") as f:
+                json.dump({"version": 4, "fingerprints": [entry]}, f)
+            with patch("docksec.baseline.ui.info") as info:
+                loaded = baseline.load_baseline(path)
+        info.assert_not_called()
+        self.assertEqual(loaded, [entry])
 
     def test_verify_images_image_only_and_compose_paths(self):
         from types import SimpleNamespace
