@@ -13,6 +13,11 @@ Debian 12, and `node:18-alpine3.20` runs Node.js 18 on Alpine 3.20.
 A build stage that does not ship in the final image is reported one level lower: MEDIUM past end
 of life, LOW within 90 days.
 
+The operating system in a scanned image is checked too, for `-i` and for the images of a Compose
+file. Trivy reads the release from the image, so this also covers images whose tag does not name it,
+and private ones. It is HIGH past end of life. An image is not reported again when the Dockerfile
+finding already names the same distribution for the final stage.
+
 ## Example
 
 ```dockerfile
@@ -66,6 +71,9 @@ If the endoflife.date lookup fails, no finding is reported and the scan records 
 The check sends only product names, such as `python`, to endoflife.date. No image names, tags,
 file contents or paths are sent. Responses are cached for 24 hours in the results directory.
 `--no-eol` turns the check off, and `--offline` implies it.
+
+The check of a scanned image sends nothing: Trivy has the support dates built in. It runs with
+`--offline` too, and `--no-eol` turns it off.
 
 ## Suppressing this rule
 

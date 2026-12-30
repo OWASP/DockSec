@@ -574,7 +574,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--fix', dest='fix', action='store_true', help='Apply the safe subset of the suggested Dockerfile changes, keep a .bak, and re-scan to show the delta. Refuses to run on a dirty git working tree unless --force is given.')
     parser.add_argument('--dry-run', dest='dry_run', action='store_true', help='With --fix, print the diff without writing anything')
     parser.add_argument('--force', dest='force', action='store_true', help='With --fix, apply changes even when the git working tree has uncommitted changes to the target file')
-    parser.add_argument('--no-eol', dest='no_eol', action='store_true', default=None, help='Skip the end-of-life check of Dockerfile base images against endoflife.date (only product names such as "python" are ever sent; implied by --offline)')
+    parser.add_argument('--no-eol', dest='no_eol', action='store_true', default=None, help='Skip the end-of-life check of Dockerfile base images against endoflife.date (only product names such as "python" are ever sent; implied by --offline), and of the operating system in a scanned image (sends nothing; also runs with --offline)')
     parser.add_argument('--no-epss', dest='no_epss', action='store_true', default=None, help='Skip the EPSS exploitation-likelihood lookup and rank findings by severity alone (only CVE IDs are ever sent; implied by --offline)')
     parser.add_argument('--verify-images', dest='verify_images', action='store_true', default=None, help='Verify the signatures and build provenance of the FROM images and the -i image with cosign (needs cosign and network access; also on when .docksec.yml has a trust_policy)')
     parser.add_argument('--no-kev', dest='no_kev', action='store_true', default=None, help='Skip the CISA KEV known-exploited lookup (only the public feed is downloaded, nothing about the scan is sent; --offline uses the cached feed only)')
@@ -1248,6 +1248,16 @@ def _main_impl(audit_state: _AuditState) -> int:
                     for finding in eol_findings:
                         output.warn(f"[{finding['Severity']}] {finding['Title']}")
                 results["eol_check"] = eol_summary
+
+            # The operating system inside each scanned image, which Trivy reads
+            # from the image itself. This needs no network, so it also runs
+            # with --offline.
+            if not args.no_eol:
+                from docksec import eol as eol_mod
+                image_eol_findings = eol_mod.image_findings(results)
+                results.setdefault("json_data", []).extend(image_eol_findings)
+                for finding in image_eol_findings:
+                    output.warn(f"[{finding['Severity']}] {finding['Title']}")
 
             # Signatures and provenance of the images this build trusts. Opt-in.
             # Runs before the waivers so these findings can be waived, scored and

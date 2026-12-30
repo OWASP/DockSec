@@ -16,6 +16,11 @@ a Docker Hub namespace, a digest-only reference, an unresolved ``ARG`` or a tag
 with no version cannot be mapped reliably, so it is skipped and counted rather
 than guessed at.
 
+The tag does not always name the operating system, and an image scan has no
+Dockerfile to read. For a scanned image, ``image_findings`` reports what Trivy
+found inside it instead. Trivy ships the support dates, so that part needs no
+network.
+
 Privacy note. Only endoflife.date product names (such as ``python``) are sent:
 no image names, tags, file contents or paths. Responses are cached,
 ``--offline`` and ``--no-eol`` disable the lookup, and a failed lookup produces
@@ -74,6 +79,13 @@ IMAGE_PRODUCTS = {
     "rockylinux": "rocky-linux",
     "ruby": "ruby",
     "ubuntu": "ubuntu",
+}
+
+# Trivy's name for a distribution, where the Docker Hub image has another one.
+_TRIVY_FAMILIES = {
+    "alma": "almalinux",
+    "amazon": "amazonlinux",
+    "rocky": "rockylinux",
 }
 
 # Distribution codenames that appear in tags, such as ``python:3.12-bookworm``
@@ -609,6 +621,57 @@ def scan(
 
     summary["skipped"] = skipped
     return findings, summary
+
+
+def end_of_life_os(trivy_report: Dict) -> Optional[Dict]:
+    """The operating system of a scanned image, if Trivy says it is past its end of life."""
+    system = (trivy_report.get("Metadata") or {}).get("OS") or {}
+    family = str(system.get("Family") or "")
+    if not family or system.get("EOSL") is not True:
+        return None
+    return {"family": family, "version": str(system.get("Name") or "")}
+
+
+def image_findings(results: Dict) -> List[Dict]:
+    """One finding for each scanned image whose operating system is past its end of life.
+
+    A Dockerfile finding that already names the same distribution as the base of
+    the final image is enough, so the image is not reported again.
+    """
+    reported = {
+        finding.get("PrimaryURL")
+        for finding in results.get("json_data") or []
+        if finding.get("VulnerabilityID") == RULE_ID
+        and finding.get("Severity") == Severity.HIGH.value
+    }
+    findings: List[Dict] = []
+    for image in results.get("end_of_life_images") or []:
+        family, version = image["family"], image["version"]
+        product = IMAGE_PRODUCTS.get(_TRIVY_FAMILIES.get(family, family))
+        url = f"https://endoflife.date/{product}" if product else ""
+        if url and url in reported:
+            continue
+        label = f"{family} {version}".strip()
+        # The same target as Trivy's package findings, so a baseline matches the
+        # finding after a rebuild with another tag.
+        target = f"{image['image']} ({label})"
+        if image.get("service"):
+            target = f"{image['service']} ({target})"
+        finding = _finding(
+            RULE_ID,
+            Severity.HIGH.value,
+            f"Image {image['image']} runs an end-of-life operating system ({label})",
+            f"{label} is past its end of life and gets no security fixes. New "
+            f"vulnerabilities in it can be missing from this scan, and package "
+            f"upgrades cannot resolve them.",
+            target,
+            remediation=f"Rebuild the image on a supported {family} release.",
+            url=url,
+            source="trivy",
+        )
+        finding.update(PkgName=family, InstalledVersion=version or "N/A")
+        findings.append(finding)
+    return findings
 
 
 def describe_skipped(skipped: Dict[str, int]) -> str:

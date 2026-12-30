@@ -40,7 +40,7 @@ Hadolint and Trivy report most Dockerfile issues under their own IDs. These are 
 
 | Rule | Severity | Catches |
 | --- | --- | --- |
-| [`DOCKSEC-EOL-BASE`](docksec-eol-base.md) | HIGH | A base image runs a release past its end of life (MEDIUM within 90 days of it). |
+| [`DOCKSEC-EOL-BASE`](docksec-eol-base.md) | HIGH | A base image, or the operating system in a scanned image, is past its end of life (MEDIUM for a base image within 90 days of it). |
 
 ## Dockerfile AI model serving rules
 

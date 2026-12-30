@@ -164,6 +164,11 @@ def empty_dockerfile_finding(dockerfile_path: str) -> Dict:
     )
 
 
+# Where a finding about an image as a whole comes from: its signature, or its
+# operating system. Package findings have no "Source".
+IMAGE_RULE_SOURCES = ("cosign", "trivy")
+
+
 def is_package_finding(finding: Dict) -> bool:
     """Whether Trivy found this in a package, rather than a rule in a file.
 
@@ -175,7 +180,7 @@ def is_package_finding(finding: Dict) -> bool:
         finding.get("PkgName") in ("dockerfile", "docker-compose")
         and finding.get("InstalledVersion", "N/A") == "N/A"
     )
-    return not is_file_rule and finding.get("Source") != "cosign"
+    return not is_file_rule and finding.get("Source") not in IMAGE_RULE_SOURCES
 
 
 def parse_hadolint_json(raw: str, target: str) -> List[Dict]:

@@ -71,6 +71,13 @@ All notable changes to DockSec are documented in this file.
   directive, so `user: root` and `user: "0:0"` passed while a missing
   directive was flagged. (#579)
 
+- **An end-of-life operating system in a scanned image is now reported.** Only
+  the `FROM` lines of a Dockerfile were checked, so `docksec --image-only` and
+  Compose scans said nothing about an image on Alpine 3.19, even though Trivy
+  marks it as end of life. It is now a `DOCKSEC-EOL-BASE` finding at HIGH. It
+  works with `--offline`, and `--no-eol` turns it off. Such an image can
+  score lower than before, so `score_version` is now 10. (#620)
+
 - **A Compose scan now finds the Docker socket however its path is written.** A
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
   socket, but neither the rule nor the exploit chain reported it. (#562)

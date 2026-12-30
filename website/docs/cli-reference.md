@@ -112,7 +112,9 @@ options:
                         tree has uncommitted changes to the target file
   --no-eol              Skip the end-of-life check of Dockerfile base images
                         against endoflife.date (only product names such as
-                        "python" are ever sent; implied by --offline)
+                        "python" are ever sent; implied by --offline), and of
+                        the operating system in a scanned image (sends
+                        nothing; also runs with --offline)
   --no-epss             Skip the EPSS exploitation-likelihood lookup and rank
                         findings by severity alone (only CVE IDs are ever
                         sent; implied by --offline)

@@ -34,7 +34,7 @@ from docksec.chains import _is_true
 from docksec.completeness import DETECTION
 from docksec.enums import Severity
 from docksec.epss import FIX_NOW
-from docksec.findings import is_package_finding
+from docksec.findings import IMAGE_RULE_SOURCES, is_package_finding
 from docksec.utils import get_custom_logger
 
 logger = get_custom_logger(__name__)
@@ -170,7 +170,7 @@ def _format_dockerfile_findings(findings: List[Dict], compose: bool = False) -> 
     """Render Dockerfile misconfigurations with their line numbers."""
     config_findings = [
         f for f in findings
-        if f.get("PkgName") == "dockerfile" or f.get("Source") == "cosign"
+        if f.get("PkgName") == "dockerfile" or f.get("Source") in IMAGE_RULE_SOURCES
     ]
     if not config_findings:
         return "No Dockerfile misconfigurations were found."
@@ -182,7 +182,10 @@ def _format_dockerfile_findings(findings: List[Dict], compose: bool = False) -> 
         service, source = _compose_origin(finding) if compose else ("", "")
         if service:
             # A line number means nothing without knowing which Dockerfile it is in.
-            where = [f"service={service}", f"file={os.path.basename(source)}"] + where
+            origin = [f"service={service}"]
+            if finding.get("Source") not in IMAGE_RULE_SOURCES:
+                origin.append(f"file={os.path.basename(source)}")
+            where = origin + where
         location = " " + "  ".join(where) if where else ""
         lines.append(
             f"- {finding.get('VulnerabilityID')} [{finding.get('Severity')}]"

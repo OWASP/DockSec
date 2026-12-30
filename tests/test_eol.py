@@ -550,6 +550,200 @@ class TestCliWiring(_DockerfileTestCase):
         self.assertEqual(results["json_data"], [])
 
 
+class TestImageOperatingSystem(unittest.TestCase):
+    """Trivy names the release inside a scanned image and marks one past its end of life."""
+
+    REPORT = {
+        "ArtifactName": "ghcr.io/acme/web:1.4",
+        "Metadata": {"OS": {"Family": "alpine", "Name": "3.19.1", "EOSL": True}},
+        "Results": [{"Target": "ghcr.io/acme/web:1.4 (alpine 3.19.1)", "Class": "os-pkgs"}],
+    }
+
+    def _results(self, image="ghcr.io/acme/web:1.4", json_data=(), **extra):
+        entry = {"image": image, "family": "alpine", "version": "3.19.1", **extra}
+        return {"json_data": list(json_data), "end_of_life_images": [entry]}
+
+    def _scanner(self, image="ghcr.io/acme/web:1.4", dockerfile=None):
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = image
+        scanner.dockerfile_path = dockerfile
+        scanner.use_cache = False
+        return scanner
+
+    def test_only_a_release_trivy_marks_is_end_of_life(self):
+        self.assertEqual(
+            eol.end_of_life_os(self.REPORT), {"family": "alpine", "version": "3.19.1"}
+        )
+        for system in (
+            {"Family": "alpine", "Name": "3.22.1"},
+            {"Family": "alpine", "Name": "3.22.1", "EOSL": False},
+            {"EOSL": True},
+            None,
+        ):
+            with self.subTest(system=system):
+                self.assertIsNone(eol.end_of_life_os({"Metadata": {"OS": system}}))
+        self.assertIsNone(eol.end_of_life_os({}))
+
+    def test_both_scan_modes_record_the_image(self):
+        expected = [{"image": "ghcr.io/acme/web:1.4", "family": "alpine", "version": "3.19.1"}]
+        with (
+            patch("docksec.docker_scanner.subprocess.run") as run,
+            patch("docksec.findings.scan_dockerfile_findings", return_value=([], [])),
+        ):
+            run.return_value = MagicMock(
+                returncode=0, stdout=json.dumps(self.REPORT), stderr=""
+            )
+            image_only = self._scanner().run_image_only_scan()
+            full = self._scanner(dockerfile="Dockerfile").run_full_scan()
+
+        self.assertEqual(image_only["end_of_life_images"], expected)
+        self.assertEqual(full["end_of_life_images"], expected)
+
+    def test_a_scan_does_not_keep_the_release_of_the_scan_before(self):
+        scanner = self._scanner()
+        scanner._end_of_life_os = {"family": "alpine", "version": "3.19.1"}
+        with patch("docksec.docker_scanner.subprocess.run") as run:
+            run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+            results = scanner.run_image_only_scan()
+
+        self.assertEqual(results["end_of_life_images"], [])
+
+    def test_the_finding_names_the_image_and_the_release(self):
+        (finding,) = eol.image_findings(self._results())
+
+        self.assertEqual(finding["VulnerabilityID"], "DOCKSEC-EOL-BASE")
+        self.assertEqual(finding["Severity"], "HIGH")
+        self.assertIn("ghcr.io/acme/web:1.4", finding["Title"])
+        self.assertIn("alpine 3.19.1", finding["Title"])
+        self.assertEqual(finding["PrimaryURL"], "https://endoflife.date/alpine-linux")
+
+    def test_a_family_with_another_name_on_docker_hub_gets_its_page(self):
+        for family, product in (
+            ("rocky", "rocky-linux"),
+            ("alma", "almalinux"),
+            ("amazon", "amazon-linux"),
+            ("debian", "debian"),
+        ):
+            with self.subTest(family=family):
+                (finding,) = eol.image_findings(self._results(family=family))
+                self.assertEqual(
+                    finding["PrimaryURL"], f"https://endoflife.date/{product}"
+                )
+
+        (finding,) = eol.image_findings(self._results(family="photon"))
+        self.assertEqual(finding["PrimaryURL"], "")
+
+    def test_the_base_image_and_the_image_built_on_it_are_one_finding(self):
+        base = {
+            "VulnerabilityID": eol.RULE_ID,
+            "Severity": "HIGH",
+            "PrimaryURL": "https://endoflife.date/alpine-linux",
+        }
+
+        self.assertEqual(eol.image_findings(self._results(json_data=[base])), [])
+        for other in (
+            {"PrimaryURL": "https://endoflife.date/nodejs"},
+            # A build stage: what ships is a different image.
+            {"Severity": "MEDIUM"},
+        ):
+            with self.subTest(other=other):
+                results = self._results(json_data=[{**base, **other}])
+                self.assertEqual(len(eol.image_findings(results)), 1)
+
+    def test_a_baseline_accepts_the_finding_after_a_rebuild(self):
+        from docksec.baseline import fingerprint
+
+        for service in ({}, {"service": "web"}):
+            with self.subTest(service=service):
+                before, after = (
+                    eol.image_findings(self._results(image=f"acme/web:{tag}", **service))[0]
+                    for tag in ("41", "42")
+                )
+                self.assertNotEqual(before["Target"], after["Target"])
+                self.assertEqual(fingerprint(before), fingerprint(after))
+
+    def test_it_is_not_counted_as_a_package_without_a_fix(self):
+        record = completeness.build({
+            "json_data": eol.image_findings(self._results()),
+            "image_scan": {"skipped": False, "success": True},
+        })
+
+        self.assertTrue(record.is_complete)
+
+    def test_the_ai_context_lists_it_without_a_file(self):
+        from docksec.ai_analysis import _format_dockerfile_findings
+
+        findings = eol.image_findings(self._results(service="web"))
+
+        self.assertIn("DOCKSEC-EOL-BASE [HIGH]", _format_dockerfile_findings(findings))
+        compose = _format_dockerfile_findings(findings, compose=True)
+        self.assertIn("service=web", compose)
+        self.assertNotIn("file=", compose)
+
+    def test_a_compose_scan_names_the_service(self):
+        from docksec.compose_scanner import ComposeOrchestrator
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "compose.yml")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("services:\n  web:\n    image: ghcr.io/acme/web:1.4\n")
+            with (
+                patch("docksec.docker_scanner.DockerSecurityScanner._check_tools", return_value=[]),
+                patch("docksec.docker_scanner.DockerSecurityScanner._cache_image_id", return_value="x"),
+                patch("docksec.docker_scanner.subprocess.run") as run,
+                patch.dict(os.environ, {"DOCKSEC_USE_CACHE": "false"}),
+            ):
+                run.return_value = MagicMock(
+                    returncode=0, stdout=json.dumps(self.REPORT), stderr=""
+                )
+                results = ComposeOrchestrator(path, scan_only=True).run_full_scan()
+
+        (finding,) = eol.image_findings(results)
+        self.assertEqual(finding["Target"], "web (ghcr.io/acme/web:1.4 (alpine 3.19.1))")
+
+    def _main(self, *flags):
+        from docksec.cli import main
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("sys.argv", ["docksec", "--image-only", "-i", "ghcr.io/acme/web:1.4",
+                               "--no-config", "--output-dir", folder, *flags]),
+            patch("docksec.docker_scanner.DockerSecurityScanner") as cls,
+            patch("docksec.ignore.find_default_ignore_file", return_value=None),
+        ):
+            scanner = cls.return_value
+            scanner.run_image_only_scan.return_value = {
+                **self._results(),
+                "dockerfile_scan": {"skipped": True},
+                "image_scan": {"skipped": False, "success": True, "output": ""},
+                "scan_mode": "image_only",
+            }
+            scanner.get_security_score.return_value = 90.0
+            scanner.generate_all_reports.return_value = {}
+            scanner.RESULTS_DIR = folder
+            code = 0
+            with patch("builtins.print"):
+                try:
+                    main()
+                except SystemExit as exc:
+                    code = exc.code
+        return scanner.generate_all_reports.call_args.args[0]["json_data"], code
+
+    def test_an_image_scan_reports_it_and_fails_the_gate_offline(self):
+        findings, code = self._main("--offline", "--fail-on", "high")
+
+        self.assertEqual([f["VulnerabilityID"] for f in findings], ["DOCKSEC-EOL-BASE"])
+        self.assertEqual(code, 1)
+
+    def test_no_eol_turns_it_off(self):
+        findings, code = self._main("--offline", "--no-eol", "--fail-on", "high")
+
+        self.assertEqual(findings, [])
+        self.assertFalse(code)
+
+
 class TestCompleteness(unittest.TestCase):
     def _results(self, eol_check=None):
         results = {
