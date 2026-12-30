@@ -75,10 +75,10 @@ MESSAGES = {
              "linked within {release} days of assignment, it is released and you "
              "can claim it then. Unassigned issues labelled `good first issue` or "
              "`help wanted` are open to claim.",
-    "gsoc": "Google Summer of Code ideas are not assigned. To work on this one, "
-            "write a proposal and submit it through the program: see #262 for how "
-            "to apply. Issues labelled `good first issue` are a good way to start "
-            "in the meantime.",
+    "gsoc": "See #262 for the current Google Summer of Code proposal and "
+            "contribution policy. Implementation of selected scope starts "
+            "during the coding period with mentor approval. For regular "
+            "contributions, look for `good first issue` or `help wanted`.",
     "not-open": "This issue is not marked as open for contributions yet (it has no "
                 "`good first issue` or `help wanted` label), so it has not been "
                 "assigned. The maintainer will reply here.",

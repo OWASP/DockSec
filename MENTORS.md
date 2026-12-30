@@ -12,7 +12,15 @@ Senior Site Reliability Engineer | OWASP DockSec Project Leader
 
 Advait is the founder and leader of DockSec, focusing on bridging the gap between security scanning and developer action using AI.
 
-Project ideas and how to apply: [#262](https://github.com/OWASP/DockSec/issues/262).
+### Arkadii Yakovets
+
+DockSec project co-lead and GSoC 2027 co-mentor.
+
+[GitHub](https://github.com/arkid15r) ·
+[#project-docksec on OWASP Slack](https://owasp.slack.com/archives/C0APXGCUW7M)
+
+See the [2027 proposal page](docs/gsoc-2027.md) and
+[issue #262](https://github.com/OWASP/DockSec/issues/262) for the project and how to apply.
 
 ## Google Summer of Code 2026
 
