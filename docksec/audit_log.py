@@ -49,9 +49,8 @@ _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
 # Anything outside it - embedded credentials, paths, KEY=value text, long
 # token-like strings - is replaced rather than recorded verbatim.
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-# Long alphanumeric runs (24+ once separators are stripped) look like
-# tokens, not rule IDs; see _is_token_like. CVE and rule IDs break
-# their runs up with '-' or are short (DS031, CVE-2026-0001).
+_ASCII_IDENT_CHARS = re.compile(r"^[A-Za-z0-9._-]+$")
+_IDENT_SEPARATORS = re.compile(r"[._-]+")
 _MAX_FIELD_CHARS = 512
 _MAX_LIST_ITEMS = 1000
 _MAX_COUNT = 1_000_000_000
@@ -76,6 +75,18 @@ def _bounded_text(value: Any, limit: int = _MAX_FIELD_CHARS) -> str:
     return text.encode("utf-8", "ignore").decode("utf-8")
 
 
+def _is_natural_case(segment: str) -> bool:
+    """True when a segment's letters are all-lower, all-upper, or TitleCase."""
+    letters = "".join(ch for ch in segment if ch.isalpha())
+    if not letters:
+        return True
+    return (
+        letters.islower()
+        or letters.isupper()
+        or (letters[0].isupper() and letters[1:].islower())
+    )
+
+
 def _is_token_like(text: str) -> bool:
     # Separator-insensitive over *every* separator, not just -_. and
     # whitespace: a token split with ':', ';', '=', '+', percent
@@ -86,9 +97,36 @@ def _is_token_like(text: str) -> bool:
     # compact length counts *every* alphanumeric character: an
     # ASCII-only run check would let one Cyrillic letter per eight
     # ASCII characters break a 32-character token into short runs.
-    normalized = unicodedata.normalize("NFKC", text[:_MAX_FIELD_CHARS])
+    raw = text[:_MAX_FIELD_CHARS]
+    normalized = unicodedata.normalize("NFKC", raw)
     compact = "".join(ch for ch in normalized if ch.isalnum())
-    return len(compact) >= 24
+    if len(compact) < 24:
+        return False
+
+    # Non-ASCII input (fullwidth/Cyrillic homoglyphs) or separators outside
+    # [A-Za-z0-9._-] are never legitimate DockSec IDs or standard basenames.
+    if not raw.isascii() or not _ASCII_IDENT_CHARS.match(raw):
+        return True
+
+    segments = [seg for seg in _IDENT_SEPARATORS.split(raw) if seg]
+    if len(segments) < 2 or any(len(seg) >= 24 for seg in segments):
+        return True
+
+    # Natural kebab-case, snake_case, and dot-separated ASCII words (rule IDs,
+    # completeness gap codes, standard basenames) have letter-only or short
+    # version segments in uniform/TitleCase; split tokens carry digits across
+    # multiple/long segments or random mixed case.
+    digit_segments = [seg for seg in segments if any(ch.isdigit() for ch in seg)]
+    if len(digit_segments) >= 2:
+        return True
+    if any(len(seg) >= 8 for seg in digit_segments):
+        return True
+    if sum(ch.isdigit() for ch in compact) >= 16:
+        return True
+    if any(not _is_natural_case(seg) for seg in segments):
+        return True
+
+    return False
 
 
 def _bounded_list(values: Any) -> List[Any]:
