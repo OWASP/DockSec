@@ -678,6 +678,53 @@ class TestProvenanceBaseline(unittest.TestCase):
         info.assert_not_called()
         self.assertEqual(loaded, [entry])
 
+    def test_v2_tagged_provenance_entry_normalizes_and_reports_migration(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "baseline.json")
+            with open(path, "w") as f:
+                json.dump(
+                    {
+                        "version": 2,
+                        "fingerprints": [
+                            "image-unsigned|ghcr.io/acme/api:42|ghcr.io/acme/api",
+                        ],
+                    },
+                    f,
+                )
+            with patch("docksec.baseline.ui.info") as info:
+                loaded = baseline.load_baseline(path)
+        info.assert_called_once()
+        message = info.call_args[0][0]
+        self.assertIn("--update-baseline", message)
+        self.assertIn("normalized without tags or digests", message)
+        self.assertEqual(loaded, ["image-unsigned|ghcr.io/acme/api|ghcr.io/acme/api"])
+
+        # Same repository with a new build tag passes the ratchet (parity with _IMAGE_TARGET).
+        same_repo_new_tag = {
+            "VulnerabilityID": "image-unsigned",
+            "Target": "ghcr.io/acme/api:99",
+            "PkgName": "ghcr.io/acme/api",
+            "Severity": "MEDIUM",
+            "Source": "cosign",
+        }
+        other_repo = {
+            **same_repo_new_tag,
+            "Target": "ghcr.io/acme/other:99",
+            "PkgName": "ghcr.io/acme/other",
+        }
+        other_rule = {
+            **same_repo_new_tag,
+            "VulnerabilityID": "image-unexpected-signer",
+            "Severity": "HIGH",
+        }
+        self.assertEqual(
+            baseline.new_findings(
+                {"json_data": [same_repo_new_tag, other_repo, other_rule]},
+                loaded,
+            ),
+            [other_repo, other_rule],
+        )
+
     def test_verify_images_image_only_and_compose_paths(self):
         from types import SimpleNamespace
         from docksec import cli, provenance

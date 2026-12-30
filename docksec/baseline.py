@@ -50,6 +50,12 @@ def _strip_bare_image_suffix(vuln_id: str, target: str, pkg: str) -> str:
     """Strip a trailing :tag or @digest from a bare provenance image Target
     when Target is an image reference for repository ``pkg``.
 
+    This intentionally matches ``_IMAGE_TARGET`` (which strips tags and digests
+    on Trivy image findings) so per-build CI tags such as ``api:$GITHUB_SHA`` do
+    not fail the ratchet on every rebuild. Accepting another tag of an already
+    baselined repository is expected; a different repository, a different rule,
+    a higher severity, or an extra finding in the same scan still fails the gate.
+
     Relies on ``split_reference`` so single-segment repositories containing dots
     (such as ``my.app:1``) normalize consistently while prefix mismatches (such
     as ``localhost:5000/api`` with ``pkg="localhost"``) and ``sha256:`` image
@@ -205,15 +211,28 @@ def load_baseline(path: str) -> List[str]:
                 f"the findings and save it again with --update-baseline."
             )
         return entries
+    if version == 2:
+        entries = [_to_absolute(entry, folder) for entry in saved]
+        upgraded = [_normalize_provenance_entry(entry) for entry in entries]
+    else:
+        entries = saved
+        upgraded = [_upgrade(entry) for entry in saved]
     if saved:
+        rewrote_provenance = any(
+            old != new and old.partition("|")[0] in _PROVENANCE_RULES
+            for old, new in zip(entries, upgraded)
+        )
+        note = (
+            " Image signature entries are normalized without tags or digests when loaded."
+            if rewrote_provenance
+            else ""
+        )
         ui.info(
             f"{path} was saved by an older DockSec version. With that file, a finding "
             f"whose severity rises and a second match of the same rule in the same place do "
-            f"not count as new. Review the findings and save it again with --update-baseline."
+            f"not count as new.{note} Review the findings and save it again with --update-baseline."
         )
-    if version == 2:
-        return [_normalize_provenance_entry(_to_absolute(entry, folder)) for entry in saved]
-    return [_upgrade(entry) for entry in saved]
+    return upgraded
 
 
 def save_baseline(path: str, results: Dict) -> None:
