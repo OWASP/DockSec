@@ -10,6 +10,7 @@ except ImportError:
 
 from docksec.chains import (
     SENSITIVE_SERVICE_PORTS,
+    _is_root_user,
     _is_true,
     _mounts_docker_socket,
     _normalize_posix_path,
@@ -421,15 +422,27 @@ class ComposeScanner:
                 )
 
     def _check_no_non_root_user(self, service: str, config: dict, default_line: int):
-        if 'user' not in config:
-            if self._dockerfile_sets_non_root_user(config):
-                return
-            self._add_finding(
-                "compose-no-non-root-user", Severity.MEDIUM, "No Non-Root User",
-                "A service has no user directive and the image likely runs as root.",
-                "Set a non-root user.",
-                service, default_line
+        # An explicit root user is worse than a missing one: the missing case
+        # may still run as the non-root user the image sets, the explicit one
+        # cannot. _is_root_user reads both the same way the chains do, so
+        # "0:1000" and "root:staff" count as root and "1000:0" does not.
+        if not _is_root_user(config):
+            return
+        if 'user' not in config and self._dockerfile_sets_non_root_user(config):
+            return
+        if 'user' in config:
+            description = "A service sets user to root, so it runs as root."
+        else:
+            description = (
+                "A service has no user directive and the image likely "
+                "runs as root."
             )
+        self._add_finding(
+            "compose-no-non-root-user", Severity.MEDIUM, "No Non-Root User",
+            description,
+            "Set a non-root user.",
+            service, default_line
+        )
 
     def _build_dockerfile_path(self, config: dict) -> Optional[str]:
         """Return the local Dockerfile for a service's ``build:``, if any."""

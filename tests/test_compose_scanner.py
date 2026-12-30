@@ -1202,3 +1202,22 @@ def test_missing_healthcheck_flags_inactive_healthchecks(
 
     finding_ids = {f["VulnerabilityID"] for f in scanner.scan()}
     assert ("compose-missing-healthcheck" in finding_ids) is expected_finding
+
+
+@pytest.mark.parametrize("user", [
+    "root", "'0'", "'0:0'", "'0:1000'", "'root:staff'", "0", "''",
+    "'${APP_USER:-root}'", "'${APP_UID:-0}'",
+])
+def test_explicit_root_user_is_reported(tmp_path, user):
+    """Only a missing user was reported, so user: root passed (#579)."""
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', user: {user}}}")
+    assert "compose-no-non-root-user" in ids
+
+
+@pytest.mark.parametrize("user", [
+    "'1000'", "'1000:1000'", "'1000:0'", "app", "'app:staff'",
+    "'${APP_USER}'", "'${APP_USER:-app}'",
+])
+def test_non_root_user_is_not_reported(tmp_path, user):
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', user: {user}}}")
+    assert "compose-no-non-root-user" not in ids
