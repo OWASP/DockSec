@@ -346,7 +346,7 @@ def apply_to_dockerfile(
         return result
 
     if backup:
-        backup_path = f"{dockerfile_path}.bak"
+        backup_path = _free_backup_path(dockerfile_path)
         shutil.copy2(dockerfile_path, backup_path)
         result.backup_path = backup_path
 
@@ -354,6 +354,17 @@ def apply_to_dockerfile(
         handle.write(result.new_content)
 
     return result
+
+
+def _free_backup_path(path: str) -> str:
+    """Return ``path.bak``, or ``path.bak.1`` and so on when that name is taken."""
+    candidate = f"{path}.bak"
+    number = 0
+    # lexists: copying onto a dangling link would write to the link's target.
+    while os.path.lexists(candidate):
+        number += 1
+        candidate = f"{path}.bak.{number}"
+    return candidate
 
 
 def rescan(dockerfile_path: str, offline: bool = False) -> Optional[int]:

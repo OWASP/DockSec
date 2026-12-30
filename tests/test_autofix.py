@@ -573,6 +573,32 @@ class TestApplyToDockerfile(unittest.TestCase):
             self.assertIsNotNone(result.backup_path)
             self.assertEqual(Path(result.backup_path).read_text(), self.CONTENT)
 
+    def test_a_second_run_keeps_the_first_backup(self):
+        content = self.CONTENT.replace("USER root\n", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, content)
+            first = autofix.apply_to_dockerfile(path, _plan(["DS029"]))
+            after_first = Path(path).read_text()
+            second = autofix.apply_to_dockerfile(path, _plan(["DL3020"]))
+            after_second = Path(path).read_text()
+            third = autofix.apply_to_dockerfile(path, _plan(["DS002"]))
+
+            self.assertEqual(first.backup_path, f"{path}.bak")
+            self.assertEqual(second.backup_path, f"{path}.bak.1")
+            self.assertEqual(third.backup_path, f"{path}.bak.2")
+            self.assertEqual(Path(first.backup_path).read_text(), content)
+            self.assertEqual(Path(second.backup_path).read_text(), after_first)
+            self.assertEqual(Path(third.backup_path).read_text(), after_second)
+
+    def test_a_backup_the_user_made_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(tmp, self.CONTENT)
+            Path(f"{path}.bak").write_text("my own copy\n")
+            result = autofix.apply_to_dockerfile(path, _plan(["DS029"]))
+
+            self.assertEqual(Path(f"{path}.bak").read_text(), "my own copy\n")
+            self.assertEqual(Path(result.backup_path).read_text(), self.CONTENT)
+
     def test_applying_twice_is_a_no_op(self):
         """Re-running must not stack duplicate USER lines."""
         with tempfile.TemporaryDirectory() as tmp:

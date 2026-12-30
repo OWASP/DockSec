@@ -10,6 +10,7 @@ so a shell script that dropped every command-line argument passed green.
 import os
 import shutil
 import subprocess
+import sys
 import unittest
 
 from docksec.completeness import coverage_notes
@@ -84,6 +85,24 @@ class TestEntrypointForwardsArguments(unittest.TestCase):
         """The GitHub Action path must not regress."""
         result = self._run([], env={"INPUT_DOCKERFILE": "Dockerfile", "INPUT_SCAN_ONLY": "true"})
         self.assertIn("ARGS: Dockerfile --scan-only", result.stdout)
+
+    def test_default_dockerfile_input_is_dropped_for_a_compose_scan(self):
+        """action.yml always sets INPUT_DOCKERFILE, and the CLI rejects a missing file."""
+        result = self._run([], env={"INPUT_DOCKERFILE": "Dockerfile",
+                                    "INPUT_COMPOSE": "docker-compose.yml",
+                                    "INPUT_SCAN_ONLY": "true"})
+        self.assertIn("ARGS: -c docker-compose.yml --scan-only\n", result.stdout)
+
+    def test_default_dockerfile_input_is_dropped_for_an_image_only_scan(self):
+        result = self._run([], env={"INPUT_DOCKERFILE": "Dockerfile", "INPUT_IMAGE": "app:1",
+                                    "INPUT_IMAGE_ONLY": "true"})
+        self.assertIn("ARGS: -i app:1 --image-only\n", result.stdout)
+
+    def test_dockerfile_input_is_kept_when_an_image_is_scanned_too(self):
+        """These are the inputs the runner sends: image_only is "false", not empty."""
+        result = self._run([], env={"INPUT_DOCKERFILE": "Dockerfile", "INPUT_IMAGE": "app:1",
+                                    "INPUT_COMPOSE": "", "INPUT_IMAGE_ONLY": "false"})
+        self.assertIn("ARGS: Dockerfile -i app:1\n", result.stdout)
 
     def test_action_inputs_and_cli_arguments_combine(self):
         result = self._run(["--no-color"], env={"INPUT_DOCKERFILE": "Dockerfile"})
@@ -187,6 +206,62 @@ class TestCoverageReportsScannerVersions(unittest.TestCase):
     def test_no_version_note_when_nothing_is_detected(self):
         notes = coverage_notes({"tool_versions": {}})
         self.assertFalse(any("scanner versions" in n for n in notes))
+
+
+class TestEmptyDockerfileCli(unittest.TestCase):
+    """Empty Dockerfiles must reach score, reports, and the policy gate."""
+
+    def test_empty_dockerfile_is_reported_scored_and_gated(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            dockerfile = Path(directory) / "Dockerfile"
+            dockerfile.write_text("")
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "\n".join((
+                        "from docksec import docker_scanner",
+                        "docker_scanner.DockerSecurityScanner._check_tools = "
+                        "lambda _: []",
+                        "from docksec.cli import main",
+                        "main()",
+                    )),
+                    str(dockerfile),
+                    "--offline",
+                    "--no-config",
+                    "--fail-on",
+                    "HIGH",
+                    "--json",
+                    "--sarif",
+                    "--output-dir",
+                    directory,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            payload = json.loads(completed.stdout)
+            finding = next(
+                item for item in payload["vulnerabilities"]
+                if item["VulnerabilityID"] == "DOCKERFILE_EMPTY"
+            )
+            self.assertEqual(finding["Severity"], "HIGH")
+            self.assertLess(payload["scan_info"]["analysis_score"], 100)
+            self.assertGreaterEqual(payload["scan_info"]["score_version"], 7)
+
+            sarif_path = next(Path(directory).glob("*_scan_results.sarif"))
+            sarif = json.loads(sarif_path.read_text())
+            self.assertEqual(
+                sarif["runs"][0]["results"][0]["ruleId"],
+                "DOCKERFILE_EMPTY",
+            )
 
 
 if __name__ == "__main__":

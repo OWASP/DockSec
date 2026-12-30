@@ -4,6 +4,17 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- **An unfinished AI reply now fails the AI pass.** A reply cut off by a token
+  limit, a safety filter or a dropped stream could be read as a complete
+  analysis with fewer findings, or none. DockSec now checks the provider's stop
+  reason and exits `3`, as it does for any other AI failure.
+
+- **Empty Dockerfiles no longer receive a perfect security score.** Files with
+  only whitespace or comments now produce a HIGH `DOCKERFILE_EMPTY` finding,
+  included in scoring and `--fail-on`.
+
 ### Security
 
 - **A compromised scanner release is refused.** Trivy 0.69.4, 0.69.5 and 0.69.6
@@ -16,20 +27,106 @@ All notable changes to DockSec are documented in this file.
   while a suffixed build of a compromised release, such as `0.69.5+build1`, is
   still refused. There is no flag to skip the check: install a supported release.
 
+- **Compose secrets are now fully masked before the AI pass.** Redaction missed
+  some valid ways to write a Compose secret, so all or part of the value could
+  be sent to the LLM provider. It now masks the whole value when a comment
+  follows it, when it contains a `#`, when its key is quoted, and when it is a
+  list item with spaces, quoted or not. A `#` starts a comment only after
+  whitespace and outside quotes, as in YAML. References such as `${DB_PASSWORD}`
+  are still left alone. (#527)
+
+- **Secrets passed as command arguments no longer reach the AI provider.**
+  Redaction matched `--password=value` but not `--password value`,
+  `docker login -p`, `curl -u user:value`, a header such as
+  `Authorization: Bearer value`, the same options in an exec-form `CMD`, or an
+  `ENV KEY` with its value on the next line. References such as `$TOKEN` and
+  `$(cat /run/secrets/token)` stay visible. (#568)
+
 ### Fixed
+
+- **Exploit chains stay on screen when the AI pass reports none.** A Compose scan
+  with AI hid the chains its own rules had found, even when the model returned
+  none, so they were only visible in the `--json` output. They are now left out
+  only when the AI pass has shown chains of its own. (#640)
+
+- **The Compose scanner now reports `SYS_MODULE`, `SYS_RAWIO` and
+  `DAC_READ_SEARCH` in `cap_add`.** These capabilities can break container
+  isolation too, but gave no finding. (#570)
+
+- **A scan that stops on an unexpected error now says why.** With an invalid
+  setting such as `LLM_PROVIDER=gemini`, DockSec exited with code `3` and printed
+  nothing. The reason is now shown on the terminal (on stderr with `--json`). The
+  audit log still records only the type of the error. (#628)
+
+- **`DOCKSEC_MAX_RETRIES_LLM` now counts retries for Gemini.** The value was
+  used as the total number of attempts, so Gemini retried one time fewer than
+  configured, and not at all at `1`. This changes how many requests existing
+  configurations send: at the default of `2`, a failing request is now attempted
+  3 times instead of 2, so a stalled request takes longer to give up and can use
+  more quota. On `google-genai` below 1.68.0, a value of `0` used to send 5
+  requests and now sends 1.
+
+- **The fix plan no longer prints `npm install` for Go packages.** Trivy names a
+  compiled program by its path, and any path ending in a name with `node`,
+  `yarn`, `python` or `requirements` in it was taken for a Node.js or Python
+  project. Every fix command for `prom/node-exporter` was wrong, starting with
+  `npm install stdlib@1.27.5`. (#598)
+
+- **`DOCKSEC_TIMEOUT_LLM` now applies to Ollama.** The value was silently
+  ignored, so a stalled Ollama server could leave a scan waiting with no reports
+  written. Ollama requests now have the same 60 second default as the setting
+  documents. If a large or slow-loading local model now times out, raise
+  `DOCKSEC_TIMEOUT_LLM`. (#594)
+
+- **A Compose scan now reports the Dockerfile findings of services with only
+  `build:`.** They were missing from the results, so `--fail-on high` passed a
+  Dockerfile that runs as root, and Trivy never checked it. These services now
+  get the same Dockerfile scan as `docksec <Dockerfile>`. A finding also no
+  longer marks its service as "could not be scanned" with exit code `3`, with or
+  without an `image:`; only a scanner that cannot run does. Scores of Compose
+  scans with a `build:` service can change, so `score_version` is now 10. (#345)
+
+- **A Compose scan now reads `privileged` and `read_only` in every spelling.**
+  Compose accepts `yes`, `on`, `y` and quoted values as booleans. `privileged: yes`
+  gave no finding, `read_only: "true"` was reported as a writable root
+  filesystem, and `privileged: "false"` counted as privileged in exploit chains
+  and in the AI context. Scores can change for these files, so `score_version`
+  is now 9. (#608)
+
+- **An explicit root user in a Compose file is now reported.** The
+  `compose-no-non-root-user` rule only fired when a service had no `user:`
+  directive, so `user: root` and `user: "0:0"` passed while a missing
+  directive was flagged. (#579)
+
+- **`--fix` no longer overwrites an earlier backup.** A second run replaced the
+  original in `Dockerfile.bak` with the version the first run had edited, and
+  also replaced a `Dockerfile.bak` the user had made. When the name is taken,
+  the backup is now `Dockerfile.bak.1`, then `.bak.2`. (#651)
 
 - **A Compose scan now finds the Docker socket however its path is written.** A
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
   socket, but neither the rule nor the exploit chain reported it. (#562)
 
+- **Every Dockerfile finding now lowers the score.** The Dockerfile part of the
+  score lost 5 points once, whether a scan had 1 finding or 30, and also when
+  all findings were waived. It now loses 5 points per finding that is not
+  waived. Dockerfiles with several findings score lower than before, so
+  `score_version` is now 8. (#581)
+
+- **The AI pass now sees known-exploited and Fix Now vulnerabilities first.** It
+  is sent at most 40 package vulnerabilities, chosen by severity alone, so a KEV
+  or `Fix Now` CVE could be left out. KEV findings now come first, then other
+  `Fix Now` findings, then severity. The limit, the scanner findings, the
+  security score and exit codes are unchanged. `PROMPT_VERSION` is now 5. (#522)
+
+- **Fix commands no longer name a pre-release when a stable fix exists.** For
+  `4.19.2, 5.0.0-beta.3` the fix plan chose the beta, and it also ranked
+  `5.0.0-beta.3` above `5.0.0`, so a finding that needs `5.0.0` stayed open but
+  was counted as resolved. (#595)
+
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
   and 4 volumes per service, and cut the rest without a note. (#531)
-
-- **The AI pass now knows which Compose service a finding belongs to.** Package
-  vulnerabilities and Dockerfile findings were sent to the model without their
-  service, and Dockerfile line numbers without their file. Only the file name is
-  sent, never its folder. `PROMPT_VERSION` is now 4. (#516)
 
 - **`docksec install-skill` no longer deletes your own text.** Updating the
   `## DockSec` section of `AGENTS.md`, `GEMINI.md` or
@@ -37,17 +134,21 @@ All notable changes to DockSec are documented in this file.
   replaced sections with a similar heading, such as `## DockSec exceptions`.
   (#553)
 
-- **DockSec no longer fails to start from a read-only working directory.** It
-  created a `results` folder in the current directory on every run, even with
-  `--output-dir`, so a scan in a container with the code mounted read-only
-  ended with "Read-only file system: '/work/results'". Reports are written to
-  `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
+- **A Dockerfile scanner that stops halfway is no longer reported as a clean
+  scan.** When Hadolint or `trivy config` was killed while it wrote its results,
+  DockSec could not read them and said "No Dockerfile issues found". The scan
+  is now reported as incomplete, as when the scanner is not installed. (#543)
 
 - **The comparison pages match current tool versions.** Each page shows the date and
   version it was checked against. Local edits, fix pull requests and verified
   rebuilds are now separate rows, as are Compose rule checks and exploit chains,
   and network use is described per tool. The privacy page and README now say what
   a scan sends, including through Docker Scout and Trivy. (#312)
+
+- **A port bound to any loopback address is no longer reported as public.** Only
+  `127.0.0.1`, `::1` and `localhost` counted as local, so a database published on
+  `127.0.0.2` got a CRITICAL exploit chain and a HIGH finding. All of
+  `127.0.0.0/8` and every spelling of `::1` are now treated as local. (#597)
 
 - **Compose files that use `${VAR:-default}` or `${VAR-default}` are now scanned
   with the default value filled in.** DockSec read the text as written, so
@@ -64,18 +165,189 @@ All notable changes to DockSec are documented in this file.
   gave a CRITICAL exploit chain. A literal password that starts with an escaped
   dollar sign, such as `postgres://user:$$hunter2@db/app`, is now reported. (#533)
 
+- **Exploit chains now count `SYS_ADMIN` and `ALL` in `cap_add` as a way out of
+  the container.** An exposed service with one of them gave no
+  `chain-exposed-escape-path`, a service reachable from it gave no
+  `chain-lateral-to-escape`, and `chain-shared-volume-escalation` stayed HIGH.
+  Services with a non-root `user:` are not affected. A stack can get new CRITICAL
+  chains. (#632)
+
+- **The GitHub Action can scan a Compose file or an image in a repository
+  without a Dockerfile.** `dockerfile` defaults to `Dockerfile` and was always
+  passed on, so `compose` and `image_only` stopped with "Dockerfile not found"
+  and exit code 2 when there was none. (#528)
+
 - **The HTML, Markdown and PDF reports now list the most urgent findings first.**
   They show only the first 50 findings (20 in the PDF), in the order of the
   scan, which Trivy sorts by package name. CRITICAL and known-exploited findings
   could be left out while less severe ones were listed. (#555)
 
+- **`--config` no longer crashes on Windows when the file is on another drive.**
+  DockSec printed the file as a relative path, and Windows has none between two
+  drives. It now shows the full path. (#572)
+
+- **Compose findings in SARIF output no longer carry `security-severity:
+  "N/A"`.** Compose rules set `CVSS` to `N/A`, and that string was written into
+  the SARIF 2.1.0 report as the score. A `CVSS` value that is not a number
+  between 0.0 and 10.0 now falls back to the score for the finding's severity.
+  The Compose JSON output still shows `N/A`. (#547)
+
+- **The AI analysis now says when a compose service summary was cut short.** The
+  summary lists at most 6 ports, 10 environment keys and 4 volumes per service,
+  and a longer list looked complete to the model, so a Docker socket mounted as
+  the fifth volume could go unnoticed. Each truncated list now ends with a "not
+  listed" note giving the number of omitted items. Complete lists get no extra
+  text. (#532)
+
+- **`setup_external_tools` on Windows no longer picks a POSIX install directory
+  and prints a safer PATH command.** It could choose `<drive>:\usr\local\bin` if
+  that folder existed and was writable. It also printed a `setx PATH
+  "%PATH%;..."` hint, which can truncate PATH at 1024 characters and copy system
+  entries into the user PATH. The hint is now a
+  `[Environment]::SetEnvironmentVariable(...)` command that targets the `User`
+  scope. (#530)
+
+- **The autofix for `apt-get install` no longer edits text outside the `RUN`
+  instruction.** Comments, `ENV` and `LABEL` values and heredoc bodies were
+  previously open to modification, and `--no-install-recommends` on a
+  continuation line was added a second time. An unclosed heredoc is now reported
+  for review instead of being changed. (#539)
+
+- **Remediation now reads base images and Compose service names correctly.**
+  Base image pin suggestions previously mishandled `--platform` flags, build
+  arguments, registry ports and digest-pinned images. Compose targets also broke
+  when the path held a Windows drive letter or a colon in a directory name.
+  (#540)
+
+- **A Compose service that sets `cpus` is no longer reported by
+  `compose-no-resource-limits`.** The rule looked for `cpu_limit`, which is not
+  a Compose key, so a service with only `cpus` was reported as having no limits.
+  The rule now checks `cpus`, and the rule pages name the correct key.
+  `cpu_shares` is a weight, not a limit, so a service with only that is still
+  reported. (#546)
+
+- **A Compose service running as root with a group was treated as non-root.** A
+  `user` value such as `0:1000` or `root:staff` was compared as a whole, so
+  `chain-exposed-host-mount` was reported as HIGH instead of CRITICAL and
+  `chain-shared-volume-escalation` was missed. DockSec now looks only at the
+  part before the colon. `1000:0` is still treated as non-root. (#565)
+
+- **A Compose `security_opt` entry with spaces around its delimiter is now
+  recognised.** Values such as `seccomp: unconfined`, `apparmor = unconfined`
+  and `seccomp : unconfined` were not parsed like `seccomp:unconfined`, so the
+  scanner could miss them. They are now read the same way as the compact forms.
+  (#591)
+
+- **A scan whose Hadolint or Trivy config check failed was cached as if it were
+  complete.** When one of those scanners failed in a scan with an image, the
+  incomplete result was reused for 24 hours, so the Dockerfile findings stayed
+  missing and `--fail-on` passed even after the scanner worked again. Such
+  results are no longer cached. Incomplete results already in a cache expire
+  after 24 hours, or you can skip them with `--no-cache`. (#588)
+
+- **VEX documents now use valid package URLs to identify the scanned image.** A
+  reference with a digest produces one `pkg:oci` purl with `repository_url`. A
+  tagged or untagged reference produces a `pkg:oci` purl and a `pkg:docker` purl
+  that uses `@` before the version. Registry ports such as
+  `localhost:5000/team/svc` are handled, and `docker.io` is written as
+  `index.docker.io`, with bare Docker Hub images under `library/`. (#506)
+
+- **A Compose scan now treats the whole `127.0.0.0/8` range as loopback.** Port
+  bindings to loopback addresses other than `127.0.0.1`, such as `127.0.0.2`,
+  were handled as if they were exposed to the network. The rules and exploit
+  chains now use the same loopback check as `localhost` and `::1`. (#600)
+
+- **`DOCKSEC_TIMEOUT_LLM` is now honored when using Ollama.** The timeout was
+  passed to `ChatOllama` in a way it ignored, so the setting had no effect. It
+  is now passed as an HTTP client option. (#601)
+
+- **A Compose service with a disabled healthcheck is now reported as missing
+  one.** The `compose-missing-healthcheck` rule only checked that a
+  `healthcheck` key existed, so a service with `disable: true` or `test:
+  ["NONE"]` was not flagged even though it had no working healthcheck. Services
+  with a working healthcheck are still not flagged. (#614)
+
+- **A Compose service built from a local Dockerfile with a non-root `USER` no
+  longer gets a `compose-no-non-root-user` finding.** DockSec only read the
+  `user:` key in the Compose file, so a `build:` service whose Dockerfile ends
+  with a non-root `USER` was still reported. It now reads the final build stage
+  of the local Dockerfile, given as a string or as `{context, dockerfile}`. The
+  finding stays for `USER root` or `0`, no `USER`, a `USER` only in an earlier
+  stage, remote build contexts and `dockerfile_inline`. (#400)
+
+- **Exploit chains no longer treat services with `network_mode` as members of
+  the default Compose network.** A service that sets `network_mode` does not
+  join the default network, but the chain checks counted it as sharing that
+  network with the other services. Chains that depend on a shared network are no
+  longer reported for such services. (#492)
+
+- **`compose-port-bound-all-interfaces` now catches sensitive ports inside a
+  published range.** The rule fired for a single sensitive published port but
+  missed the same port written as a range, in both short and long syntax. A
+  range bound to loopback is still exempt. (#618)
+
 ### Added
+
+- **A new `chain-lateral-to-escape` exploit chain flags an internet-facing service that
+  shares a network with a privileged or Docker-socket-mounting service.** The second
+  service is not exposed itself, so `chain-exposed-escape-path` did not cover the pair.
+  It is always CRITICAL. (#293)
+
+- **`--audit-log <file>` writes an append-only audit log of each run.** Each
+  scan appends one NDJSON record with the UTC timestamp, DockSec version, scan
+  mode, targets, severity counts, score and `score_version`, applied waivers and
+  disabled rules, completeness status and exit code. With `--fix` it also
+  records the files edited and the findings count before and after. Failed scans
+  and `--fail-on` gate failures are recorded too. Records hold counts and
+  identifiers, not finding titles or file content, and strings are masked with
+  the existing redaction. A run that cannot write its audit record exits with
+  `3`. (#316)
+
+- **DockSec now flags three AI model serving risks in Dockerfiles.**
+  `dockerfile-ai-pickle-model` (MEDIUM) reports `COPY` and `ADD` of pickle-based
+  weight files such as `.pt`, `.pth`, `.pkl`, `.pickle`, `.joblib` and model
+  `.bin` files, and recommends safetensors.
+  `dockerfile-ai-unverified-model-download` (MEDIUM) reports build-time `RUN`
+  downloads from Hugging Face or model URLs with no full 40-character commit SHA
+  or checksum in the same layer. `dockerfile-ai-baked-credential` (HIGH) reports
+  literal `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `OPENAI_API_KEY` and
+  `ANTHROPIC_API_KEY` values in `ENV` or `ARG`, without duplicating Trivy or
+  Hadolint secret findings on the same lines. Each rule has a remediation entry
+  and a page under `docs/rules/`, and insecure and hardened example Dockerfiles
+  were added under `examples/dockerfile/`. (#333)
+
+- **An image scan now warns when the image has no OS package inventory.** For a
+  distroless or scratch base, DockSec records a detection gap saying that
+  OS-level vulnerabilities could not be assessed, instead of silently reporting
+  no OS-level findings. A clean image with a known OS family, such as
+  `python:3.13-slim`, does not trigger the warning. (#327)
+
+- **The website environment variable table now documents
+  `DOCKSEC_TIMEOUT_LLM`.** It describes the 60 second default for Ollama
+  requests and what the limit does not cover. The timeout applies to a stalled
+  request, not to total run time, so a server that keeps sending data can take
+  longer. (#604)
 
 - **`docksec mcp` runs DockSec as an MCP server for coding assistants.** It
   exposes `scan_dockerfile`, `scan_compose`, `scan_image` and `explain_finding`
   over stdio. Scans run the CLI with `--json` and the AI pass off, paths must stay
   inside the working directory, and results are redacted. Install with
   `pip install "docksec[mcp]"`. (#281)
+
+## 2026.12.29.1
+
+### Fixed
+
+- **The AI pass now knows which Compose service a finding belongs to.** Package
+  vulnerabilities and Dockerfile findings were sent to the model without their
+  service, and Dockerfile line numbers without their file. Only the file name is
+  sent, never its folder. `PROMPT_VERSION` is now 4. (#516)
+
+- **DockSec no longer fails to start from a read-only working directory.** It
+  created a `results` folder in the current directory on every run, even with
+  `--output-dir`, so a scan in a container with the code mounted read-only
+  ended with "Read-only file system: '/work/results'". Reports are written to
+  `--output-dir`, `DOCKSEC_RESULTS_DIR` or `~/.docksec/results` as before.
 
 ## 2026.12.29
 
@@ -92,6 +364,15 @@ All notable changes to DockSec are documented in this file.
   `apt-get install tar=6.2.1`, and the plan claimed that it fixed both. Each
   package manager now gets its own command. (#503)
 
+- **OpenVEX exports now emit spec-compliant `pkg:oci` and `pkg:docker` product
+  identifiers.** Digest-pinned images emit a single percent-encoded `pkg:oci`
+  purl with `repository_url`; images without a digest emit both `pkg:oci` (with
+  `repository_url` and optional `tag`) and `pkg:docker` (using `@` for tags,
+  omitting `library/` for official Docker Hub images). This changes the
+  exported product IDs for every image, so consumers matching waivers on the old
+  `pkg:docker/<ref>` or `pkg:oci/<ref>@<digest>` strings should update their
+  matching rules. (#501)
+
 - **Relative `ignore_file` and `baseline` paths in `.docksec.yml` are now read
   from the folder of the config file.** Before, a scan run from a subfolder did
   not find them, so waivers were skipped and `--update-baseline` wrote a second
@@ -104,6 +385,11 @@ All notable changes to DockSec are documented in this file.
   unreadable output, the image was reported as clean. This is now a detection
   gap, so `--incomplete-policy fail` exits with 3. Failed image scans are no
   longer cached. (#493)
+
+- **A failed Dockerfile scan is no longer cached.** When Hadolint or Trivy's
+  config scan failed once in a scan with an image, the incomplete result was
+  reused for 24 hours, so `--fail-on` kept passing after the scanner worked
+  again. The next run now scans again. (#586)
 
 - **`--baseline` no longer accepts more than what was saved.** After one
   dangerous capability, host mount, published port or plaintext secret of a
@@ -139,6 +425,12 @@ All notable changes to DockSec are documented in this file.
   now 6 and such scores are lower than before. (#507)
 
 ### Added
+
+- **Images with no OS package inventory are now flagged.** When a successful
+  image scan finds no OS package result and no OS family in the Trivy report
+  (for example a scratch-based image), the completeness record carries a
+  `NO_OS_PACKAGE_INVENTORY` detection gap instead of silently reporting a
+  clean scan, so `--incomplete-policy fail` can gate on it. (#275)
 
 - **End-of-life base images are reported.** Each `FROM` in a Dockerfile is
   checked against endoflife.date, including `ARG` defaults and every build

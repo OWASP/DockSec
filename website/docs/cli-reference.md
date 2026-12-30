@@ -199,7 +199,15 @@ installed version, so print a saved one again after an upgrade.
 | `DOCKSEC_PULL_MISSING_IMAGES` | `false` fails instead of pulling a missing image |
 | `DOCKSEC_DEFAULT_SEVERITY` | Default severity filter |
 | `LLM_PROVIDER` / `LLM_MODEL` | AI provider selection |
+| `DOCKSEC_TIMEOUT_LLM` | Seconds to wait on a stalled AI request, default 60 |
 | `NO_COLOR` | Disables colour, same as `--no-color` |
+
+`DOCKSEC_TIMEOUT_LLM` takes a whole number of seconds above zero. It is not a
+cap on the total run time: a provider that keeps sending data can take longer.
+When an AI request times out, the reports are still written and the run exits `3`.
+
+Ollama loads a model before it answers, so a large model or a slow machine may
+need a higher limit, for example `DOCKSEC_TIMEOUT_LLM=600`.
 
 ## Reports
 

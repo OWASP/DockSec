@@ -184,6 +184,10 @@ class TestSeverity(_DockerfileTestCase):
             "python": "RUN python3 <<EOF\nfrom os import path\nEOF\n",
             "sql": "RUN psql <<-'SQL'\n\tSELECT id\n\tFROM users;\n\tSQL\n",
             "copy": "COPY <<EOF /app/main.py\nfrom flask import Flask\nEOF\n",
+            "escaped": "RUN cat <<\\EOF\nFROM scratch\nEOF\n",
+            "redirect": "RUN cat <<EOF>/tmp/a\nFROM scratch\nEOF\n",
+            "arith": "RUN echo $(( 1<<8 ))\n",
+            "comment": "RUN echo ok # <<EOF\n",
         }
         for name, heredoc in cases.items():
             with self.subTest(heredoc=name):

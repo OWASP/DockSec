@@ -123,6 +123,47 @@ def _finding(
     }
 
 
+def dockerfile_has_instructions(dockerfile_path: str) -> bool:
+    """Return whether a Dockerfile has any non-comment content."""
+    try:
+        with open(
+            dockerfile_path,
+            "r",
+            encoding="utf-8",
+            errors="replace",
+        ) as handle:
+            for raw_line in handle:
+                line = raw_line.strip()
+                if line and not line.startswith("#"):
+                    return True
+    except (OSError, UnicodeError) as exc:
+        logger.warning(
+            "Could not inspect Dockerfile %s: %s",
+            dockerfile_path,
+            exc,
+        )
+        return True
+    return False
+
+
+def empty_dockerfile_finding(dockerfile_path: str) -> Dict:
+    """Build a finding for a Dockerfile with no instructions."""
+    return _finding(
+        rule_id="DOCKERFILE_EMPTY",
+        severity=Severity.HIGH.value,
+        title="Dockerfile contains no instructions",
+        description=(
+            "The Dockerfile is empty or contains only "
+            "comments and whitespace, "
+            "so there is no build configuration to scan."
+        ),
+        target=dockerfile_path,
+        line=1,
+        remediation="Add Dockerfile instructions such as FROM and USER.",
+        source="docksec",
+    )
+
+
 def is_package_finding(finding: Dict) -> bool:
     """Whether Trivy found this in a package, rather than a rule in a file.
 
@@ -252,6 +293,14 @@ def deduplicate(
     return trivy_findings + kept, dropped
 
 
+def _is_complete_json(raw: str, expected: type) -> bool:
+    """Whether a scanner's output is JSON of the expected type, not cut off."""
+    try:
+        return isinstance(json.loads(raw), expected)
+    except json.JSONDecodeError:
+        return False
+
+
 def run_hadolint(dockerfile_path: str) -> Tuple[bool, List[Dict], Optional[str]]:
     """Run Hadolint and return ``(ok, findings, error)``.
 
@@ -277,6 +326,10 @@ def run_hadolint(dockerfile_path: str) -> Tuple[bool, List[Dict], Optional[str]]
             detail = (result.stderr or "").strip()[:200] or f"exit {result.returncode}"
             return False, [], f"Hadolint produced no output: {detail}"
         return True, [], None
+
+    # A killed Hadolint can leave half a list, which would be read as a clean scan.
+    if not _is_complete_json(result.stdout, list):
+        return False, [], "Hadolint returned incomplete or unexpected output (not valid JSON)"
 
     return True, parse_hadolint_json(result.stdout, dockerfile_path), None
 
@@ -321,9 +374,10 @@ def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool,
         return True, [], None
 
     # Trivy prints its usage text on stdout for an argument error while still
-    # exiting 0, which would otherwise be read as a clean scan.
-    if not stdout.startswith("{"):
-        return False, [], "Trivy config scan returned unexpected output (not JSON)"
+    # exiting 0, and a killed Trivy can leave half a report. Both would otherwise
+    # be read as a clean scan.
+    if not _is_complete_json(stdout, dict):
+        return False, [], "Trivy config scan returned incomplete or unexpected output (not valid JSON)"
 
     return True, parse_trivy_config_json(stdout, dockerfile_path, basename), None
 
@@ -1551,6 +1605,9 @@ def scan_dockerfile_findings(
     coverage, not abort the run. The caller records them as detection gaps so
     the shortfall is reported rather than silently absorbed.
     """
+    if not dockerfile_has_instructions(dockerfile_path):
+        return [empty_dockerfile_finding(dockerfile_path)], []
+
     errors: List[str] = []
 
     hadolint_ok, hadolint_findings, hadolint_error = run_hadolint(dockerfile_path)
@@ -1609,7 +1666,9 @@ def report(findings: List[Dict], errors: List[str]) -> None:
     for error in errors:
         ui.warn(error)
     if not findings:
-        ui.success("No Dockerfile issues found.")
+        # After a failed scanner, no findings does not mean no issues.
+        if not errors:
+            ui.success("No Dockerfile issues found.")
         return
     ui.info(summarize(findings))
     for finding in findings[:3]:

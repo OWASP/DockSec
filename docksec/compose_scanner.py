@@ -10,6 +10,9 @@ except ImportError:
 
 from docksec.chains import (
     SENSITIVE_SERVICE_PORTS,
+    _is_root_user,
+    _is_sensitive_host_path,
+    _is_true,
     _mounts_docker_socket,
     _normalize_posix_path,
     _parse_volume,
@@ -239,7 +242,7 @@ class ComposeScanner:
                 )
 
     def _check_privileged(self, service: str, config: dict, default_line: int):
-        if config.get('privileged') is True:
+        if _is_true(config.get('privileged')):
             self._add_finding(
                 "compose-privileged", Severity.CRITICAL, "Privileged Container",
                 "privileged: true on a service.",
@@ -269,7 +272,7 @@ class ComposeScanner:
         cap_add = config.get('cap_add', [])
         if not isinstance(cap_add, list):
             return
-        dangerous = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'ALL'}
+        dangerous = {'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'SYS_RAWIO', 'DAC_READ_SEARCH', 'ALL'}
         for cap in cap_add:
             name = str(cap).upper().removeprefix('CAP_')
             if name in dangerous:
@@ -284,13 +287,16 @@ class ComposeScanner:
         volumes = config.get('volumes', [])
         if not isinstance(volumes, list):
             return
-        sensitive = {'/', '/etc', '/root', '/run', '/var/run', '/proc', '/sys'}
         for vol in volumes:
+            # Docker socket mounts sit under /run and are reported by
+            # compose-docker-socket-mount.
+            if _mounts_docker_socket(vol):
+                continue
             source, _ = _parse_volume(vol) or ('', False)
             if not source.startswith('/'):
                 continue
             path = _normalize_posix_path(source)
-            if path in sensitive:
+            if _is_sensitive_host_path(path):
                 self._add_finding(
                     "compose-sensitive-host-mount", Severity.CRITICAL, "Sensitive Host Mount",
                     f"Bind mount of sensitive host directory: {path}.",
@@ -333,7 +339,10 @@ class ComposeScanner:
         key = str(key).lower()
         if key.endswith(self._SECRET_INDIRECTION_SUFFIXES):
             return False
-        return any(s in key for s in ['password', 'secret', 'token', 'api_key', 'private_key', 'private-key'])
+        return any(s in key for s in [
+            'password', 'passwd', 'secret', 'token', 'api_key', 'apikey', 'api-key',
+            'access_key', 'access-key', 'private_key', 'private-key',
+        ])
 
     # Ports whose exposure on all interfaces is a real risk signal: remote
     # admin, databases, caches, message brokers, the Docker API itself, and
@@ -353,8 +362,9 @@ class ComposeScanner:
 
         Handles short syntax ("8080", "8080:80", "127.0.0.1:8080:80", with
         optional /protocol suffix) and long syntax dicts. host_ip is None when
-        the entry binds all interfaces; published_port is None when it cannot
-        be determined (e.g. port ranges).
+        the entry binds all interfaces; published_port is an int, an inclusive
+        (start, end) tuple for a port range ("5432-5433"), or None when it
+        cannot be determined.
         """
         host_ip = None
         published = None
@@ -371,8 +381,14 @@ class ComposeScanner:
             else:
                 # Bare container port: published to a host port on 0.0.0.0.
                 published = parts[0]
+        text = str(published)
+        port_range = re.fullmatch(r'([0-9]+)-([0-9]+)', text.strip())
         try:
-            published = int(str(published))
+            if port_range:
+                start, end = int(port_range[1]), int(port_range[2])
+                published = (start, end) if start <= end else None
+            else:
+                published = int(text)
         except (TypeError, ValueError):
             published = None
         return host_ip, published
@@ -381,12 +397,20 @@ class ComposeScanner:
         ports = config.get('ports', [])
         if not isinstance(ports, list):
             return
-        local_ips = {'127.0.0.1', 'localhost', '::1'}
+        from docksec.chains import is_loopback_host
+
         for port in ports:
             host_ip, published = self._parse_port_entry(port)
-            if host_ip and str(host_ip).strip('[]') in local_ips:
+            if is_loopback_host(host_ip):
                 continue
-            if published in self.SENSITIVE_PORTS:
+            if isinstance(published, tuple):
+                # Compare each sensitive port with the bounds instead of
+                # expanding the range, so a huge range costs no more.
+                start, end = published
+                exposed = sorted(p for p in self.SENSITIVE_PORTS if start <= p <= end)
+            else:
+                exposed = [published] if published in self.SENSITIVE_PORTS else []
+            for published in exposed:
                 service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
                 self._add_finding(
                     "compose-port-bound-all-interfaces", Severity.HIGH, "Sensitive Port Bound to All Interfaces",
@@ -402,7 +426,7 @@ class ComposeScanner:
         Docker accepts both ``seccomp:unconfined`` and ``seccomp=unconfined``.
         """
         name, _, value = str(opt).strip().lower().replace('=', ':', 1).partition(':')
-        return name, value
+        return name.strip(), value.strip()
 
     def _check_disabled_security_opt(self, service: str, config: dict, default_line: int):
         sec_opt = config.get('security_opt', [])
@@ -419,13 +443,83 @@ class ComposeScanner:
                 )
 
     def _check_no_non_root_user(self, service: str, config: dict, default_line: int):
-        if 'user' not in config:
-            self._add_finding(
-                "compose-no-non-root-user", Severity.MEDIUM, "No Non-Root User",
-                "A service has no user directive and the image likely runs as root.",
-                "Set a non-root user.",
-                service, default_line
+        # An explicit root user is worse than a missing one: the missing case
+        # may still run as the non-root user the image sets, the explicit one
+        # cannot. _is_root_user reads both the same way the chains do, so
+        # "0:1000" and "root:staff" count as root and "1000:0" does not.
+        if not _is_root_user(config):
+            return
+        if 'user' not in config and self._dockerfile_sets_non_root_user(config):
+            return
+        if 'user' in config:
+            description = "A service sets user to root, so it runs as root."
+        else:
+            description = (
+                "A service has no user directive and the image likely "
+                "runs as root."
             )
+        self._add_finding(
+            "compose-no-non-root-user", Severity.MEDIUM, "No Non-Root User",
+            description,
+            "Set a non-root user.",
+            service, default_line
+        )
+
+    def _build_dockerfile_path(self, config: dict) -> Optional[str]:
+        """Return the local Dockerfile for a service's ``build:``, if any."""
+
+        build = config.get('build')
+        if not build or not _expects_local_dockerfile(build):
+            return None
+        if isinstance(build, str):
+            context, dockerfile = build, 'Dockerfile'
+        elif isinstance(build, dict):
+            context = build.get('context', '.')
+            dockerfile = build.get('dockerfile', 'Dockerfile')
+        else:
+            return None
+
+        path = os.path.expanduser(os.path.join(context, dockerfile))
+        candidates = (
+            os.path.join(os.path.dirname(self.compose_path), path),
+            path,
+        )
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+        return None
+
+    def _dockerfile_sets_non_root_user(self, config: dict) -> bool:
+        """Whether the local Dockerfile's final stage ends with a non-root USER."""
+
+        dockerfile_path = self._build_dockerfile_path(config)
+        if not dockerfile_path:
+            return False
+        try:
+            with open(dockerfile_path, 'r', encoding='utf-8', errors='replace') as f:
+                lines = f.readlines()
+        except OSError:
+            return False
+
+        final_user = None
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line or line.startswith('#'):
+                continue
+            parts = line.split(None, 1)
+            instruction = parts[0].upper()
+            if instruction == 'FROM':
+                # Only the final build stage determines the image user.
+                final_user = None
+            elif instruction == 'USER' and len(parts) > 1:
+                final_user = parts[1].strip().split()[0]
+
+        if not final_user:
+            return False
+        principal = final_user.split(':', 1)[0].strip().strip('"\'').lower()
+        if not principal or principal in ('root', '0') or principal.startswith('$'):
+            return False
+        return True
 
     def _check_latest_or_untagged_image(self, service: str, config: dict, default_line: int):
         image = config.get('image', '')
@@ -464,7 +558,7 @@ class ComposeScanner:
             )
 
     def _check_writable_root_fs(self, service: str, config: dict, default_line: int):
-        if config.get('read_only') is not True:
+        if not _is_true(config.get('read_only')):
             self._add_finding(
                 "compose-writable-root-fs", Severity.LOW, "Writable Root Filesystem",
                 "no read_only: true on a service that does not need a writable root.",
@@ -496,7 +590,7 @@ class ComposeScanner:
             )
 
     def _check_missing_healthcheck(self, service: str, config: dict, default_line: int):
-        if 'healthcheck' not in config:
+        if not _service_defines_healthcheck(config):
             self._add_finding(
                 "compose-missing-healthcheck", Severity.LOW, "Missing Healthcheck",
                 "A long-running service has no healthcheck.",
@@ -522,19 +616,10 @@ class ComposeScanner:
         return [str(path) for path in paths if path]
 
 
-def _is_healthcheck_disabled(disable: object) -> bool:
-    """Interpret Compose healthcheck.disable booleans and string literals."""
-    if isinstance(disable, bool):
-        return disable
-    if isinstance(disable, str):
-        return disable.strip().lower() in {"true", "yes", "1", "on"}
-    return bool(disable)
-
-
 def _service_defines_healthcheck(config: dict) -> bool:
     """Return True when a compose service configures an active healthcheck."""
     hc = config.get('healthcheck')
-    if not isinstance(hc, dict) or not hc or _is_healthcheck_disabled(hc.get('disable')):
+    if not isinstance(hc, dict) or not hc or _is_true(hc.get('disable')):
         return False
     test = hc.get('test')
     if isinstance(test, str):
@@ -606,7 +691,11 @@ class ComposeOrchestrator:
         
         dockerfile_outputs = []
         image_outputs = []
-        all_success = True
+        # As in a single-file scan, 'success' means "no issues found" for the
+        # Dockerfiles and "the scan ran" for the images.
+        dockerfiles_ok = True
+        images_ok = True
+        any_dockerfile_linted = False
         failed_services = []
         missing_dockerfiles: List[Dict[str, str]] = []
         
@@ -660,22 +749,11 @@ class ComposeOrchestrator:
                 # Disable cache for service scans to ensure fresh results?
                 # service_scanner.use_cache = False
                 
-                if dockerfile_path and not image_name:
-                    # Only dockerfile
-                    df_success, df_output = service_scanner.scan_dockerfile()
-                    if not df_success:
-                        all_success = False
-                        failed_services.append({
-                            "service": service_name,
-                            "reason": "Dockerfile scan failed"
-                        })
-                    if df_output:
-                        dockerfile_outputs.append(f"--- Service: {service_name} ---\n{df_output}")
-                elif image_name and not dockerfile_path:
+                if not dockerfile_path:
                     # Only image
                     res = service_scanner.run_image_only_scan(severity)
                     if not res['image_scan']['success']:
-                        all_success = False
+                        images_ok = False
                         failed_services.append({
                             "service": service_name,
                             "reason": "Image scan failed"
@@ -690,35 +768,52 @@ class ComposeOrchestrator:
                             f['Image'] = image_name
                         all_findings.extend(res['json_data'])
                 else:
-                    # Both
+                    # A Dockerfile, with or without an image
                     ignored_df_ids = {"DS026"} if _service_defines_healthcheck(config) else None
                     if ignored_df_ids:
                         res = service_scanner.run_full_scan(severity, ignored_dockerfile_ids=ignored_df_ids)
                     else:
                         res = service_scanner.run_full_scan(severity)
-                    if not res['dockerfile_scan']['success'] or not res['image_scan']['success']:
-                        all_success = False
 
-                        if not res['dockerfile_scan']['success']:
-                            failed_services.append({
-                                "service": service_name,
-                                "reason": "Dockerfile scan failed"
-                            })
+                    # Findings are not a failed scan. Only a scanner that could
+                    # not run is (#345).
+                    df_errors = res.get('dockerfile_scan_errors') or []
+                    if df_errors:
+                        failed_services.append({
+                            "service": service_name,
+                            "reason": f"Dockerfile scan failed: {'; '.join(df_errors)}"
+                        })
+                    if df_errors or not res['dockerfile_scan']['success']:
+                        dockerfiles_ok = False
+                    if not res['image_scan']['success']:
+                        images_ok = False
+                        failed_services.append({
+                            "service": service_name,
+                            "reason": "Image scan failed"
+                        })
 
-                        if not res['image_scan']['success']:
-                            failed_services.append({
-                                "service": service_name,
-                                "reason": "Image scan failed"
-                            })
-
-                    if res['dockerfile_scan'].get('output') and not res['dockerfile_scan'].get('skipped'):
-                        dockerfile_outputs.append(f"--- Service: {service_name} ---\n{res['dockerfile_scan']['output']}") # type: ignore
+                    df_findings = res.get('dockerfile_findings')
+                    if df_findings is None:
+                        df_findings = [
+                            f for f in (res.get('json_data') or [])
+                            if f.get('PkgName') == 'dockerfile'
+                        ]
+                    # With an error and no findings, the output would say that
+                    # no issues were found in a Dockerfile nothing checked.
+                    if res['dockerfile_scan'].get('output') and (df_findings or not df_errors):
+                        dockerfile_outputs.append(f"--- Service: {service_name} ---\n{res['dockerfile_scan']['output']}")
+                        if not any(
+                            f.get('VulnerabilityID') == 'DOCKERFILE_EMPTY'
+                            for f in df_findings
+                        ):
+                            any_dockerfile_linted = True
                     if res['image_scan'].get('output') and not res['image_scan'].get('skipped'):
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
                         for f in res['json_data']:
                             f['Target'] = f"{service_name} ({f.get('Target', '')})"
-                            f['Image'] = image_name
+                            if image_name:
+                                f['Image'] = image_name
                         all_findings.extend(res['json_data'])
             except CompromisedScannerError:
                 # A refused binary is not a failed service: it stops the run, so
@@ -726,7 +821,8 @@ class ComposeOrchestrator:
                 raise
             except Exception as e:
                 logger.error(f"Failed to scan service {service_name}: {e}")
-                all_success = False
+                dockerfiles_ok = False
+                images_ok = False
                 failed_services.append({
                     "service": service_name,
                     "reason": str(e)
@@ -735,12 +831,13 @@ class ComposeOrchestrator:
         from datetime import datetime
         return {
             'dockerfile_scan': {
-                'success': all_success,
+                'success': dockerfiles_ok,
                 'output': "\n\n".join(dockerfile_outputs) if dockerfile_outputs else "No Dockerfile issues found or scanned.",
-                'skipped': not bool(dockerfile_outputs)
+                'skipped': not bool(dockerfile_outputs),
+                'linted': any_dockerfile_linted,
             },
             'image_scan': {
-                'success': all_success,
+                'success': images_ok,
                 'output': "\n\n".join(image_outputs) if image_outputs else "No image issues found or scanned.",
                 'skipped': not bool(image_outputs)
             },

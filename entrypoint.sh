@@ -19,7 +19,10 @@ done
 
 ARGS=()
 
-if [ -n "${INPUT_DOCKERFILE}" ]; then
+# action.yml always fills in `dockerfile`, with "Dockerfile" when it is not set.
+# A compose or image-only scan does not read it, and passing it on makes the CLI
+# stop with "Dockerfile not found" in a repository without one.
+if [ -n "${INPUT_DOCKERFILE}" ] && [ -z "${INPUT_COMPOSE}" ] && [ "${INPUT_IMAGE_ONLY}" != "true" ]; then
   ARGS+=("${INPUT_DOCKERFILE}")
 fi
 

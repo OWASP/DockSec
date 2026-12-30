@@ -375,6 +375,24 @@ class TestCLI(unittest.TestCase):
         finally:
             self._close_file_handlers()
 
+    def test_config_on_another_drive_shows_the_full_path(self):
+        """On Windows, relpath raises when the config is on another drive."""
+        from docksec.cli import main
+
+        config = os.path.join(self.test_dir, "docksec.yml")
+        with open(config, "w") as f:
+            f.write("severity: HIGH\n")
+        argv = ["docksec", self.test_dockerfile, "--scan-only", "--config", config]
+
+        with patch("sys.argv", argv), patch.dict(os.environ), \
+             patch("docksec.cli.os.path.relpath", side_effect=ValueError), \
+             patch("docksec.docker_scanner.DockerSecurityScanner", side_effect=SystemExit), \
+             patch("docksec.output.kv") as kv:
+            with self.assertRaises(SystemExit):
+                main()
+
+        kv.assert_any_call("Config", config)
+
 
 class TestCLIHelpers(unittest.TestCase):
     """Test cases for the CLI summary helper functions."""
@@ -856,6 +874,40 @@ class TestUnratedFindings(unittest.TestCase):
         findings = [{**self.RATED, "FixedVersion": "3.0"}, self.LIKELY]
         lines = _quick_take_lines({"json_data": findings}, count_by_severity(findings), True)
         self.assertIn("2 of 2 have a fixed version available upstream", lines)
+
+
+class TestRuleChainsInSummary(unittest.TestCase):
+    """The terminal shows rule-detected chains unless the AI pass showed some."""
+
+    CHAIN = {"title": "web reaches db", "severity": "HIGH"}
+
+    def _summary_output(self, ai_findings=None):
+        from docksec.cli import _render_scan_summary
+
+        output = Mock()
+        output.count_by_severity.return_value = {}
+        results = {"json_data": [], "tool_versions": {}, "exploit_chains": [self.CHAIN]}
+        if ai_findings is not None:
+            results["ai_findings"] = ai_findings
+        _render_scan_summary(output, Mock(), Mock(), results, {}, False, True)
+        return output
+
+    def test_shown_when_the_ai_pass_did_not_run(self):
+        self._summary_output().ai_analysis.assert_called_once_with({"chains": [self.CHAIN]})
+
+    def test_shown_when_the_ai_pass_returned_no_chains(self):
+        from docksec.ai_analysis import to_legacy_shape
+
+        for analysis in ({"summary": "s"}, {"summary": "s", "chains": []}):
+            with self.subTest(analysis=analysis):
+                output = self._summary_output(to_legacy_shape(analysis))
+                output.ai_analysis.assert_called_once_with({"chains": [self.CHAIN]})
+
+    def test_not_repeated_when_the_ai_pass_showed_chains(self):
+        from docksec.ai_analysis import to_legacy_shape
+
+        ai_findings = to_legacy_shape({"summary": "s", "chains": [self.CHAIN]})
+        self._summary_output(ai_findings).ai_analysis.assert_not_called()
 
 
 class TestJsonOutput(unittest.TestCase):

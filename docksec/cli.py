@@ -675,6 +675,9 @@ def main() -> None:
             f"{type(exc).__name__}: run failed", only_if_empty=True
         )
         final_code = _write_audit_record(audit_state, 3)
+        # Say why, on the terminal only: the record must not carry the text.
+        from docksec import output
+        output.error(f"{type(exc).__name__}: {exc}")
         sys.exit(final_code if final_code != 0 else 3)
     if code in (2, 3):
         audit_state.set_error(
@@ -1115,7 +1118,12 @@ def _main_impl(audit_state: _AuditState) -> int:
     if config_path:
         # Surface which committed policy is in force; a silently-applied config
         # file is a support burden when a scan behaves unexpectedly.
-        output.kv("Config", os.path.relpath(config_path))
+        try:
+            shown = os.path.relpath(config_path)
+        except ValueError:
+            # On Windows, there is no relative path to another drive.
+            shown = os.path.abspath(config_path)
+        output.kv("Config", shown)
     output.kv("Reports", output_dir)
     if run_scan:
         output.kv("Severity", severity)
@@ -1767,6 +1775,50 @@ def _load_compose_topology(compose_path):
         return None
 
 
+# What each provider reports when the model finished its answer. "completed" is
+# the OpenAI Responses API; the others are chat finish, stop, and done reasons.
+_FINISHED_REASONS = (
+    "stop", "end_turn", "tool_use", "tool_calls", "function_call", "stop_sequence",
+    "completed",
+    # Spellings used by OpenAI-compatible servers.
+    "eos", "eos_token", "end_of_turn", "complete",
+)
+
+
+def _complete_reply(result, provider):
+    """Return the parsed analysis, or raise if the model did not finish it.
+
+    LangChain repairs JSON that was cut off, so a partial reply parses and looks
+    like a model that found less. Only the provider's own stop reason tells them
+    apart. The Anthropic and Google APIs always state one on a finished reply.
+    Some OpenAI-compatible servers send none, so that is accepted for OpenAI.
+    Ollama marks a finished reply with "done", so a stream that stopped before
+    that is not one. Every reason present has to say finished: a second field, or
+    the Responses API's "incomplete_details", must not be hidden by the first.
+    """
+    from docksec.enums import LLMProvider
+
+    metadata = result["raw"].response_metadata
+    keys = ("finish_reason", "stop_reason", "done_reason", "status")
+    reasons = [str(metadata[key]) for key in keys if metadata.get(key)]
+    if provider == LLMProvider.OLLAMA:
+        unconfirmed = not metadata.get("done")
+    else:
+        unconfirmed = not reasons and provider != LLMProvider.OPENAI
+    unfinished = [value for value in reasons if value.lower() not in _FINISHED_REASONS]
+    details = metadata.get("incomplete_details")
+    if details:
+        unfinished.append(details.get("reason") or "incomplete")
+    if unconfirmed or unfinished:
+        reason = next(iter(unfinished or reasons), None)
+        raise ValueError(f"The model did not finish its reply (stop reason: {reason})")
+    if result["parsing_error"]:
+        raise result["parsing_error"]
+    if result["parsed"] is None:
+        raise ValueError("The model returned no analysis")
+    return result["parsed"]
+
+
 def _run_ai_correlation(output, file_content, file_type, results, compose_data=None):
     """Run the AI correlation pass over the scan output.
 
@@ -1775,6 +1827,7 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
     should still deliver them when the optional analysis layer is unavailable.
     """
     from docksec import ai_analysis
+    from docksec.config_manager import get_config
     from docksec.utils import CorrelatedAnalysis, get_llm
 
     try:
@@ -1782,7 +1835,7 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
         # LangChain's default sends the answer format with the request for every
         # provider. OpenAI's json_mode does not, and it rejects a prompt that
         # never mentions JSON.
-        structured = llm.with_structured_output(CorrelatedAnalysis)
+        structured = llm.with_structured_output(CorrelatedAnalysis, include_raw=True)
 
         context = ai_analysis.build_context(
             file_content, file_type, results=results, compose_data=compose_data
@@ -1795,7 +1848,9 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
             f"(prompt v{ai_analysis.PROMPT_VERSION})"
         )
 
-        response = structured.invoke(messages)
+        response = _complete_reply(
+            structured.invoke(messages), get_config().llm_provider
+        )
         analysis = ai_analysis.normalize_response(response)
         output.ai_analysis(analysis)
         return ai_analysis.to_legacy_shape(analysis), True
@@ -1941,9 +1996,10 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
     )
 
     # Rule-detected chains render here so they appear with or without AI. When
-    # the AI pass ran it has already shown its own (richer) chain analysis, so
-    # these are not repeated.
-    if results.get("exploit_chains") and not results.get("ai_findings"):
+    # the AI pass has already shown its own (richer) chain analysis, these are
+    # not repeated.
+    ai_structured = (results.get("ai_findings") or {}).get("structured") or {}
+    if results.get("exploit_chains") and not ai_structured.get("chains"):
         output.ai_analysis({"chains": results["exploit_chains"]})
 
     output.quick_take(_quick_take_lines(results, counts, run_ai))
