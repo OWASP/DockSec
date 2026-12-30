@@ -2020,17 +2020,70 @@ def test_long_rule_ids_gap_codes_and_standard_basenames_not_redacted():
     )
 
 
-def test_all_documented_rule_ids_pass_audit_id_sanitizer():
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    rules_dir = os.path.join(repo_root, "docs", "rules")
-    documented_ids = sorted(
-        name[:-3]
-        for name in os.listdir(rules_dir)
-        if name.endswith(".md") and name != "README.md"
+def test_all_source_of_truth_rule_ids_and_gap_codes_pass_audit_sanitizer():
+    import ast
+    from pathlib import Path
+
+    from docksec import eol, findings, provenance
+
+    repo_root = Path(__file__).resolve().parent.parent
+
+    completeness_tree = ast.parse(
+        (repo_root / "docksec" / "completeness.py").read_text(encoding="utf-8")
     )
+    gap_codes = {
+        node.args[0].value
+        for node in ast.walk(completeness_tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("detection_gap", "remediation_gap")
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    }
+
+    compose_tree = ast.parse(
+        (repo_root / "docksec" / "compose_scanner.py").read_text(encoding="utf-8")
+    )
+    compose_ids = {
+        node.value
+        for node in ast.walk(compose_tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.startswith("compose-")
+    }
+
+    rules_dir = repo_root / "docs" / "rules"
+    documented_ids = {
+        path.stem for path in rules_dir.glob("*.md") if path.name != "README.md"
+    }
+
+    registry_ids = {
+        findings.AI_PICKLE_MODEL_RULE,
+        findings.AI_UNVERIFIED_DOWNLOAD_RULE,
+        findings.AI_BAKED_CREDENTIAL_RULE,
+        eol.RULE_ID,
+        provenance.RULE_UNSIGNED,
+        provenance.RULE_WRONG_SIGNER,
+    }
+
+    all_ids = (
+        gap_codes
+        | compose_ids
+        | documented_ids
+        | registry_ids
+        | set(audit_log._GAP_MESSAGES)
+    )
+    assert gap_codes
+    assert compose_ids
     assert documented_ids
-    for rule_id in documented_ids:
-        assert audit_log._sanitize_id(rule_id) == rule_id
+
+    for identifier in sorted(all_ids):
+        assert audit_log._sanitize_id(identifier) == identifier
+        assert identifier.lower() in audit_log._KNOWN_AUDIT_IDS
+
+    # Keep _KNOWN_AUDIT_IDS in exact sync with the real registries.
+    assert audit_log._KNOWN_AUDIT_IDS == {item.lower() for item in all_ids}
 
 
 def test_passphrase_and_token_secrets_still_redacted():
