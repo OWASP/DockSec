@@ -39,6 +39,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **Exploit chains stay on screen when the AI pass reports none.** A Compose scan
+  with AI hid the chains its own rules had found, even when the model returned
+  none, so they were only visible in the `--json` output. They are now left out
+  only when the AI pass has shown chains of its own. (#640)
+
 - **The Compose scanner now reports `SYS_MODULE`, `SYS_RAWIO` and
   `DAC_READ_SEARCH` in `cap_add`.** These capabilities can break container
   isolation too, but gave no finding. (#570)

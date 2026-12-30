@@ -1943,9 +1943,10 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
     )
 
     # Rule-detected chains render here so they appear with or without AI. When
-    # the AI pass ran it has already shown its own (richer) chain analysis, so
-    # these are not repeated.
-    if results.get("exploit_chains") and not results.get("ai_findings"):
+    # the AI pass has already shown its own (richer) chain analysis, these are
+    # not repeated.
+    ai_structured = (results.get("ai_findings") or {}).get("structured") or {}
+    if results.get("exploit_chains") and not ai_structured.get("chains"):
         output.ai_analysis({"chains": results["exploit_chains"]})
 
     output.quick_take(_quick_take_lines(results, counts, run_ai))

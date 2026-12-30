@@ -876,6 +876,40 @@ class TestUnratedFindings(unittest.TestCase):
         self.assertIn("2 of 2 have a fixed version available upstream", lines)
 
 
+class TestRuleChainsInSummary(unittest.TestCase):
+    """The terminal shows rule-detected chains unless the AI pass showed some."""
+
+    CHAIN = {"title": "web reaches db", "severity": "HIGH"}
+
+    def _summary_output(self, ai_findings=None):
+        from docksec.cli import _render_scan_summary
+
+        output = Mock()
+        output.count_by_severity.return_value = {}
+        results = {"json_data": [], "tool_versions": {}, "exploit_chains": [self.CHAIN]}
+        if ai_findings is not None:
+            results["ai_findings"] = ai_findings
+        _render_scan_summary(output, Mock(), Mock(), results, {}, False, True)
+        return output
+
+    def test_shown_when_the_ai_pass_did_not_run(self):
+        self._summary_output().ai_analysis.assert_called_once_with({"chains": [self.CHAIN]})
+
+    def test_shown_when_the_ai_pass_returned_no_chains(self):
+        from docksec.ai_analysis import to_legacy_shape
+
+        for analysis in ({"summary": "s"}, {"summary": "s", "chains": []}):
+            with self.subTest(analysis=analysis):
+                output = self._summary_output(to_legacy_shape(analysis))
+                output.ai_analysis.assert_called_once_with({"chains": [self.CHAIN]})
+
+    def test_not_repeated_when_the_ai_pass_showed_chains(self):
+        from docksec.ai_analysis import to_legacy_shape
+
+        ai_findings = to_legacy_shape({"summary": "s", "chains": [self.CHAIN]})
+        self._summary_output(ai_findings).ai_analysis.assert_not_called()
+
+
 class TestJsonOutput(unittest.TestCase):
     """Test cases for --json stdout output."""
 
