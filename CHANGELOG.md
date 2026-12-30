@@ -75,6 +75,10 @@ All notable changes to DockSec are documented in this file.
   scan, which Trivy sorts by package name. CRITICAL and known-exploited findings
   could be left out while less severe ones were listed. (#555)
 
+- **`--config` no longer crashes on Windows when the file is on another drive.**
+  DockSec printed the file as a relative path, and Windows has none between two
+  drives. It now shows the full path. (#572)
+
 ## 2026.12.29
 
 ### Fixed
