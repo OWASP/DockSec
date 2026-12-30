@@ -424,19 +424,32 @@ class TestBaseImages(unittest.TestCase):
     def test_what_only_looks_like_a_heredoc_hides_nothing(self):
         for run in (
             'RUN echo "a <<EOF b"',
+            'RUN echo "a \\" <<EOF"',
             "RUN echo 'a <<EOF'",
+            "RUN echo \\<<EOF",
+            "RUN echo 1 << 2",
+            "RUN cat <<",
+            "RUN cat <<;echo ok",
             "RUN echo $((1 << 2))",
             "RUN echo $(( 1<<8 ))",
             "RUN echo $(( (1<<8) + (2<<4) ))",
+            "RUN echo $(( $(( 1<<8 )) + 1 ))",
+            'RUN echo $(( "1<<8" ))',
+            "RUN echo $(( 1 + \\2 ))",
+            "RUN echo $(( 1<<8 ) + 1 ))",
             "RUN echo $((1<<8))",
             "RUN echo ok # <<EOF",
             "RUN echo ok;# <<EOF",
             "RUN cat <<<EOF",
             "RUN cat <<<<EOF",
             "RUN echo x<<EOF",
+            "RUN echo 1a<<EOF",
             "RUN echo foo=1<<EOF",
             'RUN ["echo", "<<EOF"]',
             "RUN cat <<'EOF",
+            "COPY << /etc/app.conf",
+            "COPY <<'EOF /etc/app.conf",
+            "ONBUILD",
             "LABEL a=<<EOF",
             "CMD <<EOF",
         ):
@@ -447,6 +460,8 @@ class TestBaseImages(unittest.TestCase):
         for run, body in (
             ("RUN python3 <<'PY' && echo ok", "FROM x\nPY"),
             ('RUN <<"E.O-F"', "FROM x\nE.O-F"),
+            ('RUN cat <<"E\\"OF"', 'FROM x\nE"OF'),
+            ('RUN cat <<"E\\\\OF"', "FROM x\nE\\OF"),
             ("RUN 3<<EOF cat", "FROM x\nEOF"),
             ("RUN cat <<\\EOF", "FROM x\nEOF"),
             ("RUN cat <<-\\EOF", "\tFROM x\n\tEOF"),
@@ -461,10 +476,13 @@ class TestBaseImages(unittest.TestCase):
             ("RUN echo $(cat <<EOF)", "FROM x\nEOF"),
             ("RUN cat <<A>/tmp/a && cat <<B>/tmp/b", "FROM x\nA\nFROM y\nB"),
             ("RUN echo foo#bar <<EOF", "FROM x\nEOF"),
+            ("RUN echo \\# <<EOF", "FROM x\nEOF"),
             ("RUN cat <<'EOF>a'", "FROM x\nEOF>a"),
             ("RUN echo $(( (1<<8) )) && cat <<EOF", "FROM x\nEOF"),
             ("RUN [ -f /tmp/a ] && cat <<EOF", "FROM x\nEOF"),
             ("COPY <<A <<B /etc/", "FROM x\nA\nFROM y\nB"),
+            ("COPY <<'EOF' /etc/app.conf", "FROM x\nEOF"),
+            ("COPY <<-EOF /etc/app.conf", "\tFROM x\n\tEOF"),
             ("COPY <<\\EOF /etc/app.conf", "FROM x\nEOF"),
             ("ONBUILD RUN <<EOF", "FROM x\nEOF"),
         ):
@@ -493,6 +511,10 @@ class TestBaseImages(unittest.TestCase):
     def test_escape_directive(self):
         dockerfile = "# escape=`\nFROM alpine:3.22\nCOPY a C:\\\nFROM busybox:1\n"
         self.assertEqual([line for line, _, _ in self.images(dockerfile)], [2, 4])
+
+    def test_trailing_backslash_delimiter_under_backtick_escape(self):
+        dockerfile = "# escape=`\nFROM alpine:3.22\nRUN cat <<\\\nFROM busybox:1\n"
+        self.assertEqual(self.lines(dockerfile), [2, 4])
 
 
 class TestCheckImages(unittest.TestCase):
