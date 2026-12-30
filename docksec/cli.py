@@ -1109,7 +1109,12 @@ def _main_impl(audit_state: _AuditState) -> int:
     if config_path:
         # Surface which committed policy is in force; a silently-applied config
         # file is a support burden when a scan behaves unexpectedly.
-        output.kv("Config", os.path.relpath(config_path))
+        try:
+            shown = os.path.relpath(config_path)
+        except ValueError:
+            # On Windows, there is no relative path to another drive.
+            shown = os.path.abspath(config_path)
+        output.kv("Config", shown)
     output.kv("Reports", output_dir)
     if run_scan:
         output.kv("Severity", severity)

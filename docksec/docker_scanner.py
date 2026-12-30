@@ -7,6 +7,7 @@ from typing import List, Tuple, Dict, Optional
 from datetime import datetime
 import re
 from pathlib import Path
+from docksec import completeness as completeness_mod
 from docksec import output as ui  # aliased; a local var named `output` is used below
 from docksec.config import RESULTS_DIR
 from docksec.errors import CompromisedScannerError  # re-exported for callers of this module
@@ -365,6 +366,9 @@ class DockerSecurityScanner:
         # image scan calls and SBOM generation below.
         self.offline = offline
         self.analysis_score = None  # Initialize to avoid AttributeError when accessed before calculation
+        # None = unknown until a Trivy JSON report is parsed; reset on
+        # every scan_image_json call so scans never inherit stale state.
+        self._os_package_inventory = None
         
         # Scoring is deterministic. It used to ask a model to "Score Docker
         # security 1-100" from a count summary, which meant two runs over
@@ -548,6 +552,11 @@ class DockerSecurityScanner:
         else:
             # Findings only come from this run, so without it nothing was checked.
             results['image_scan']['success'] = False
+        # Recorded even when the JSON pass failed after parsing the
+        # report, so a confirmed flag is never lost on this path.
+        results['image_scan']['os_package_inventory'] = getattr(
+            self, '_os_package_inventory', None
+        )
 
         # Cache results, but never a failed scan: the next run has to try again.
         if self.use_cache and results['image_scan']['success']:
@@ -645,68 +654,6 @@ class DockerSecurityScanner:
         }
         return instructions.get(tool, f"Please install {tool} from its official documentation.")
 
-    def scan_dockerfile(self) -> Tuple[bool, Optional[str]]:
-        """
-        Scan Dockerfile using Hadolint.
-        
-        Returns:
-            Tuple containing:
-                - bool: True if no issues found, False otherwise
-                - Optional[str]: Output from the scan or None if successful
-        """
-        logger.info(f"Starting Dockerfile scan with Hadolint: {self.dockerfile_path}")
-        try:
-            result = subprocess.run(
-                ['hadolint', self.dockerfile_path],
-                capture_output=True,
-                text=True,
-                timeout=300,
-                shell=False
-            )
-            
-            if result.returncode != 0:
-                output = result.stdout if result.stdout else result.stderr
-                logger.warning(f"Hadolint found issues in {self.dockerfile_path}")
-                ui.warn("Dockerfile linting issues found:")
-                ui.detail(output)
-                ui.detail("Tip: ignore a rule with 'hadolint --ignore DL3000 <Dockerfile>'")
-                return False, output
-            else:
-                logger.info("No Dockerfile linting issues found.")
-                ui.success("No Dockerfile linting issues found.")
-                return True, None
-                
-        except subprocess.CalledProcessError as e:
-            error_msg = f"Hadolint execution failed: {e}"
-            logger.error(error_msg, exc_info=True)
-            ui.error(error_msg)
-            ui.detail("Troubleshooting steps:")
-            ui.detail("  1. Verify Hadolint is installed: hadolint --version")
-            ui.detail("  2. Check file permissions on the Dockerfile")
-            ui.detail("  3. Ensure Dockerfile syntax is valid")
-            return False, str(e)
-        except subprocess.TimeoutExpired:
-            error_msg = "Hadolint scan timed out after 300 seconds"
-            logger.error(f"{error_msg} for {self.dockerfile_path}")
-            ui.error(error_msg)
-            ui.detail("Troubleshooting steps:")
-            ui.detail("  1. The Dockerfile may be extremely large")
-            ui.detail("  2. Try splitting into smaller Dockerfiles")
-            ui.detail("  3. Check for infinite loops or circular dependencies")
-            return False, "Scan timeout"
-        except FileNotFoundError:
-            error_msg = "Hadolint not found in PATH"
-            logger.error(error_msg)
-            ui.error(error_msg)
-            ui.detail("Installation instructions:")
-            ui.detail(self._get_tool_installation_instructions('hadolint'))
-            return False, error_msg
-        except Exception as e:
-            error_msg = f"Unexpected error during Hadolint scan: {e}"
-            logger.error(error_msg, exc_info=True)
-            ui.error(error_msg)
-            return False, str(e)
-    
     def _filter_scan_results(self, scan_results: Dict) -> List[Dict]:
         """
         Filter Trivy scan results to extract specific vulnerability data.
@@ -761,6 +708,10 @@ class DockerSecurityScanner:
         
         # Validate severity input
         severity = self._validate_severity(severity)
+        # Unknown until this scan's report is parsed. Resetting here keeps
+        # an early return or failure from leaking a previous scan's value
+        # into this scan's results.
+        self._os_package_inventory = None
         logger.info(f"Starting Trivy JSON scan for image: {self.image_name}")
         
         try:
@@ -811,9 +762,20 @@ class DockerSecurityScanner:
                 return False, None
             
             if not result.stdout:
+                # No report to evaluate: inventory stays explicitly
+                # unknown (None). Completeness only reports a
+                # confirmed absence, so this alone does not mark an
+                # otherwise clean scan incomplete.
+                self._os_package_inventory = None
                 return True, []
 
             response = json.loads(result.stdout)
+            # Recorded for the completeness record: a distroless/scratch
+            # image can scan "clean" simply because Trivy found no OS
+            # package inventory to check.
+            self._os_package_inventory = completeness_mod.has_os_package_inventory(
+                response
+            )
             filtered_results = self._filter_scan_results(response)
             
             # Print compact summary
@@ -1090,9 +1052,15 @@ class DockerSecurityScanner:
             else:
                 results['image_scan']['success'] = False
                 scan_status = False
+            # Recorded even when the JSON pass failed after parsing
+            # the report, so a confirmed flag is never lost.
+            results['image_scan']['os_package_inventory'] = getattr(
+                self, '_os_package_inventory', None
+            )
 
             # Cache results, but never a failed scan: the next run has to try again.
-            if self.use_cache and results['image_scan']['success']:
+            if (self.use_cache and results['image_scan']['success']
+                    and not results.get('dockerfile_scan_errors')):
                 self.cache.set(cache_id, results, severity, extra=dockerfile_fp)
 
         # Print final summary

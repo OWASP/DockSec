@@ -1,5 +1,6 @@
 import json
 import re
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -184,6 +185,51 @@ services:
 
 
 @pytest.mark.parametrize(
+    ("port", "expected_ports"),
+    [
+        pytest.param('"5432:5432"', ["5432"], id="single"),
+        pytest.param('"5432-5433:5432-5433"', ["5432"], id="range-sensitive"),
+        pytest.param('"8000-8010:8000-8010"', [], id="range-non-sensitive"),
+        pytest.param('{target: 80, published: "5432-5433"}', ["5432"], id="long-range"),
+        pytest.param('"127.0.0.1:5432-5433:5432-5433"', [], id="loopback-range"),
+    ],
+)
+def test_port_rule_checks_published_port_ranges(tmp_path, port, expected_ports):
+    """A sensitive port inside a published range is flagged too (#617)."""
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f"services:\n  db:\n    image: postgres:16\n    ports:\n      - {port}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    flagged = [
+        f["Subject"] for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-port-bound-all-interfaces"
+    ]
+    assert flagged == expected_ports
+
+
+@pytest.mark.parametrize(
+    ("port", "expected_finding"),
+    [
+        ("127.0.0.2:5432:5432", False),
+        ("[0:0:0:0:0:0:0:1]:5432:5432", False),
+        ({"target": 5432, "published": 5432, "host_ip": "127.0.0.2"}, False),
+        ("[::]:5432:5432", True),
+        ("128.0.0.1:5432:5432", True),
+        ("999.999.999.999:5432:5432", True),
+    ],
+)
+def test_port_rule_loopback_addresses(tmp_path, port, expected_finding):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  db:\n    image: postgres:16\n    ports: {json.dumps([port])}\n")
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    rule_ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-port-bound-all-interfaces" in rule_ids) is expected_finding
+
+
+@pytest.mark.parametrize(
     ("setting", "expected_finding"),
     [
         ("cpus: 0.5", False),
@@ -222,6 +268,111 @@ def test_latest_or_untagged_image_handles_registry_port(
     assert scanner.parse() is True
     finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
     assert ("compose-latest-or-untagged-image" in finding_ids) is expected_finding
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "expected_finding"),
+    [
+        (
+            "FROM alpine:3.20\nUSER app\nCMD [\"sleep\", \"infinity\"]\n",
+            False,
+        ),
+        (
+            "FROM alpine:3.20\nUSER root\nCMD [\"sleep\", \"infinity\"]\n",
+            True,
+        ),
+        (
+            "FROM alpine:3.20\nCMD [\"sleep\", \"infinity\"]\n",
+            True,
+        ),
+        (
+            "FROM alpine:3.20 AS build\nUSER app\n"
+            "FROM alpine:3.20\nCMD [\"sleep\", \"infinity\"]\n",
+            True,
+        ),
+        (
+            "FROM alpine:3.20 AS build\nUSER root\n"
+            "FROM alpine:3.20\nUSER 1000:1000\nCMD [\"sleep\", \"infinity\"]\n",
+            False,
+        ),
+    ],
+)
+def test_compose_non_root_user_checks_build_dockerfile(
+    tmp_path, dockerfile, expected_finding
+):
+    (tmp_path / "Dockerfile").write_text(dockerfile)
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    build: .\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert ("compose-no-non-root-user" in finding_ids) is expected_finding
+
+
+def test_compose_non_root_user_checks_build_dict_dockerfile(tmp_path):
+    (tmp_path / "Dockerfile.app").write_text(
+        "FROM alpine:3.20\nUSER app\nCMD [\"sleep\", \"infinity\"]\n"
+    )
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    build:\n"
+        "      context: .\n"
+        "      dockerfile: Dockerfile.app\n"
+    )
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-no-non-root-user" not in finding_ids
+
+
+@pytest.mark.parametrize(
+    "build_yaml",
+    [
+        "build: https://example.com/repo.git\n",
+        "build:\n      dockerfile_inline: \"FROM alpine:3.20\\nUSER app\\n\"\n",
+        "build: 42\n",
+        "build: .\n",
+    ],
+)
+def test_compose_non_root_user_ignores_unusable_build(tmp_path, build_yaml):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    " + build_yaml)
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-no-non-root-user" in finding_ids
+
+
+def test_compose_non_root_user_ignores_dynamic_user(tmp_path):
+    (tmp_path / "Dockerfile").write_text(
+        "FROM alpine:3.20\nUSER $APP_USER\nCMD [\"sleep\", \"infinity\"]\n"
+    )
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    build: .\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-no-non-root-user" in finding_ids
+
+
+def test_compose_non_root_user_ignores_unreadable_dockerfile(tmp_path, monkeypatch):
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.20\nUSER app\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    build: .\n")
+
+    scanner = ComposeScanner(str(compose))
+
+    def raise_oserror(*args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr("builtins.open", raise_oserror)
+    assert scanner._dockerfile_sets_non_root_user({"build": "."}) is False
 
 
 def test_line_numbers(vulnerable_compose_file):
@@ -358,7 +509,6 @@ def test_cli_reports_a_missing_dockerfile_as_a_gap(
     )
     scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
     ok = {"success": True, "output": ""}
-    scanner.scan_dockerfile.return_value = (True, "")
     scanner.run_image_only_scan.return_value = {"image_scan": ok, "json_data": []}
     scanner.run_full_scan.return_value = {
         "dockerfile_scan": ok, "image_scan": ok, "json_data": []
@@ -583,7 +733,10 @@ def test_other_mounts_are_not_sensitive_host_mounts(tmp_path, volume):
     ("cap_add: [cap_net_admin]", "compose-dangerous-capabilities"),
     ("security_opt: ['seccomp:unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['seccomp=unconfined']", "compose-disabled-security-opt"),
-    ("security_opt: ['apparmor=unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['seccomp: unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['apparmor = unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['seccomp : unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['apparmor:unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['no-new-privileges:false']", "compose-no-new-privileges"),
     ("security_opt: ['no-new-privileges=false']", "compose-no-new-privileges"),
 ])
@@ -705,6 +858,7 @@ def test_a_refused_scanner_propagates_instead_of_failing_a_service(valid_compose
         ComposeOrchestrator(valid_compose_file, scan_only=True, offline=True).run_full_scan()
 
 
+@pytest.mark.parametrize("image", ["", "    image: app:1.0\n"])
 @pytest.mark.parametrize(
     "hc_block, expect_ds026",
     [
@@ -722,7 +876,7 @@ def test_a_refused_scanner_propagates_instead_of_failing_a_service(valid_compose
         ("", True),
     ],
 )
-def test_compose_healthcheck_suppresses_ds026(tmp_path, mocker, hc_block, expect_ds026):
+def test_compose_healthcheck_suppresses_ds026(tmp_path, mocker, hc_block, expect_ds026, image):
     """Compose-defined active healthchecks cover Dockerfile DS026 (#397)."""
     from docksec.docker_scanner import DockerSecurityScanner
 
@@ -730,7 +884,7 @@ def test_compose_healthcheck_suppresses_ds026(tmp_path, mocker, hc_block, expect
     df.write_text("FROM alpine:3.21\n")
     compose = tmp_path / "docker-compose.yml"
     compose.write_text(
-        f"services:\n  app:\n    build: .\n    image: app:1.0\n{hc_block}"
+        f"services:\n  app:\n    build: .\n{image}{hc_block}"
     )
 
     ds026 = {
@@ -969,6 +1123,18 @@ def test_variable_defaults_in_boolean_and_host_network_settings(tmp_path):
     assert "compose-writable-root-fs" not in ids
 
 
+@pytest.mark.parametrize("value, is_true", [
+    ("true", True), ("'true'", True), ("TRUE", True), ("yes", True), ("'yes'", True),
+    ("on", True), ("y", True),
+    ("false", False), ("'false'", False), ("no", False), ("off", False), ("n", False),
+])
+def test_boolean_is_read_in_every_spelling(tmp_path, value, is_true):
+    """Compose reads yes, on and quoted values as booleans too."""
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', privileged: {value}, read_only: {value}}}")
+    assert ("compose-privileged" in ids) is is_true
+    assert ("compose-writable-root-fs" in ids) is not is_true
+
+
 def test_bare_variable_is_left_as_written(tmp_path):
     compose = tmp_path / "docker-compose.yml"
     compose.write_text(
@@ -1052,3 +1218,206 @@ def test_variable_default_image_is_scanned(tmp_path, mocker):
 
     assert results["failed_services"] == []
     assert scanner_class.call_args.kwargs["image_name"] == "postgres:16"
+
+
+@pytest.mark.parametrize(
+    "healthcheck, expected_finding",
+    [
+        ("", True),
+        ("    healthcheck:\n      disable: true\n", True),
+        ('    healthcheck:\n      test: ["NONE"]\n', True),
+        (
+            '    healthcheck:\n      test: ["CMD", "curl", "-f", "http://localhost"]\n',
+            False,
+        ),
+    ],
+)
+def test_missing_healthcheck_flags_inactive_healthchecks(
+    tmp_path, healthcheck, expected_finding
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    image: nginx:1.27\n"
+        f"{healthcheck}"
+    )
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+
+    finding_ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-missing-healthcheck" in finding_ids) is expected_finding
+
+
+@pytest.mark.parametrize("user", [
+    "root", "'0'", "'0:0'", "'0:1000'", "'root:staff'", "0", "''",
+    "'${APP_USER:-root}'", "'${APP_UID:-0}'",
+])
+def test_explicit_root_user_is_reported(tmp_path, user):
+    """Only a missing user was reported, so user: root passed (#579)."""
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', user: {user}}}")
+    assert "compose-no-non-root-user" in ids
+
+
+@pytest.mark.parametrize("user", [
+    "'1000'", "'1000:1000'", "'1000:0'", "app", "'app:staff'",
+    "'${APP_USER}'", "'${APP_USER:-app}'",
+])
+def test_non_root_user_is_not_reported(tmp_path, user):
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', user: {user}}}")
+    assert "compose-no-non-root-user" not in ids
+
+
+def _dockerfile_finding(rule_id, severity):
+    return {
+        "VulnerabilityID": rule_id,
+        "Severity": severity,
+        "Title": rule_id,
+        "Description": "d",
+        "Remediation": "r",
+        "Target": "Dockerfile",
+        "PkgName": "dockerfile",
+        "InstalledVersion": "N/A",
+        "FixedVersion": None,
+        "Status": "affected",
+        "CVSS": "N/A",
+        "Line": 1,
+    }
+
+
+def _mock_dockerfile_scan(mocker, hadolint, trivy):
+    """Give both Dockerfile scanners a result, and every image a clean scan."""
+    import subprocess
+    from docksec.docker_scanner import DockerSecurityScanner
+
+    mocker.patch.dict("os.environ", {"DOCKSEC_USE_CACHE": "false"})
+    mocker.patch(
+        "docksec.docker_scanner.subprocess.run",
+        return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+    )
+    mocker.patch("docksec.findings.run_hadolint", side_effect=lambda *a, **k: deepcopy(hadolint))
+    mocker.patch("docksec.findings.run_trivy_config", side_effect=lambda *a, **k: deepcopy(trivy))
+    mocker.patch.object(DockerSecurityScanner, "scan_image", return_value=(True, "ok"))
+    mocker.patch.object(DockerSecurityScanner, "scan_image_json", return_value=(True, []))
+    mocker.patch.object(DockerSecurityScanner, "_check_tools", return_value=[])
+
+
+def _run_cli_json(mocker, capsys, *args):
+    """Run the CLI and return (exit code, JSON payload)."""
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    mocker.patch("sys.argv", [
+        "docksec", *args, "--scan-only", "--offline", "--no-config", "--no-epss", "--json",
+    ])
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+    return exit_code, json.loads(capsys.readouterr().out)
+
+
+WITH_AND_WITHOUT_IMAGE = pytest.mark.parametrize("image", ["", "    image: example/web:1.0\n"])
+
+
+@WITH_AND_WITHOUT_IMAGE
+@pytest.mark.parametrize(
+    "hadolint_rules, fail_on, expected_exit",
+    [
+        # Hadolint accepts the file, only Trivy reports the root user.
+        ([], "high", 1),
+        # A lint warning is a finding, not a failed scan.
+        (["DL3013"], "high", 1),
+        (["DL3013"], "critical", 0),
+    ],
+)
+def test_compose_reports_the_same_dockerfile_findings_as_a_standalone_scan(
+    tmp_path, monkeypatch, mocker, capsys, image, hadolint_rules, fail_on, expected_exit
+):
+    """A service with only `build:` lost its Dockerfile findings, and any finding
+    marked its service as failed, also with an image (#345)."""
+    # Away from the ignore file in the root of this repository.
+    monkeypatch.chdir(tmp_path)
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM python:3.12-slim\nRUN pip install flask\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  web:\n    build: .\n{image}")
+    _mock_dockerfile_scan(
+        mocker,
+        hadolint=(True, [_dockerfile_finding(rule, "MEDIUM") for rule in hadolint_rules], None),
+        trivy=(True, [_dockerfile_finding("DS002", "HIGH"), _dockerfile_finding("DS026", "LOW")], None),
+    )
+    options = ["--fail-on", fail_on, "--incomplete-policy", "fail", "--output-dir", str(tmp_path)]
+
+    alone_exit, alone = _run_cli_json(mocker, capsys, str(dockerfile), *options)
+    compose_exit, stack = _run_cli_json(mocker, capsys, "--compose", str(compose), *options)
+
+    def rules(payload):
+        return [
+            (f["VulnerabilityID"], f["Severity"])
+            for f in payload["vulnerabilities"] if f["PkgName"] == "dockerfile"
+        ]
+
+    assert len(rules(alone)) == 2 + len(hadolint_rules)
+    assert rules(stack) == rules(alone)
+    assert compose_exit == alone_exit == expected_exit
+    assert "failed_services" not in stack["scan_info"]
+    assert stack["scan_info"]["completeness"]["complete"]
+    assert {
+        f["Target"] for f in stack["vulnerabilities"] if f["PkgName"] == "dockerfile"
+    } == {"web (Dockerfile)"}
+
+
+@WITH_AND_WITHOUT_IMAGE
+@pytest.mark.parametrize("hadolint_rules", [[], ["DL3013"]])
+def test_a_dockerfile_scanner_that_cannot_run_fails_the_service(
+    tmp_path, monkeypatch, mocker, capsys, image, hadolint_rules
+):
+    """The findings of the other scanner are kept, but the run must not pass."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  web:\n    build: .\n{image}")
+    _mock_dockerfile_scan(
+        mocker,
+        hadolint=(True, [_dockerfile_finding(rule, "MEDIUM") for rule in hadolint_rules], None),
+        trivy=(False, [], "Trivy config scan timed out"),
+    )
+
+    results = ComposeOrchestrator(str(compose), scan_only=True, offline=True).run_full_scan()
+    exit_code, payload = _run_cli_json(
+        mocker, capsys, "--compose", str(compose), "--output-dir", str(tmp_path)
+    )
+
+    assert results["failed_services"] == [{
+        "service": "web", "reason": "Dockerfile scan failed: Trivy config scan timed out",
+    }]
+    assert results["dockerfile_scan"]["success"] is False
+    # Without a finding there is no sign that the Dockerfile was checked, so it
+    # must not be scored or reported as clean.
+    assert results["dockerfile_scan"]["linted"] is bool(hadolint_rules)
+    assert results["dockerfile_scan"]["skipped"] is not bool(hadolint_rules)
+    assert [
+        f["VulnerabilityID"] for f in results["json_data"] if f.get("PkgName") == "dockerfile"
+    ] == hadolint_rules
+    assert exit_code == 3
+    assert [entry["service"] for entry in payload["scan_info"]["failed_services"]] == ["web"]
+
+
+@pytest.mark.parametrize("rules, success", [([], True), (["DS002"], False)])
+def test_dockerfile_findings_do_not_mark_the_image_scan_as_failed(tmp_path, mocker, rules, success):
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  web:\n    build: .\n    image: example/web:1.0\n")
+    _mock_dockerfile_scan(
+        mocker, hadolint=(True, [], None),
+        trivy=(True, [_dockerfile_finding(rule, "HIGH") for rule in rules], None),
+    )
+
+    results = ComposeOrchestrator(str(compose), scan_only=True, offline=True).run_full_scan()
+
+    # The reports read this flag as "no Dockerfile issues found".
+    assert results["dockerfile_scan"]["success"] is success
+    assert results["image_scan"]["success"] is True

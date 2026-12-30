@@ -51,6 +51,36 @@ class TestExposedCredentialedDatastore(unittest.TestCase):
         }))
         self.assertEqual(found, [])
 
+    def test_any_loopback_address_is_not_a_chain(self):
+        """All of 127.0.0.0/8 is loopback, and ::1 can be written out in full."""
+        for port in (
+            "127.0.0.2:5432:5432",
+            "[0:0:0:0:0:0:0:1]:5432:5432",
+            {"target": 5432, "published": 5432, "host_ip": "127.0.0.2"},
+        ):
+            with self.subTest(port=port):
+                found = chains.detect(_stack({
+                    "db": {
+                        "image": "postgres:16",
+                        "ports": [port],
+                        "environment": {"POSTGRES_PASSWORD": "hunter2"},
+                    }
+                }))
+                self.assertEqual(found, [])
+
+    def test_non_loopback_address_is_a_chain(self):
+        """An address that cannot be read as loopback counts as reachable."""
+        for port in ("128.0.0.1:5432:5432", "999.999.999.999:5432:5432"):
+            with self.subTest(port=port):
+                found = chains.detect(_stack({
+                    "db": {
+                        "image": "postgres:16",
+                        "ports": [port],
+                        "environment": {"POSTGRES_PASSWORD": "hunter2"},
+                    }
+                }))
+                self.assertTrue(found)
+
     def test_ipv6_all_interfaces_binding_is_a_chain(self):
         """[::] is the IPv6 form of 0.0.0.0, so the datastore is reachable."""
         found = chains.detect(_stack({
@@ -103,6 +133,43 @@ class TestExposedCredentialedDatastore(unittest.TestCase):
             }
         }))
         self.assertTrue(found)
+
+
+class TestPublishedPortRanges(unittest.TestCase):
+    """A sensitive port inside a published range is exposed too (#626)."""
+
+    def _found(self, port):
+        return chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": [port],
+                "environment": {"POSTGRES_PASSWORD": "hunter2"},
+            }
+        }))
+
+    def _assert_postgres_exposed(self, port):
+        found = self._found(port)
+        self.assertEqual(
+            [c["chain_id"] for c in found],
+            ["chain-exposed-credentialed-datastore"],
+        )
+        self.assertIn("PostgreSQL", found[0]["title"])
+        self.assertIn("Port 5432", found[0]["narrative"])
+
+    def test_single_port_is_exposed(self):
+        self._assert_postgres_exposed("5432:5432")
+
+    def test_range_including_sensitive_port_is_exposed(self):
+        self._assert_postgres_exposed("5432-5433:5432-5433")
+
+    def test_long_syntax_range_including_sensitive_port_is_exposed(self):
+        self._assert_postgres_exposed({"target": 80, "published": "5432-5433"})
+
+    def test_range_without_sensitive_port_is_not_a_chain(self):
+        self.assertEqual(self._found("8000-8010:8000-8010"), [])
+
+    def test_loopback_range_is_not_a_chain(self):
+        self.assertEqual(self._found("127.0.0.1:5432-5433:5432-5433"), [])
 
 
 class TestUnauthenticatedAIServices(unittest.TestCase):
@@ -201,6 +268,19 @@ class TestExposedEscapePath(unittest.TestCase):
         }))
         self.assertTrue(any(c["chain_id"] == "chain-exposed-escape-path" for c in found))
 
+    def test_privileged_is_read_in_every_spelling(self):
+        for value, found in (("true", 1), ("yes", 1), ("false", 0), ("no", 0)):
+            with self.subTest(privileged=value):
+                self.assertEqual(len(chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"], "privileged": value}
+                }))), found)
+
+    def test_quoted_read_only_mount_is_read_as_a_boolean(self):
+        for value, read_only in (("true", True), ("yes", True), ("false", False), ("no", False)):
+            with self.subTest(read_only=value):
+                volume = {"type": "bind", "source": "/etc", "target": "/e", "read_only": value}
+                self.assertEqual(chains._parse_volume(volume), ("/etc", read_only))
+
     def test_escape_path_without_exposure_is_not_a_chain(self):
         """Still a serious finding, but not a remotely reachable path - the
         compose rules report it on its own."""
@@ -267,6 +347,110 @@ class TestLateralMovement(unittest.TestCase):
         self.assertEqual(
             [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
         )
+
+    def test_host_network_mode_does_not_join_default_network(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "network_mode": "host"},
+            "db": {"image": "postgres:16", "environment": {"POSTGRES_PASSWORD": "x"}},
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
+        )
+
+    def test_none_network_mode_does_not_join_default_network(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"]},
+            "db": {
+                "image": "postgres:16",
+                "network_mode": "none",
+                "environment": {"POSTGRES_PASSWORD": "x"},
+            },
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
+        )
+
+    def test_two_none_network_mode_services_do_not_share_a_network(self):
+        found = chains.detect(_stack({
+            "web": {"image": "nginx", "ports": ["80:80"], "network_mode": "none"},
+            "db": {
+                "image": "postgres:16",
+                "network_mode": "none",
+                "environment": {"POSTGRES_PASSWORD": "x"},
+            },
+        }))
+        self.assertEqual(
+            [c for c in found if c["chain_id"] == "chain-lateral-to-datastore"], []
+        )
+
+
+class TestLateralEscape(unittest.TestCase):
+    """An internet-facing service that can reach one able to control the host."""
+
+    WEB = {"image": "nginx", "ports": ["80:80"]}
+    WORKER = {"image": "worker", "privileged": True}
+
+    def _found(self, web, worker):
+        return [
+            c for c in chains.detect(_stack({"web": web, "worker": worker}))
+            if c["chain_id"] == "chain-lateral-to-escape"
+        ]
+
+    def test_privileged_service_is_critical(self):
+        found = self._found(self.WEB, self.WORKER)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "CRITICAL")
+        self.assertEqual(found[0]["services"], ["web", "worker"])
+        self.assertIn("compose-privileged", found[0]["finding_ids"])
+
+    def test_socket_mounting_service_is_critical(self):
+        found = self._found(self.WEB, {
+            "image": "worker",
+            "volumes": ["/var/run/docker.sock:/var/run/docker.sock"],
+        })
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "CRITICAL")
+        self.assertIn("compose-docker-socket-mount", found[0]["finding_ids"])
+
+    def test_ordinary_service_is_not_a_chain(self):
+        self.assertEqual(self._found(self.WEB, {"image": "worker"}), [])
+
+    def test_separate_networks_are_not_a_chain(self):
+        self.assertEqual(self._found(
+            {**self.WEB, "networks": ["front"]},
+            {**self.WORKER, "networks": ["back"]},
+        ), [])
+
+    def test_localhost_only_entry_is_not_a_chain(self):
+        self.assertEqual(self._found(
+            {"image": "nginx", "ports": ["127.0.0.1:80:80"]}, self.WORKER,
+        ), [])
+
+    def test_localhost_only_target_is_not_a_chain(self):
+        self.assertEqual(self._found(
+            self.WEB, {**self.WORKER, "ports": ["127.0.0.1:9000:9000"]},
+        ), [])
+
+    def test_exposed_target_is_left_to_the_escape_path_chain(self):
+        self.assertEqual(self._found(
+            self.WEB, {**self.WORKER, "ports": ["9000:9000"]},
+        ), [])
+
+    def test_entry_that_can_already_escape_is_not_double_reported(self):
+        self.assertEqual(self._found(
+            {**self.WEB, "privileged": True}, self.WORKER,
+        ), [])
+
+    def test_segmentation_finding_only_when_no_service_sets_networks(self):
+        rule = "compose-no-network-segmentation"
+        self.assertIn(rule, self._found(self.WEB, self.WORKER)[0]["finding_ids"])
+        for network in ("app", "default"):
+            found = self._found(
+                {**self.WEB, "networks": [network]},
+                {**self.WORKER, "networks": [network]},
+            )
+            self.assertEqual(len(found), 1)
+            self.assertNotIn(rule, found[0]["finding_ids"])
 
 
 class TestExposedHostMount(unittest.TestCase):
@@ -876,3 +1060,16 @@ class TestPlaintextUrlCredentials(unittest.TestCase):
                     worker={"image": "worker:1", "environment": {"DATABASE_URL": url}},
                     db={"image": "postgres:16", **db},
                 ), [("chain-lateral-to-datastore", ["web", "db"])])
+
+    def test_network_mode_service_shares_target_networks(self):
+            self.assertEqual(self._chains(
+                proxy={"image": "nginx", "ports": ["80:80"], "network_mode": "service:web"},
+                web={"image": "web:1", "networks": ["backend"]},
+                db={"image": "postgres:16", "networks": ["backend"], "environment": {"POSTGRES_PASSWORD": "secret"}},
+            ), [("chain-lateral-to-datastore", ["proxy", "db"])])
+
+    def test_network_mode_service_cycle_does_not_recurse(self):
+        self.assertEqual(self._chains(
+            a={"image": "nginx", "ports": ["80:80"], "network_mode": "service:b"},
+            b={"image": "postgres:16", "network_mode": "service:a", "environment": {"POSTGRES_PASSWORD": "secret"}},
+        ), [])

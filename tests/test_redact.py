@@ -466,3 +466,72 @@ def test_compose_redacts_repeated_scalar_values():
     assert parsed["environment"]["DB_PASSWORD"] == REDACTED
     assert parsed["environment"]["API_TOKEN"] == REDACTED
     assert "shared-secret" not in redacted
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("RUN tool --password hunter2 --verbose", f"RUN tool --password {REDACTED} --verbose"),
+        ('RUN tool --db-password "hunter 2" x', f"RUN tool --db-password {REDACTED} x"),
+        ("RUN tool --token pre'hunter 2'post x", f"RUN tool --token {REDACTED} x"),
+        ("RUN keytool -storepass hunter2 -noprompt", f"RUN keytool -storepass {REDACTED} -noprompt"),
+        ("RUN tool --password $(echo hunter2) x", f"RUN tool --password {REDACTED} x"),
+        # Single quotes stop the shell from expanding a variable
+        ("RUN tool --password '$hunter2'", f"RUN tool --password {REDACTED}"),
+        # A quote that is not closed
+        ('RUN tool --password "hunter 2', f"RUN tool --password {REDACTED}"),
+        # Exec form, and a shell command inside it
+        ('CMD ["app", "--password", "hunter2", "-v"]', f'CMD ["app", "--password", "{REDACTED}", "-v"]'),
+        ("command: ['app', '--password', 'hunter2']", f"command: ['app', '--password', '{REDACTED}']"),
+        ('CMD ["sh", "-c", "app --password hunter2"]', f'CMD ["sh", "-c", "app --password {REDACTED}"]'),
+        (r'CMD ["sh", "-c", "app --password \"hunter 2\" x"]', f'CMD ["sh", "-c", "app --password {REDACTED} x"]'),
+        # docker login
+        ("RUN docker login -u ci -p hunter2 reg.io", f"RUN docker login -u ci -p {REDACTED} reg.io"),
+        # curl -u and --user: the user name stays visible
+        ("RUN curl -u ci:hunter2 https://a.io", f"RUN curl -u ci:{REDACTED} https://a.io"),
+        ("RUN curl -fsSLu 'ci:hunter 2' https://a.io", f"RUN curl -fsSLu 'ci:{REDACTED}' https://a.io"),
+        ('RUN curl -H "A: b;c" --user "ci:hunter2" https://a.io', f'RUN curl -H "A: b;c" --user "ci:{REDACTED}" https://a.io'),
+        # Headers: the name and the scheme stay visible
+        ('RUN curl -H "Authorization: Bearer hunter2" https://a.io', f'RUN curl -H "Authorization: Bearer {REDACTED}" https://a.io'),
+        ("RUN curl -H 'PRIVATE-TOKEN: hunter2' https://a.io", f"RUN curl -H 'PRIVATE-TOKEN: {REDACTED}' https://a.io"),
+        ('RUN wget --header="X-Api-Key: hunter2" https://a.io', f'RUN wget --header="X-Api-Key: {REDACTED}" https://a.io'),
+        # Continued on the next line
+        ("ENV DB_PASSWORD \\\n    hunter2", f"ENV DB_PASSWORD \\\n    {REDACTED}"),
+        ("RUN tool --password \\\n    hunter2", f"RUN tool --password \\\n    {REDACTED}"),
+        ("RUN docker login -u ci \\\n    -p hunter2 reg.io", f"RUN docker login -u ci \\\n    -p {REDACTED} reg.io"),
+        ("RUN curl -fsSL \\\n    -u ci:hunter2 https://a.io", f"RUN curl -fsSL \\\n    -u ci:{REDACTED} https://a.io"),
+        # A known token shape is counted once
+        (f"RUN tool --token ghp_{'a' * 36}", f"RUN tool --token {REDACTED}"),
+    ],
+)
+def test_redacts_secrets_in_command_arguments(line, expected):
+    """These were sent to the LLM provider unmasked."""
+    assert redact_content(f"{line}\nUSER app\n") == (f"{expected}\nUSER app\n", 1)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # References, not literals
+        "RUN tool --password $DB_PASSWORD",
+        'RUN tool --password "${DB_PASSWORD}"',
+        'RUN --mount=type=secret,id=pw tool --password "$(cat /run/secrets/pw)"',
+        'RUN curl -u "$USER:$PASSWORD" https://a.io',
+        'RUN curl -H "Authorization: Bearer $TOKEN" https://a.io',
+        # Flags that take no secret
+        "RUN docker login -u ci --password-stdin reg.io < /run/secrets/pw",
+        "RUN adduser --disabled-password appuser",
+        "RUN wget --ask-password https://a.io",
+        "RUN tool --token-file /run/secrets/token",
+        "# docker build --secret id=pip_index,src=./pip-index.txt .",
+        "RUN mongod --auth --bind_ip_all && echo done",
+        "RUN mongod --auth && echo done",
+        'CMD ["mongod", "--auth", "--bind_ip_all"]',
+        # -p and -u mean something else in other commands
+        "RUN mkdir -p /app/data",
+        "RUN docker run -u 1000:1000 -p 8080:80 app",
+        "RUN docker login reg.io && mkdir -p /app",
+        "RUN curl -fsSL https://a.io | install -u app:app",
+        'RUN curl -H "Accept: application/json" https://a.io',
+    ],
+)
+def test_leaves_command_arguments_without_a_literal_secret_alone(line):
+    assert redact_content(f"{line}\nUSER app\n") == (f"{line}\nUSER app\n", 0)

@@ -82,10 +82,63 @@ _ASSIGN_LIST_ITEM = re.compile(
     r"(?P<quote>[\"']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)="
 )
 
-# Dockerfile space form: ENV KEY value
+# Whitespace between two words of a command, which can continue on the next line.
+_GAP = r"(?:[ \t]|\\[ \t]*\r?\n)+"
+
+# Dockerfile space form: ENV KEY value. The value is the rest of the instruction.
 _ENV_SPACE = re.compile(
-    r"^(?P<lead>\s*(?:ENV|ARG)\s+)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)\s+(?P<val>[^=\s].*)$",
+    rf"^(?P<lead>[ \t]*(?:ENV|ARG){_GAP}(?P<key>[A-Za-z_][A-Za-z0-9_.-]*){_GAP})"
+    r"(?P<val>(?:[^=\s\\]|\\(?![ \t]*\r?\n))(?:\\[ \t]*\r?\n|[^\n])*)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+# One shell word, which can hold quoted parts. \" is a quote inside a JSON string.
+# If a word starts with a quote that is not closed, it is the rest of the line.
+_WORD = (
+    r"""(?:(?:\\"(?:(?!\\")[^\n])*\\"|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\$\([^)\n]*\)"""
+    r"""|\\[^\s"]|[^\s"'\\;&|])+|\\?["'][^\n]*)"""
+)
+
+# An option that takes a secret: --password, --db-password, --token, -storepass.
+# The secret word must end the name, so --password-stdin and --token-file do not
+# match. --no-auth, --ask-password and --disabled-password take no value.
+_SECRET_OPTION = (
+    r"(?<![\w-])--?(?!-|(?:no|ask|disabled)-)[\w.-]*"
+    rf"(?:pass|passphrase|secret[_-]?key|{_SECRET_KEY.pattern})"
+)
+# "docker build --secret id=name" names a secret and does not hold it.
+_OPTION_VALUE = re.compile(
+    rf"(?P<lead>{_SECRET_OPTION}{_GAP})(?![-;&|<>)]|id=|type=)(?P<val>{_WORD})", re.IGNORECASE
+)
+
+# The same in an exec-form list: ["app", "--password", "hunter2"]
+_OPTION_EXEC = re.compile(
+    rf"(?P<lead>(?P<quote>[\"']){_SECRET_OPTION}(?P=quote)[\s\\]*,[\s\\]*(?P=quote))"
+    r"(?!-)(?P<val>(?:(?!(?P=quote))[^\\\n]|\\.)*)(?=(?P=quote))",
     re.IGNORECASE,
+)
+
+# -p and -u hold a secret only in some commands, so these match the command up to
+# its end: a separator outside quotes, or the end of the last continued line.
+_COMMAND_REST = (
+    r"""(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\\[ \t]*\r?\n|\\.|[^"'\\\n;&|])*"""
+)
+_LOGIN_COMMAND = re.compile(rf"(?<![\w-])login(?![\w-]){_COMMAND_REST}")
+_LOGIN_PASSWORD = re.compile(rf"(?P<lead>(?<!\S)-p{_GAP})(?P<val>{_WORD})")
+_CURL_COMMAND = re.compile(rf"(?<![\w-])curl(?![\w-]){_COMMAND_REST}")
+_CURL_USER = re.compile(
+    rf"(?P<lead>(?<!\S)(?:-[A-Za-z]*[uU]|--(?:proxy-)?user)(?:{_GAP}|=)?)(?P<val>{_WORD})"
+)
+_USER_PASSWORD = re.compile(
+    r"""(?P<lead>(?:\\?["'])?[^:]*:)(?P<val>.*?)(?P<end>(?:\\?["'])?)""", re.DOTALL
+)
+
+# curl -H "Name: value" and wget --header="Name: value"
+_HEADER = re.compile(rf"(?P<lead>(?<!\S)(?:-H|--header)(?:{_GAP}|=)?)(?P<val>{_WORD})")
+_HEADER_VALUE = re.compile(
+    r"""(?P<lead>(?:\\?["'])?(?P<key>[\w-]+):\s*(?:(?:Bearer|Basic|Token)\s+)?)"""
+    r"""(?P<val>.*?)(?P<end>(?:\\?["'])?)""",
+    re.IGNORECASE | re.DOTALL,
 )
 
 
@@ -100,10 +153,56 @@ _INTERPOLATION = re.compile(
 )
 
 
+# In a command, $NAME is a reference too, and so is $(cat /run/secrets/name).
+_SHELL_REFERENCE = re.compile(r"\$(?:\w+|\{\w+\}|\(\s*cat\s+[\w./-]+\s*\))")
+
+
 def _is_placeholder(value: str) -> bool:
     """Interpolations and empty values carry no secret material."""
     stripped = value.strip().strip("\"'")
     return not stripped or _PURE_REFERENCE.fullmatch(stripped) is not None
+
+
+def _is_argument_placeholder(value: str) -> bool:
+    """Whether a command argument is empty or only a reference.
+
+    The shell does not expand a variable in single quotes.
+    """
+    stripped = value.strip("\\\"'")
+    return not stripped or (
+        not value.startswith("'") and _SHELL_REFERENCE.fullmatch(stripped) is not None
+    )
+
+
+def _redact_arguments(content: str) -> Tuple[str, int]:
+    """Mask secrets passed as command arguments. Returns (redacted_text, count)."""
+    count = 0
+
+    def _mask(match: re.Match, end: str = "") -> str:
+        nonlocal count
+        value = match.group("val")
+        if _is_argument_placeholder(value):
+            return match.group(0)
+        if REDACTED not in value:  # Else it was counted when it was masked.
+            count += 1
+        return f"{match.group('lead')}{REDACTED}{end}"
+
+    def _sub_user(match: re.Match) -> str:
+        user = _USER_PASSWORD.fullmatch(match.group("val"))
+        return match.group("lead") + _mask(user, user.group("end")) if user else match.group(0)
+
+    def _sub_header(match: re.Match) -> str:
+        header = _HEADER_VALUE.fullmatch(match.group("val"))
+        if not header or not _SECRET_KEY.search(header.group("key")):
+            return match.group(0)
+        return match.group("lead") + _mask(header, header.group("end"))
+
+    content = _OPTION_EXEC.sub(_mask, content)
+    content = _OPTION_VALUE.sub(_mask, content)
+    content = _HEADER.sub(_sub_header, content)
+    content = _LOGIN_COMMAND.sub(lambda m: _LOGIN_PASSWORD.sub(_mask, m.group()), content)
+    content = _CURL_COMMAND.sub(lambda m: _CURL_USER.sub(_sub_user, m.group()), content)
+    return content, count
 
 
 def starts_with_variable(value: str) -> bool:
@@ -384,6 +483,14 @@ def redact_content(content: str) -> Tuple[str, int]:
                 index = cursor
                 continue
         index += 1
+    def _sub_env_space(match: re.Match) -> str:
+        nonlocal count
+        if _SECRET_KEY.search(match.group("key")) and not _is_placeholder(match.group("val")):
+            count += 1
+            return f"{match.group('lead')}{REDACTED}"
+        return match.group(0)
+
+    content = _ENV_SPACE.sub(_sub_env_space, content)
 
     lines = []
     for line in source_lines:
@@ -431,16 +538,6 @@ def redact_content(content: str) -> Tuple[str, int]:
                     f"{m.group('sep')}{REDACTED}{m.group('comment') or ''}"
                 )
 
-        if line == original:
-            m = _ENV_SPACE.match(line)
-            if (
-                m
-                and _SECRET_KEY.search(m.group("key"))
-                and not _is_placeholder(m.group("val"))
-            ):
-                count += 1
-                line = f"{m.group('lead')}{m.group('key')} {REDACTED}"
-
         # Passwords embedded in URL userinfo (scheme://user:password@host).
         def _sub_url(match: re.Match) -> str:
             nonlocal count
@@ -456,4 +553,5 @@ def redact_content(content: str) -> Tuple[str, int]:
 
         lines.append(line)
 
-    return "\n".join(lines), count
+    content, argument_count = _redact_arguments("\n".join(lines))
+    return content, count + argument_count
