@@ -811,9 +811,11 @@ class TestMalformedStructuredOutput(unittest.TestCase):
             "title": "c", "severity": "HIGH", "finding_ids": ["a"],
             "narrative": "n", "fix": "use ```USER app```",
         }], indent=2)
-        for fence in ("```json\n", "```\n", "```JSON "):
+        for fence in ("```json\n", "```\n", "```JSON ", "\n```json\n"):
             with self.subTest(fence), patch("docksec.output.warn") as warn:
                 analysis = CorrelatedAnalysis(
                     summary="s", chains=f"{fence}{chains}\n```\n")
                 self.assertEqual(analysis.chains[0].fix, "use ```USER app```")
                 warn.assert_not_called()
+        analysis = CorrelatedAnalysis(summary="s", chains=f'{{"items": {chains}}}')
+        self.assertEqual(analysis.chains[0].title, "c")
