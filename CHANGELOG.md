@@ -95,6 +95,11 @@ All notable changes to DockSec are documented in this file.
   and network use is described per tool. The privacy page and README now say what
   a scan sends, including through Docker Scout and Trivy. (#312)
 
+- **A port bound to any loopback address is no longer reported as public.** Only
+  `127.0.0.1`, `::1` and `localhost` counted as local, so a database published on
+  `127.0.0.2` got a CRITICAL exploit chain and a HIGH finding. All of
+  `127.0.0.0/8` and every spelling of `::1` are now treated as local. (#597)
+
 - **Compose files that use `${VAR:-default}` or `${VAR-default}` are now scanned
   with the default value filled in.** DockSec read the text as written, so
   values that came from a default were missed, `image:
