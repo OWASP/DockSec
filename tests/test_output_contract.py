@@ -109,6 +109,13 @@ class TestJsonReportContract(unittest.TestCase):
                 f"{finding.get('VulnerabilityID')} is missing {missing}",
             )
 
+    def test_empty_dockerfile_finding_carries_the_shared_keys(self):
+        from docksec.findings import empty_dockerfile_finding
+
+        finding = empty_dockerfile_finding("Dockerfile")
+        missing = REQUIRED_FINDING_KEYS - set(finding)
+        self.assertFalse(missing, f"DOCKERFILE_EMPTY is missing {missing}")
+
     def test_severity_counts_cover_every_level(self):
         counts = self._report()["severity_counts"]
         for level in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):

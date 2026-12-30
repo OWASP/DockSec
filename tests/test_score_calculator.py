@@ -236,6 +236,46 @@ class TestUnmeasuredAxes(unittest.TestCase):
         self.assertNotIn("dockerfile", breakdown["measured_axes"])
         self.assertEqual(breakdown["dockerfile"], 0.0)
 
+    def test_compose_scan_keeps_dockerfile_axis_when_other_service_is_clean_or_has_ds_finding(self):
+        """Explicit linted=True or clean/DS-only sibling service keeps the Dockerfile axis."""
+        from docksec.findings import empty_dockerfile_finding
+
+        empty = empty_dockerfile_finding("svc_a (./a/Dockerfile)")
+
+        # Case 1: Explicit linted=True from compose_scanner (e.g., clean sibling service)
+        clean_sibling = _results(
+            vulnerabilities=[empty],
+            dockerfile_path="docker-compose.yml",
+            dockerfile_skipped=False,
+            dockerfile_success=False,
+            dockerfile_output=(
+                "--- Service: svc_a ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
+                "--- Service: svc_b ---\nClean."
+            ),
+        )
+        clean_sibling["scan_mode"] = "compose"
+        clean_sibling["dockerfile_findings"] = [empty]
+        clean_sibling["dockerfile_scan"]["linted"] = True
+        breakdown_clean = self.calc.get_score_breakdown(clean_sibling)
+        self.assertIn("dockerfile", breakdown_clean["measured_axes"])
+
+        # Case 2: Fallback with a Trivy DS finding on a sibling service
+        ds_finding = {"VulnerabilityID": "DS002", "PkgName": "trivy", "Severity": "HIGH"}
+        ds_sibling = _results(
+            vulnerabilities=[empty, ds_finding],
+            dockerfile_path="docker-compose.yml",
+            dockerfile_skipped=False,
+            dockerfile_success=False,
+            dockerfile_output=(
+                "--- Service: svc_a ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
+                "--- Service: svc_b ---\n1 Dockerfile issue(s) - HIGH: 1"
+            ),
+        )
+        ds_sibling["scan_mode"] = "compose"
+        ds_sibling["dockerfile_findings"] = [empty, ds_finding]
+        breakdown_ds = self.calc.get_score_breakdown(ds_sibling)
+        self.assertIn("dockerfile", breakdown_ds["measured_axes"])
+
     def test_non_utf8_dockerfile_is_not_silently_dropped_to_empty(self):
         """Invalid UTF-8 bytes are replaced rather than ignored so config checks still run."""
         from tempfile import TemporaryDirectory

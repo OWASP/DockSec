@@ -607,6 +607,7 @@ class ComposeOrchestrator:
         dockerfile_outputs = []
         image_outputs = []
         all_success = True
+        any_dockerfile_linted = False
         failed_services = []
         missing_dockerfiles: List[Dict[str, str]] = []
         
@@ -671,6 +672,8 @@ class ComposeOrchestrator:
                         })
                     if df_output:
                         dockerfile_outputs.append(f"--- Service: {service_name} ---\n{df_output}")
+                    if df_success or (df_output and re.search(r'\b(?:DL|SC)\d{4}\b', df_output)):
+                        any_dockerfile_linted = True
                 elif image_name and not dockerfile_path:
                     # Only image
                     res = service_scanner.run_image_only_scan(severity)
@@ -713,6 +716,17 @@ class ComposeOrchestrator:
 
                     if res['dockerfile_scan'].get('output') and not res['dockerfile_scan'].get('skipped'):
                         dockerfile_outputs.append(f"--- Service: {service_name} ---\n{res['dockerfile_scan']['output']}") # type: ignore
+                        df_findings = res.get('dockerfile_findings')
+                        if df_findings is None:
+                            df_findings = [
+                                f for f in (res.get('json_data') or [])
+                                if f.get('PkgName') == 'dockerfile'
+                            ]
+                        if not any(
+                            f.get('VulnerabilityID') == 'DOCKERFILE_EMPTY'
+                            for f in df_findings
+                        ):
+                            any_dockerfile_linted = True
                     if res['image_scan'].get('output') and not res['image_scan'].get('skipped'):
                         image_outputs.append(f"--- Service: {service_name} ---\n{res['image_scan']['output']}")
                     if res.get('json_data'):
@@ -737,7 +751,8 @@ class ComposeOrchestrator:
             'dockerfile_scan': {
                 'success': all_success,
                 'output': "\n\n".join(dockerfile_outputs) if dockerfile_outputs else "No Dockerfile issues found or scanned.",
-                'skipped': not bool(dockerfile_outputs)
+                'skipped': not bool(dockerfile_outputs),
+                'linted': any_dockerfile_linted,
             },
             'image_scan': {
                 'success': all_success,
