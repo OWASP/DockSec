@@ -197,6 +197,11 @@ def _is_root_user(config: Dict) -> bool:
     return name in ("", "0", "root")
 
 
+def _is_true(value) -> bool:
+    """Return True for the values Compose reads as true: true, yes, on and y, quoted or not."""
+    return str(value).lower() in ("true", "yes", "on", "y")
+
+
 def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
     """Return ``(source, read_only)`` for a named volume or host bind mount, else ``None``."""
     if isinstance(entry, dict):
@@ -206,7 +211,7 @@ def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
         source = str(entry.get("source") or "").strip()
         if not source:
             return None
-        return source, bool(entry.get("read_only"))
+        return source, _is_true(entry.get("read_only"))
 
     text = str(entry).strip()
     if ":" not in text:
@@ -332,7 +337,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "credentials": _plaintext_credentials(config) + url_credentials[name],
             "sensitive_ports": exposed_sensitive,
             "internet_facing": _is_internet_facing(config),
-            "privileged": bool(config.get("privileged")),
+            "privileged": _is_true(config.get("privileged")),
             "socket_mounted": any(_mounts_docker_socket(v) for v in volume_list),
             "sensitive_host_mounts": _sensitive_host_mounts(config),
             "root_user": _is_root_user(config),
