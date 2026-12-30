@@ -583,7 +583,10 @@ def test_other_mounts_are_not_sensitive_host_mounts(tmp_path, volume):
     ("cap_add: [cap_net_admin]", "compose-dangerous-capabilities"),
     ("security_opt: ['seccomp:unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['seccomp=unconfined']", "compose-disabled-security-opt"),
-    ("security_opt: ['apparmor=unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['seccomp: unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['apparmor = unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['seccomp : unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['apparmor:unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['no-new-privileges:false']", "compose-no-new-privileges"),
     ("security_opt: ['no-new-privileges=false']", "compose-no-new-privileges"),
 ])
