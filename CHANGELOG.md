@@ -24,6 +24,12 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **The fix plan no longer prints `npm install` for Go packages.** Trivy names a
+  compiled program by its path, and any path ending in a name with `node`,
+  `yarn`, `python` or `requirements` in it was taken for a Node.js or Python
+  project. Every fix command for `prom/node-exporter` was wrong, starting with
+  `npm install stdlib@1.27.5`. (#598)
+
 - **A Compose scan now finds the Docker socket however its path is written.** A
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
   socket, but neither the rule nor the exploit chain reported it. (#562)

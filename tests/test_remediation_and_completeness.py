@@ -114,6 +114,36 @@ class TestPackageManagerHint(unittest.TestCase):
                 }])
                 self.assertTrue(plan.package_upgrades[0]["command"].startswith(command))
 
+    def test_the_name_of_a_program_does_not_pick_a_package_manager(self):
+        """Trivy names a Go or Rust program by its path. For the Go packages in
+        bin/node_exporter, the plan said `npm install stdlib@1.27.5`."""
+        targets = [
+            "bin/node_exporter",
+            "web (bin/node_exporter)",
+            "usr/local/bin/python-launcher",
+            "usr/bin/yarn-audit",
+            "app/requirements-server",
+            "app/NodeManager.deps.json",
+        ]
+        for target in targets:
+            with self.subTest(target=target):
+                plan = build_plan([_vuln("stdlib", "v1.20.4", "1.27.5", target=target)])
+                self.assertEqual(plan.package_upgrades[0]["command"], "upgrade stdlib to 1.27.5")
+
+    def test_ecosystem_and_lock_file_targets_keep_their_command(self):
+        cases = {
+            "Node.js": "npm install pkg@2.0",
+            "app/yarn.lock": "npm install pkg@2.0",
+            "Python": "pip install --upgrade pkg==2.0",
+            "web (Python)": "pip install --upgrade pkg==2.0",
+            "app/Pipfile.lock": "pip install --upgrade pkg==2.0",
+            "src/go.mod": "go get pkg@v2.0",
+        }
+        for target, command in cases.items():
+            with self.subTest(target=target):
+                plan = build_plan([_vuln("pkg", "1.0", "2.0", target=target)])
+                self.assertEqual(plan.package_upgrades[0]["command"], command)
+
 
 class TestFixPlan(unittest.TestCase):
     def test_one_command_per_package_not_per_cve(self):
