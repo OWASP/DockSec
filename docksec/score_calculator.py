@@ -39,6 +39,8 @@ logger = get_custom_logger(__name__)
 #   9: privileged and read_only are read in every spelling Compose accepts, so
 #      privileged: yes lowers the configuration score and read_only: "true"
 #      no longer does
+#  10: Dockerfile findings of compose services with only `build:` are counted
+#      like all others, and a clean Dockerfile in a compose scan costs nothing
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -46,7 +48,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 9
+SCORE_VERSION = 10
 
 
 class SecurityScoreCalculator:
@@ -192,14 +194,6 @@ class SecurityScoreCalculator:
             finding.get('PkgName') == 'dockerfile'
             for finding in results.get('json_data', [])
         )
-        if results.get('scan_mode') == 'compose':
-            # A service with only `build:` has its findings in the text alone,
-            # one per line, below a '--- Service: x ---' separator (#345).
-            output = results.get('dockerfile_scan', {}).get('output') or ''
-            issues = max(issues, sum(
-                bool(line.strip()) and not line.strip().startswith('---')
-                for line in output.splitlines()
-            ))
         return max(0.0, 100.0 - issues * 5)
 
     @staticmethod
