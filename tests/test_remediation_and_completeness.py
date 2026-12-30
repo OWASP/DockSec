@@ -70,6 +70,23 @@ class TestFixedVersionSelection(unittest.TestCase):
                 self.assertEqual(_best_fixed_version(f"{lower}, {higher}"), higher)
                 self.assertEqual(_best_fixed_version(f"{higher}, {lower}"), higher)
 
+    def test_a_stable_version_is_preferred_to_a_pre_release(self):
+        for fixed, expected in (
+            ("4.19.2, 5.0.0-beta.3", "4.19.2"),
+            ("8.5.99, 9.0.86, 10.1.19, 11.0.0-M17", "10.1.19"),
+            ("16.0.10, 16.1.0-canary.19", "16.0.10"),
+            ("1.9.5, 2.0.0rc1", "1.9.5"),
+            ("1.9.5, 2.0.0b1", "1.9.5"),
+            ("5.0.0-beta.3, 5.0.0", "5.0.0"),
+            # Letters that don't mark a pre-release.
+            ("1.1.1a, 1.1.1b", "1.1.1b"),
+            ("4.1.99.Final, 4.1.100.Final", "4.1.100.Final"),
+            # Nothing stable to choose.
+            ("5.0.0-alpha.8, 5.0.0-beta.3", "5.0.0-beta.3"),
+        ):
+            with self.subTest(fixed=fixed):
+                self.assertEqual(_best_fixed_version(fixed), expected)
+
 
 class TestUpgradeCommands(unittest.TestCase):
     def test_commands_are_runnable_per_ecosystem(self):
@@ -141,6 +158,16 @@ class TestFixPlan(unittest.TestCase):
             self.assertEqual(
                 command, "apt-get install --only-upgrade -y curl=7.88.1-10+deb12u15"
             )
+
+    def test_a_release_ranks_above_its_own_pre_release(self):
+        """The beta that fixes one finding must not hide that another needs 5.0.0."""
+        findings = [
+            _vuln("express", "4.17.0", "5.0.0-beta.3", vuln_id="CVE-A", target="Node.js"),
+            _vuln("express", "4.17.0", "5.0.0", vuln_id="CVE-B", target="Node.js"),
+        ]
+        for order in (findings, findings[::-1]):
+            command = build_plan(order).package_upgrades[0]["command"]
+            self.assertEqual(command, "npm install express@5.0.0")
 
     def test_compose_images_keep_their_own_fix_commands(self):
         """Two images with BusyBox on different Alpine releases were folded into
