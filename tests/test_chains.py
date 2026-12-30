@@ -51,6 +51,36 @@ class TestExposedCredentialedDatastore(unittest.TestCase):
         }))
         self.assertEqual(found, [])
 
+    def test_any_loopback_address_is_not_a_chain(self):
+        """All of 127.0.0.0/8 is loopback, and ::1 can be written out in full."""
+        for port in (
+            "127.0.0.2:5432:5432",
+            "[0:0:0:0:0:0:0:1]:5432:5432",
+            {"target": 5432, "published": 5432, "host_ip": "127.0.0.2"},
+        ):
+            with self.subTest(port=port):
+                found = chains.detect(_stack({
+                    "db": {
+                        "image": "postgres:16",
+                        "ports": [port],
+                        "environment": {"POSTGRES_PASSWORD": "hunter2"},
+                    }
+                }))
+                self.assertEqual(found, [])
+
+    def test_non_loopback_address_is_a_chain(self):
+        """An address that cannot be read as loopback counts as reachable."""
+        for port in ("128.0.0.1:5432:5432", "999.999.999.999:5432:5432"):
+            with self.subTest(port=port):
+                found = chains.detect(_stack({
+                    "db": {
+                        "image": "postgres:16",
+                        "ports": [port],
+                        "environment": {"POSTGRES_PASSWORD": "hunter2"},
+                    }
+                }))
+                self.assertTrue(found)
+
     def test_ipv6_all_interfaces_binding_is_a_chain(self):
         """[::] is the IPv6 form of 0.0.0.0, so the datastore is reachable."""
         found = chains.detect(_stack({

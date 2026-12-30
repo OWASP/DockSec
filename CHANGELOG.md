@@ -32,6 +32,12 @@ All notable changes to DockSec are documented in this file.
   more quota. On `google-genai` below 1.68.0, a value of `0` used to send 5
   requests and now sends 1.
 
+- **The fix plan no longer prints `npm install` for Go packages.** Trivy names a
+  compiled program by its path, and any path ending in a name with `node`,
+  `yarn`, `python` or `requirements` in it was taken for a Node.js or Python
+  project. Every fix command for `prom/node-exporter` was wrong, starting with
+  `npm install stdlib@1.27.5`. (#598)
+
 - **`DOCKSEC_TIMEOUT_LLM` now applies to Ollama.** The value was silently
   ignored, so a stalled Ollama server could leave a scan waiting with no reports
   written. Ollama requests now have the same 60 second default as the setting
@@ -102,6 +108,11 @@ All notable changes to DockSec are documented in this file.
   rebuilds are now separate rows, as are Compose rule checks and exploit chains,
   and network use is described per tool. The privacy page and README now say what
   a scan sends, including through Docker Scout and Trivy. (#312)
+
+- **A port bound to any loopback address is no longer reported as public.** Only
+  `127.0.0.1`, `::1` and `localhost` counted as local, so a database published on
+  `127.0.0.2` got a CRITICAL exploit chain and a HIGH finding. All of
+  `127.0.0.0/8` and every spelling of `::1` are now treated as local. (#597)
 
 - **Compose files that use `${VAR:-default}` or `${VAR-default}` are now scanned
   with the default value filled in.** DockSec read the text as written, so
