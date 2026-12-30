@@ -339,7 +339,10 @@ class ComposeScanner:
         key = str(key).lower()
         if key.endswith(self._SECRET_INDIRECTION_SUFFIXES):
             return False
-        return any(s in key for s in ['password', 'secret', 'token', 'api_key', 'private_key', 'private-key'])
+        return any(s in key for s in [
+            'password', 'passwd', 'secret', 'token', 'api_key', 'apikey', 'api-key',
+            'access_key', 'access-key', 'private_key', 'private-key',
+        ])
 
     # Ports whose exposure on all interfaces is a real risk signal: remote
     # admin, databases, caches, message brokers, the Docker API itself, and
