@@ -972,6 +972,18 @@ def test_variable_defaults_in_boolean_and_host_network_settings(tmp_path):
     assert "compose-writable-root-fs" not in ids
 
 
+@pytest.mark.parametrize("value, is_true", [
+    ("true", True), ("'true'", True), ("TRUE", True), ("yes", True), ("'yes'", True),
+    ("on", True), ("y", True),
+    ("false", False), ("'false'", False), ("no", False), ("off", False), ("n", False),
+])
+def test_boolean_is_read_in_every_spelling(tmp_path, value, is_true):
+    """Compose reads yes, on and quoted values as booleans too."""
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', privileged: {value}, read_only: {value}}}")
+    assert ("compose-privileged" in ids) is is_true
+    assert ("compose-writable-root-fs" in ids) is not is_true
+
+
 def test_bare_variable_is_left_as_written(tmp_path):
     compose = tmp_path / "docker-compose.yml"
     compose.write_text(

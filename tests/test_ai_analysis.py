@@ -110,6 +110,13 @@ class TestContextAssembly(unittest.TestCase):
         self.assertIn("privileged=true", context)
         self.assertIn("POSTGRES_PASSWORD", context)
 
+    def test_quoted_false_is_not_sent_as_privileged(self):
+        compose = {"services": {"web": {"image": "nginx", "privileged": "false"}}}
+        context = ai_analysis.build_context(
+            "services: {}", "docker-compose file", _results(), compose
+        )
+        self.assertNotIn("privileged=true", context)
+
     def test_compose_findings_are_attributed_to_their_service(self):
         context = ai_analysis.build_context(
             "services: {}", "docker-compose file", _results(), _compose()

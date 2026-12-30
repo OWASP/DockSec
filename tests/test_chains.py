@@ -201,6 +201,19 @@ class TestExposedEscapePath(unittest.TestCase):
         }))
         self.assertTrue(any(c["chain_id"] == "chain-exposed-escape-path" for c in found))
 
+    def test_privileged_is_read_in_every_spelling(self):
+        for value, found in (("true", 1), ("yes", 1), ("false", 0), ("no", 0)):
+            with self.subTest(privileged=value):
+                self.assertEqual(len(chains.detect(_stack({
+                    "web": {"image": "nginx", "ports": ["80:80"], "privileged": value}
+                }))), found)
+
+    def test_quoted_read_only_mount_is_read_as_a_boolean(self):
+        for value, read_only in (("true", True), ("yes", True), ("false", False), ("no", False)):
+            with self.subTest(read_only=value):
+                volume = {"type": "bind", "source": "/etc", "target": "/e", "read_only": value}
+                self.assertEqual(chains._parse_volume(volume), ("/etc", read_only))
+
     def test_escape_path_without_exposure_is_not_a_chain(self):
         """Still a serious finding, but not a remotely reachable path - the
         compose rules report it on its own."""

@@ -10,6 +10,7 @@ except ImportError:
 
 from docksec.chains import (
     SENSITIVE_SERVICE_PORTS,
+    _is_true,
     _mounts_docker_socket,
     _normalize_posix_path,
     _parse_volume,
@@ -239,7 +240,7 @@ class ComposeScanner:
                 )
 
     def _check_privileged(self, service: str, config: dict, default_line: int):
-        if config.get('privileged') is True:
+        if _is_true(config.get('privileged')):
             self._add_finding(
                 "compose-privileged", Severity.CRITICAL, "Privileged Container",
                 "privileged: true on a service.",
@@ -465,7 +466,7 @@ class ComposeScanner:
             )
 
     def _check_writable_root_fs(self, service: str, config: dict, default_line: int):
-        if config.get('read_only') is not True:
+        if not _is_true(config.get('read_only')):
             self._add_finding(
                 "compose-writable-root-fs", Severity.LOW, "Writable Root Filesystem",
                 "no read_only: true on a service that does not need a writable root.",
@@ -523,19 +524,10 @@ class ComposeScanner:
         return [str(path) for path in paths if path]
 
 
-def _is_healthcheck_disabled(disable: object) -> bool:
-    """Interpret Compose healthcheck.disable booleans and string literals."""
-    if isinstance(disable, bool):
-        return disable
-    if isinstance(disable, str):
-        return disable.strip().lower() in {"true", "yes", "1", "on"}
-    return bool(disable)
-
-
 def _service_defines_healthcheck(config: dict) -> bool:
     """Return True when a compose service configures an active healthcheck."""
     hc = config.get('healthcheck')
-    if not isinstance(hc, dict) or not hc or _is_healthcheck_disabled(hc.get('disable')):
+    if not isinstance(hc, dict) or not hc or _is_true(hc.get('disable')):
         return False
     test = hc.get('test')
     if isinstance(test, str):
