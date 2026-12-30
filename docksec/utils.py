@@ -44,7 +44,8 @@ except ImportError:
             "Install with: pip install pydantic langchain-core"
         )
 from colorama import init
-from rich.console import Console
+
+from docksec.console import DockSecConsole as Console
 
 def get_custom_logger(name: str = 'Docksec', user_facing: bool = False):
     logger = logging.getLogger(name)
@@ -356,7 +357,8 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
             llm_kwargs = {
                 "model": model,
                 "timeout": timeout,
-                "max_retries": max_retries
+                # This client counts total attempts, the setting counts retries.
+                "max_retries": max_retries + 1
             }
             # temperature is deprecated on Gemini 3+ models. Allowlist the
             # older generations that support it instead of enumerating every
@@ -378,7 +380,7 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
                 model=model,
                 temperature=temperature,
                 base_url=config.ollama_base_url,
-                timeout=timeout
+                client_kwargs={"timeout": timeout},
             )
             logger.info(f"Ollama LLM initialized successfully with base URL: {config.ollama_base_url}")
             return llm

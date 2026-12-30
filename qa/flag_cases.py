@@ -58,6 +58,15 @@ def _log_file(res: Result, ws: Path) -> None:
     assert log.exists() and log.stat().st_size > 0, res.describe()
 
 
+def _audit_log(res: Result, ws: Path) -> None:
+    log = ws / "logs/audit.ndjson"
+    assert log.exists() and log.stat().st_size > 0, res.describe()
+    lines = [line for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 1, res.describe()
+    record = json.loads(lines[0])
+    assert "audit_log_version" in record and record.get("exit_code") == 0, res.describe()
+
+
 def _config_schema(res: Result, ws: Path) -> None:
     assert "properties" in json.loads(res.out), res.describe()
 
@@ -110,6 +119,7 @@ CASES: Dict[str, Case] = {
     "--quiet": Case(SCAN + ["--quiet"], (0,)),
     "--verbose": Case(SCAN + ["--verbose"], (0,)),
     "--log-file": Case(SCAN + ["--verbose", "--log-file", "logs/run.log"], (0,), _log_file),
+    "--audit-log": Case(SCAN + ["--audit-log", "logs/audit.ndjson"], (0,), _audit_log),
     "--no-color": Case(SCAN + ["--no-color"], (0,)),
 }
 

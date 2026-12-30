@@ -112,9 +112,52 @@ def test_expired_waivers_never_reach_the_document(tmp_path):
 
 def test_product_identifiers_prefer_the_image_digest():
     assert vex.product_identifiers("ghcr.io/org/app@sha256:abc123", None) == [
-        "pkg:oci/ghcr.io/org/app@sha256:abc123"
+        "pkg:oci/app@sha256%3Aabc123?repository_url=ghcr.io%2Forg%2Fapp"
     ]
-    assert vex.product_identifiers("nginx:1.27", None) == ["pkg:docker/nginx:1.27"]
+    assert vex.product_identifiers("curlimages/curl@sha256:653f", None) == [
+        "pkg:oci/curl@sha256%3A653f?repository_url=index.docker.io%2Fcurlimages%2Fcurl"
+    ]
+    assert vex.product_identifiers("alpine@sha256:deadbeef", None) == [
+        "pkg:oci/alpine@sha256%3Adeadbeef?repository_url=index.docker.io%2Flibrary%2Falpine"
+    ]
+    assert vex.product_identifiers("localhost:5000/team/svc@sha256:999", None) == [
+        "pkg:oci/svc@sha256%3A999?repository_url=localhost%3A5000%2Fteam%2Fsvc"
+    ]
+    assert vex.product_identifiers("nginx:1.27@sha256:abc", None) == [
+        "pkg:oci/nginx@sha256%3Aabc?repository_url=index.docker.io%2Flibrary%2Fnginx"
+    ]
+    assert vex.product_identifiers("nginx:1.27", None) == [
+        "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27",
+        "pkg:docker/nginx@1.27",
+    ]
+    assert vex.product_identifiers("docker.io/nginx:1.27", None) == [
+        "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27",
+        "pkg:docker/nginx@1.27",
+    ]
+    assert vex.product_identifiers("index.docker.io/alpine", None) == [
+        "pkg:oci/alpine?repository_url=index.docker.io%2Flibrary%2Falpine",
+        "pkg:docker/alpine",
+    ]
+    assert vex.product_identifiers("registry-1.docker.io/nginx:1.27", None) == [
+        "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27",
+        "pkg:docker/nginx@1.27",
+    ]
+    assert vex.product_identifiers("curlimages/curl:8.1.0", None) == [
+        "pkg:oci/curl?repository_url=index.docker.io%2Fcurlimages%2Fcurl&tag=8.1.0",
+        "pkg:docker/curlimages/curl@8.1.0",
+    ]
+    assert vex.product_identifiers("ghcr.io/oras-project/oras:v1.0.0", None) == [
+        "pkg:oci/oras?repository_url=ghcr.io%2Foras-project%2Foras&tag=v1.0.0",
+        "pkg:docker/oras-project/oras@v1.0.0?repository_url=ghcr.io",
+    ]
+    assert vex.product_identifiers("localhost:5000/team/svc", None) == [
+        "pkg:oci/svc?repository_url=localhost%3A5000%2Fteam%2Fsvc",
+        "pkg:docker/team/svc?repository_url=localhost%3A5000",
+    ]
+    assert vex.product_identifiers("localhost:5000/team/svc:1.0", None) == [
+        "pkg:oci/svc?repository_url=localhost%3A5000%2Fteam%2Fsvc&tag=1.0",
+        "pkg:docker/team/svc@1.0?repository_url=localhost%3A5000",
+    ]
     dockerfile = vex.product_identifiers(None, "Dockerfile")
     assert dockerfile[0].startswith("file://")
     assert vex.product_identifiers(None, None) == []
@@ -140,6 +183,10 @@ def test_cli_export_vex_writes_the_document(monkeypatch, tmp_path):
     assert_valid_openvex(document)
     assert [s["vulnerability"]["name"] for s in document["statements"]] == ["CVE-2024-5555"]
     assert document["statements"][0]["justification"] == "vulnerable_code_not_in_execute_path"
+    assert document["statements"][0]["products"] == [
+        {"@id": "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27"},
+        {"@id": "pkg:docker/nginx@1.27"},
+    ]
     schema = json.loads(OPENVEX_SCHEMA.read_text(encoding="utf-8"))
     jsonschema.validate(document, schema)
 

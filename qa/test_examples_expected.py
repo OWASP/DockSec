@@ -31,9 +31,9 @@ KNOWN_DRIFT = {"Dockerfile.node-insecure", "Dockerfile.java-insecure",
                "Dockerfile.python-insecure"}
 
 
-HADOLINT_DRIFT = {"Dockerfile.buildkit-secrets", "Dockerfile.golang-multistage",
-                  "Dockerfile.java-hardened", "Dockerfile.node-hardened",
-                  "Dockerfile.python-hardened"}
+HADOLINT_DRIFT = {"Dockerfile.ai-serving-hardened", "Dockerfile.buildkit-secrets",
+                  "Dockerfile.golang-multistage", "Dockerfile.java-hardened",
+                  "Dockerfile.node-hardened", "Dockerfile.python-hardened"}
 
 
 def _params():
