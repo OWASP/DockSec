@@ -394,7 +394,22 @@ def test_redacts_secret_eq_in_trailing_comment(line, expected, expected_count):
         ),
         (
             'ENV API_KEY="a\\" b TOKEN=x"',
-            f"ENV API_KEY={REDACTED} b TOKEN={REDACTED}",
+            f"ENV API_KEY={REDACTED}",
+            1,
+        ),
+        (
+            'ENV API_KEY="secret \\" header password=x tail"',
+            f"ENV API_KEY={REDACTED}",
+            1,
+        ),
+        (
+            'ENV APP_DIR="C:\\app\\\\" API_KEY="REAL_SECRET"',
+            f'ENV APP_DIR="C:\\app\\\\" API_KEY={REDACTED}',
+            1,
+        ),
+        (
+            'ENV API_KEY="foo\\" TOKEN="bar',
+            f"ENV API_KEY={REDACTED} TOKEN={REDACTED}",
             2,
         ),
     ],
@@ -422,6 +437,21 @@ def test_redacts_secret_after_trailing_backslash_in_quotes(
         (
             'ENV NOTE="oops API_KEY=hunter2',
             f'ENV NOTE="oops API_KEY={REDACTED}',
+            1,
+        ),
+        (
+            'ENV API_KEY="foo \\"REAL_SECRET',
+            f"ENV API_KEY={REDACTED}",
+            1,
+        ),
+        (
+            'ENV TOKEN="${TOKEN}',
+            'ENV TOKEN="${TOKEN}',
+            0,
+        ),
+        (
+            'ENV API_KEY="abc"x FOO=bar',
+            f"ENV API_KEY={REDACTED}x FOO=bar",
             1,
         ),
     ],

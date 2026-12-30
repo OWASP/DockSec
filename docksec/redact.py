@@ -57,12 +57,14 @@ _ASSIGN_EQ = re.compile(
     rf"(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)=(?P<val>{_QUOTED}|[^\s]+)"
 )
 # Fallback when a literal trailing backslash (e.g. "C:\app\") makes \" pair
-# across a subsequent KEY=" assignment.
+# across a subsequent KEY=" assignment, slicing right before that value's text.
 _ASSIGN_EQ_SIMPLE = re.compile(
     r"(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)=(?P<val>\"[^\"]*\"|'[^']*'|[^\s]+)"
 )
-_ESCAPED_QUOTE_WS = re.compile(r'(?<!\\)(?:\\\\)*\\"(?:\s+|[;|&])')
-_ASSIGN_KEY = re.compile(r"(?<![A-Za-z0-9_.-])(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)=")
+_REOPENED_ASSIGN_TAIL = re.compile(
+    r'(?<![A-Za-z0-9_.-])[A-Za-z_][A-Za-z0-9_.-]*="$'
+)
+_UNESCAPED_DQUOTE = re.compile(r'(?<!\\)(?:\\\\)*"')
 
 # YAML mapping style: KEY: value (compose dict-style environment). The key may
 # be quoted. In YAML, a "#" starts a comment only after whitespace and outside
@@ -260,42 +262,53 @@ def redact_content(content: str) -> Tuple[str, int]:
 
     content = _ENV_SPACE.sub(_sub_env_space, content)
 
-    def _swallows_secret_assign(val: str) -> bool:
-        if '\\"' not in val:
+    def _swallows_next_assign(text: str, m: re.Match) -> bool:
+        val = m.group("val")
+        if '\\"' not in val or not val.startswith('"'):
             return False
-        hit = _ESCAPED_QUOTE_WS.search(val)
-        return hit is not None and any(
-            _SECRET_KEY.search(k.group("key"))
-            for k in _ASSIGN_KEY.finditer(val, hit.end())
+        after = text[m.end() : m.end() + 1]
+        return (
+            bool(after)
+            and after not in " \t;|&,"
+            and _REOPENED_ASSIGN_TAIL.search(val) is not None
         )
+
+    def _is_unclosed_quote(text: str, val_start: int, val: str) -> bool:
+        if not val or val[0] not in ('"', "'"):
+            return False
+        if len(val) >= 2 and val[-1] == val[0]:
+            return False
+        rest = text[val_start + 1 :]
+        if val[0] == '"':
+            return _UNESCAPED_DQUOTE.search(rest) is None
+        return "'" not in rest
 
     def _sub_eq_in_line(text: str) -> str:
         nonlocal count
-        # Single cursor pass: if an escape-aware quote match swallows a later
-        # secret assignment (e.g. C:\app\" API_KEY=...), fall back to
+        # Single cursor pass: if an escape-aware quote match ends right inside
+        # a following KEY="..." (e.g. C:\app\" API_KEY="...), fall back to
         # _ASSIGN_EQ_SIMPLE for that match only so other escaped-quote secrets
         # on the same line keep their full redaction.
         parts = []
         pos = 0
         while m := _ASSIGN_EQ.search(text, pos):
             parts.append(text[pos : m.start()])
-            if _swallows_secret_assign(m.group("val")):
+            if _swallows_next_assign(text, m):
                 simple = _ASSIGN_EQ_SIMPLE.match(text, m.start())
                 if simple:
                     parts.append(_sub_eq(simple))
                     pos = simple.end()
                     continue
             val = m.group("val")
-            # Unclosed quote on a secret key (e.g. ENV API_KEY="hunter2 rest):
-            # mask to end of line instead of stopping at the first space.
-            if (
-                val
-                and val[0] in ('"', "'")
-                and (len(val) == 1 or val[-1] != val[0])
-                and _SECRET_KEY.search(m.group("key"))
+            val_start = m.start("val")
+            if _is_unclosed_quote(text, val_start, val) and _SECRET_KEY.search(
+                m.group("key")
             ):
-                count += 1
-                parts.append(f"{m.group('key')}={REDACTED}")
+                if not _is_placeholder(text[val_start:]):
+                    count += 1
+                    parts.append(f"{m.group('key')}={REDACTED}")
+                else:
+                    parts.append(text[m.start() :])
                 pos = len(text)
                 break
             parts.append(_sub_eq(m))
