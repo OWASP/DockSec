@@ -47,6 +47,11 @@ All notable changes to DockSec are documented in this file.
   `Fix Now` findings, then severity. The limit, the scanner findings, the
   security score and exit codes are unchanged. `PROMPT_VERSION` is now 5. (#522)
 
+- **Fix commands no longer name a pre-release when a stable fix exists.** For
+  `4.19.2, 5.0.0-beta.3` the fix plan chose the beta, and it also ranked
+  `5.0.0-beta.3` above `5.0.0`, so a finding that needs `5.0.0` stayed open but
+  was counted as resolved. (#595)
+
 - **The AI pass is now told when a service's ports, environment keys or volumes
   are left out.** The Compose summary lists at most 6 ports, 10 environment keys
   and 4 volumes per service, and cut the rest without a note. (#531)
