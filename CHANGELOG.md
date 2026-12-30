@@ -88,6 +88,11 @@ All notable changes to DockSec are documented in this file.
   directive, so `user: root` and `user: "0:0"` passed while a missing
   directive was flagged. (#579)
 
+- **`--fix` no longer overwrites an earlier backup.** A second run replaced the
+  original in `Dockerfile.bak` with the version the first run had edited, and
+  also replaced a `Dockerfile.bak` the user had made. When the name is taken,
+  the backup is now `Dockerfile.bak.1`, then `.bak.2`. (#651)
+
 - **A Compose scan now finds the Docker socket however its path is written.** A
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
   socket, but neither the rule nor the exploit chain reported it. (#562)
