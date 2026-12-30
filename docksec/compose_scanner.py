@@ -355,8 +355,9 @@ class ComposeScanner:
 
         Handles short syntax ("8080", "8080:80", "127.0.0.1:8080:80", with
         optional /protocol suffix) and long syntax dicts. host_ip is None when
-        the entry binds all interfaces; published_port is None when it cannot
-        be determined (e.g. port ranges).
+        the entry binds all interfaces; published_port is an int, an inclusive
+        (start, end) tuple for a port range ("5432-5433"), or None when it
+        cannot be determined.
         """
         host_ip = None
         published = None
@@ -373,8 +374,14 @@ class ComposeScanner:
             else:
                 # Bare container port: published to a host port on 0.0.0.0.
                 published = parts[0]
+        text = str(published)
+        port_range = re.fullmatch(r'([0-9]+)-([0-9]+)', text.strip())
         try:
-            published = int(str(published))
+            if port_range:
+                start, end = int(port_range[1]), int(port_range[2])
+                published = (start, end) if start <= end else None
+            else:
+                published = int(text)
         except (TypeError, ValueError):
             published = None
         return host_ip, published
@@ -389,7 +396,14 @@ class ComposeScanner:
             host_ip, published = self._parse_port_entry(port)
             if is_loopback_host(host_ip):
                 continue
-            if published in self.SENSITIVE_PORTS:
+            if isinstance(published, tuple):
+                # Compare each sensitive port with the bounds instead of
+                # expanding the range, so a huge range costs no more.
+                start, end = published
+                exposed = sorted(p for p in self.SENSITIVE_PORTS if start <= p <= end)
+            else:
+                exposed = [published] if published in self.SENSITIVE_PORTS else []
+            for published in exposed:
                 service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
                 self._add_finding(
                     "compose-port-bound-all-interfaces", Severity.HIGH, "Sensitive Port Bound to All Interfaces",
