@@ -17,6 +17,7 @@ the shapes these rules miss, and explaining impact in context. It is not load
 bearing for the detection itself.
 """
 
+import ipaddress
 import posixpath
 from typing import Dict, List, Optional, Tuple
 
@@ -57,6 +58,19 @@ CREDENTIAL_KEY_HINTS = ("password", "passwd", "secret", "token", "api_key",
 LOCAL_ADDRESSES = {"127.0.0.1", "localhost", "::1"}
 
 
+def is_loopback_host(host: object) -> bool:
+    """Return True if *host* is localhost or any IPv4/IPv6 loopback address (e.g. 127.0.0.2)."""
+    if not host:
+        return False
+    cleaned = str(host).strip().strip("[]").lower()
+    if cleaned == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
 def _parse_port(entry) -> tuple:
     """Return (host_ip, published_port) for a compose port entry."""
     if isinstance(entry, dict):
@@ -84,6 +98,9 @@ def _parse_port(entry) -> tuple:
 
 def _service_networks(config: Dict) -> List[str]:
     """Networks a service is attached to; the implicit default counts."""
+    network_mode = config.get("network_mode")
+    if isinstance(network_mode, str) and network_mode.strip():
+        return []
     networks = config.get("networks")
     if not networks:
         return ["default"]
@@ -182,7 +199,7 @@ def _is_internet_facing(config: Dict) -> bool:
         return True
     for entry in config.get("ports") or []:
         host_ip, _ = _parse_port(entry)
-        if host_ip is None or str(host_ip) not in LOCAL_ADDRESSES:
+        if not is_loopback_host(host_ip):
             return True
     return False
 
@@ -192,7 +209,14 @@ def _is_root_user(config: Dict) -> bool:
     user = config.get("user")
     if user is None:
         return True
-    return str(user).strip().lower() in ("", "0", "0:0", "root", "root:root")
+    # "user:group": the group does not change which user the process runs as.
+    name = str(user).split(":", 1)[0].strip().lower()
+    return name in ("", "0", "root")
+
+
+def _is_true(value) -> bool:
+    """Return True for the values Compose reads as true: true, yes, on and y, quoted or not."""
+    return str(value).lower() in ("true", "yes", "on", "y")
 
 
 def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
@@ -204,7 +228,7 @@ def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
         source = str(entry.get("source") or "").strip()
         if not source:
             return None
-        return source, bool(entry.get("read_only"))
+        return source, _is_true(entry.get("read_only"))
 
     text = str(entry).strip()
     if ":" not in text:
@@ -224,6 +248,13 @@ def _normalize_posix_path(path: str) -> str:
     """Normalize redundant slashes and dot segments while keeping POSIX roots."""
     collapsed = posixpath.normpath("/" + path.lstrip("/"))
     return "/" if collapsed == "//" else collapsed
+
+
+def _mounts_docker_socket(entry) -> bool:
+    """Return True if a volume entry names the Docker socket on either side."""
+    source, _ = _parse_volume(entry) or ("", False)
+    # Matching /run/docker.sock also covers /var/run/docker.sock, the same socket.
+    return "/run/docker.sock" in f"{entry} {_normalize_posix_path(source)}"
 
 
 def _is_sensitive_host_path(source: str) -> bool:
@@ -309,7 +340,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
         for entry in config.get("ports") or []:
             host_ip, port = _parse_port(entry)
             if port in SENSITIVE_SERVICE_PORTS:
-                bound_locally = host_ip and str(host_ip) in LOCAL_ADDRESSES
+                bound_locally = is_loopback_host(host_ip)
                 exposed_sensitive.append({
                     "port": port,
                     "service_type": SENSITIVE_SERVICE_PORTS[port],
@@ -323,14 +354,35 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "credentials": _plaintext_credentials(config) + url_credentials[name],
             "sensitive_ports": exposed_sensitive,
             "internet_facing": _is_internet_facing(config),
-            "privileged": bool(config.get("privileged")),
-            "socket_mounted": any(
-                "/run/docker.sock" in str(v) for v in volume_list
-            ),
+            "privileged": _is_true(config.get("privileged")),
+            "socket_mounted": any(_mounts_docker_socket(v) for v in volume_list),
             "sensitive_host_mounts": _sensitive_host_mounts(config),
             "root_user": _is_root_user(config),
             "mounts": _service_mounts(config),
         }
+
+    # network_mode "container:<name>" is intentionally left unresolved because
+    # external container namespaces aren't defined in the compose file.
+    def _resolve_networks(service_name: str, seen: set) -> set:
+        if service_name in seen or service_name not in view:
+            return set()
+        seen.add(service_name)
+        mode = view[service_name]["config"].get("network_mode")
+        if isinstance(mode, str):
+            stripped = mode.strip()
+            if stripped.startswith("service:"):
+                target = stripped.split(":", 1)[1].strip()
+                return _resolve_networks(target, seen)
+        return view[service_name]["networks"]
+
+    resolved_networks: Dict[str, set] = {}
+    for name, data in view.items():
+        mode = data["config"].get("network_mode")
+        if isinstance(mode, str) and mode.strip().startswith("service:"):
+            target = mode.strip().split(":", 1)[1].strip()
+            resolved_networks[name] = set(_resolve_networks(target, {name}))
+    for name, networks in resolved_networks.items():
+        view[name]["networks"] = networks
 
     chains: List[Dict] = []
 
@@ -445,6 +497,53 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 ["compose-sensitive-host-mount", exposure_finding],
                 f"'{name}' accepts connections from outside the host and {access_detail}",
                 fix,
+            ))
+
+    # Chain 6: lateral movement to a container escape. An internet-facing service
+    # shares a network with a service that is not exposed but can control the host.
+    for entry_name, entry in view.items():
+        if not entry["internet_facing"]:
+            continue
+        # Already covered by chain-exposed-escape-path.
+        if entry["privileged"] or entry["socket_mounted"]:
+            continue
+        for target_name, target in view.items():
+            if target_name == entry_name or target["internet_facing"]:
+                continue
+            if not (target["privileged"] or target["socket_mounted"]):
+                continue
+            # Published on localhost only: left out, as issue #293 asks.
+            if target["config"].get("ports"):
+                continue
+            shared = entry["networks"] & target["networks"]
+            if not shared:
+                continue
+
+            mechanism = (
+                "mounts the Docker socket" if target["socket_mounted"]
+                else "runs privileged"
+            )
+            escape_finding = (
+                "compose-docker-socket-mount" if target["socket_mounted"]
+                else "compose-privileged"
+            )
+            finding_ids = [escape_finding]
+            # That finding is only reported when no service sets networks.
+            if not any("networks" in s["config"] for s in view.values()):
+                finding_ids.append("compose-no-network-segmentation")
+            chains.append(_chain(
+                "chain-lateral-to-escape",
+                f"'{entry_name}' is internet-facing and can reach '{target_name}', "
+                f"which {mechanism}",
+                Severity.CRITICAL.value,
+                [entry_name, target_name],
+                finding_ids,
+                f"'{entry_name}' accepts connections from outside the host and shares "
+                f"network '{sorted(shared)[0]}' with '{target_name}', which {mechanism}. "
+                f"Compromising '{entry_name}' and then '{target_name}' leads to control "
+                f"of the host.",
+                f"Put '{target_name}' on its own network that '{entry_name}' does not "
+                f"join.",
             ))
 
     # Chain 3: lateral movement. An internet-facing service shares a network

@@ -184,6 +184,51 @@ services:
 
 
 @pytest.mark.parametrize(
+    ("port", "expected_ports"),
+    [
+        pytest.param('"5432:5432"', ["5432"], id="single"),
+        pytest.param('"5432-5433:5432-5433"', ["5432"], id="range-sensitive"),
+        pytest.param('"8000-8010:8000-8010"', [], id="range-non-sensitive"),
+        pytest.param('{target: 80, published: "5432-5433"}', ["5432"], id="long-range"),
+        pytest.param('"127.0.0.1:5432-5433:5432-5433"', [], id="loopback-range"),
+    ],
+)
+def test_port_rule_checks_published_port_ranges(tmp_path, port, expected_ports):
+    """A sensitive port inside a published range is flagged too (#617)."""
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f"services:\n  db:\n    image: postgres:16\n    ports:\n      - {port}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    flagged = [
+        f["Subject"] for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-port-bound-all-interfaces"
+    ]
+    assert flagged == expected_ports
+
+
+@pytest.mark.parametrize(
+    ("port", "expected_finding"),
+    [
+        ("127.0.0.2:5432:5432", False),
+        ("[0:0:0:0:0:0:0:1]:5432:5432", False),
+        ({"target": 5432, "published": 5432, "host_ip": "127.0.0.2"}, False),
+        ("[::]:5432:5432", True),
+        ("128.0.0.1:5432:5432", True),
+        ("999.999.999.999:5432:5432", True),
+    ],
+)
+def test_port_rule_loopback_addresses(tmp_path, port, expected_finding):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  db:\n    image: postgres:16\n    ports: {json.dumps([port])}\n")
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    rule_ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-port-bound-all-interfaces" in rule_ids) is expected_finding
+
+
+@pytest.mark.parametrize(
     ("setting", "expected_finding"),
     [
         ("cpus: 0.5", False),
@@ -222,6 +267,111 @@ def test_latest_or_untagged_image_handles_registry_port(
     assert scanner.parse() is True
     finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
     assert ("compose-latest-or-untagged-image" in finding_ids) is expected_finding
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "expected_finding"),
+    [
+        (
+            "FROM alpine:3.20\nUSER app\nCMD [\"sleep\", \"infinity\"]\n",
+            False,
+        ),
+        (
+            "FROM alpine:3.20\nUSER root\nCMD [\"sleep\", \"infinity\"]\n",
+            True,
+        ),
+        (
+            "FROM alpine:3.20\nCMD [\"sleep\", \"infinity\"]\n",
+            True,
+        ),
+        (
+            "FROM alpine:3.20 AS build\nUSER app\n"
+            "FROM alpine:3.20\nCMD [\"sleep\", \"infinity\"]\n",
+            True,
+        ),
+        (
+            "FROM alpine:3.20 AS build\nUSER root\n"
+            "FROM alpine:3.20\nUSER 1000:1000\nCMD [\"sleep\", \"infinity\"]\n",
+            False,
+        ),
+    ],
+)
+def test_compose_non_root_user_checks_build_dockerfile(
+    tmp_path, dockerfile, expected_finding
+):
+    (tmp_path / "Dockerfile").write_text(dockerfile)
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    build: .\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert ("compose-no-non-root-user" in finding_ids) is expected_finding
+
+
+def test_compose_non_root_user_checks_build_dict_dockerfile(tmp_path):
+    (tmp_path / "Dockerfile.app").write_text(
+        "FROM alpine:3.20\nUSER app\nCMD [\"sleep\", \"infinity\"]\n"
+    )
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    build:\n"
+        "      context: .\n"
+        "      dockerfile: Dockerfile.app\n"
+    )
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-no-non-root-user" not in finding_ids
+
+
+@pytest.mark.parametrize(
+    "build_yaml",
+    [
+        "build: https://example.com/repo.git\n",
+        "build:\n      dockerfile_inline: \"FROM alpine:3.20\\nUSER app\\n\"\n",
+        "build: 42\n",
+        "build: .\n",
+    ],
+)
+def test_compose_non_root_user_ignores_unusable_build(tmp_path, build_yaml):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    " + build_yaml)
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-no-non-root-user" in finding_ids
+
+
+def test_compose_non_root_user_ignores_dynamic_user(tmp_path):
+    (tmp_path / "Dockerfile").write_text(
+        "FROM alpine:3.20\nUSER $APP_USER\nCMD [\"sleep\", \"infinity\"]\n"
+    )
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    build: .\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert "compose-no-non-root-user" in finding_ids
+
+
+def test_compose_non_root_user_ignores_unreadable_dockerfile(tmp_path, monkeypatch):
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.20\nUSER app\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n    build: .\n")
+
+    scanner = ComposeScanner(str(compose))
+
+    def raise_oserror(*args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr("builtins.open", raise_oserror)
+    assert scanner._dockerfile_sets_non_root_user({"build": "."}) is False
 
 
 def test_line_numbers(vulnerable_compose_file):
@@ -548,6 +698,11 @@ def _rule_ids(tmp_path, service_yaml):
     ("/var/run/docker.sock:/s", "compose-docker-socket-mount"),
     ("/run/docker.sock:/s", "compose-docker-socket-mount"),
     ("{type: bind, source: /run/docker.sock, target: /s}", "compose-docker-socket-mount"),
+    ("/var/run//docker.sock:/s", "compose-docker-socket-mount"),
+    ("/var/run/./docker.sock:/s", "compose-docker-socket-mount"),
+    ("/var/run/x/../docker.sock:/s", "compose-docker-socket-mount"),
+    ("{type: bind, source: /run//docker.sock, target: /s}", "compose-docker-socket-mount"),
+    ("'${XDG_RUNTIME_DIR}/docker.sock:/var/run/docker.sock'", "compose-docker-socket-mount"),
 ])
 def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
     """Only the short syntax was read, so the same mount could pass (#402)."""
@@ -578,7 +733,10 @@ def test_other_mounts_are_not_sensitive_host_mounts(tmp_path, volume):
     ("cap_add: [cap_net_admin]", "compose-dangerous-capabilities"),
     ("security_opt: ['seccomp:unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['seccomp=unconfined']", "compose-disabled-security-opt"),
-    ("security_opt: ['apparmor=unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['seccomp: unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['apparmor = unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['seccomp : unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['apparmor:unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['no-new-privileges:false']", "compose-no-new-privileges"),
     ("security_opt: ['no-new-privileges=false']", "compose-no-new-privileges"),
 ])
@@ -964,6 +1122,18 @@ def test_variable_defaults_in_boolean_and_host_network_settings(tmp_path):
     assert "compose-writable-root-fs" not in ids
 
 
+@pytest.mark.parametrize("value, is_true", [
+    ("true", True), ("'true'", True), ("TRUE", True), ("yes", True), ("'yes'", True),
+    ("on", True), ("y", True),
+    ("false", False), ("'false'", False), ("no", False), ("off", False), ("n", False),
+])
+def test_boolean_is_read_in_every_spelling(tmp_path, value, is_true):
+    """Compose reads yes, on and quoted values as booleans too."""
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', privileged: {value}, read_only: {value}}}")
+    assert ("compose-privileged" in ids) is is_true
+    assert ("compose-writable-root-fs" in ids) is not is_true
+
+
 def test_bare_variable_is_left_as_written(tmp_path):
     compose = tmp_path / "docker-compose.yml"
     compose.write_text(
@@ -1047,3 +1217,52 @@ def test_variable_default_image_is_scanned(tmp_path, mocker):
 
     assert results["failed_services"] == []
     assert scanner_class.call_args.kwargs["image_name"] == "postgres:16"
+
+
+@pytest.mark.parametrize(
+    "healthcheck, expected_finding",
+    [
+        ("", True),
+        ("    healthcheck:\n      disable: true\n", True),
+        ('    healthcheck:\n      test: ["NONE"]\n', True),
+        (
+            '    healthcheck:\n      test: ["CMD", "curl", "-f", "http://localhost"]\n',
+            False,
+        ),
+    ],
+)
+def test_missing_healthcheck_flags_inactive_healthchecks(
+    tmp_path, healthcheck, expected_finding
+):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    image: nginx:1.27\n"
+        f"{healthcheck}"
+    )
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+
+    finding_ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-missing-healthcheck" in finding_ids) is expected_finding
+
+
+@pytest.mark.parametrize("user", [
+    "root", "'0'", "'0:0'", "'0:1000'", "'root:staff'", "0", "''",
+    "'${APP_USER:-root}'", "'${APP_UID:-0}'",
+])
+def test_explicit_root_user_is_reported(tmp_path, user):
+    """Only a missing user was reported, so user: root passed (#579)."""
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', user: {user}}}")
+    assert "compose-no-non-root-user" in ids
+
+
+@pytest.mark.parametrize("user", [
+    "'1000'", "'1000:1000'", "'1000:0'", "app", "'app:staff'",
+    "'${APP_USER}'", "'${APP_USER:-app}'",
+])
+def test_non_root_user_is_not_reported(tmp_path, user):
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', user: {user}}}")
+    assert "compose-no-non-root-user" not in ids

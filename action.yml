@@ -7,7 +7,7 @@ branding:
 
 inputs:
   dockerfile:
-    description: 'Path to the Dockerfile to analyze'
+    description: 'Path to the Dockerfile to analyze. Not used with compose or image_only.'
     required: false
     default: 'Dockerfile'
   image:
