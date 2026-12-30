@@ -51,22 +51,31 @@ count as new:
   secret in `ENV`
 - in a compose file, another capability, host mount, published port, secret
   variable or disabled security option in the same service
+- for `-i` image verification, an `image-unexpected-signer` finding on a
+  different tag or digest (the tag or digest stays in the fingerprint so a newly
+  introduced tag signed by an unexpected identity still fails the gate)
 
-Two things are not new: another copy of an accepted package with the same CVE,
-and a match that replaces an accepted one of the same rule in a Dockerfile, such
-as one secret in `ENV` instead of another.
+Not counted as new: another copy of an accepted package with the same CVE, a
+match that replaces an accepted one of the same rule in a Dockerfile (such as
+one secret in `ENV` instead of another), and a different tag or digest of a
+repository already baselined for `image-unsigned` (up to the accepted count, so
+per-build CI tags such as `ghcr.io/org/api:42` to `ghcr.io/org/api:43` do not
+break the ratchet). For `FROM` lines in a Dockerfile, image signature findings
+are identified by the Dockerfile path and base image repository.
 
 A baseline file from an older DockSec version (`"version": 2`, or no version)
 does not hold this information. It still works as before, and DockSec asks you to
 save it again. Review the findings first, because saving accepts everything the
 scan finds.
 
-Existing `"version": 3` baselines that recorded image signature findings with a
-tag or digest (for example `ghcr.io/org/api:42`) are normalized on load to the
-current format (`"version": 4`) so tag updates do not break CI. A higher
-severity is still reported, but entries for several tags of one image now
-accept that many findings for the image, whatever their tags. When loading
-rewrites an entry, DockSec asks you to review the findings and save the file
+Existing `"version": 3` baselines that recorded `image-unsigned` findings with a
+tag or digest (for example `ghcr.io/org/api:42`) or unprefixed relative
+Dockerfile paths on image signature entries (for example `Dockerfile`) are
+normalized in memory on load to match `"version": 4`, without rewriting the file
+on disk. A higher severity is still reported, and entries for several tags of
+one unsigned repository accept that many findings for any tag or digest of it;
+`image-unexpected-signer` entries keep their tag or digest intact. When loading
+normalizes an entry, DockSec asks you to review the findings and save the file
 again with `--update-baseline`.
 
 Dockerfile paths are stored relative to the baseline file, so a committed

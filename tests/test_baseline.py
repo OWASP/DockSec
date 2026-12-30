@@ -580,6 +580,25 @@ class TestProvenanceBaseline(unittest.TestCase):
         self.assertEqual(baseline.fingerprint(first), "CVE-2026-0001|app:1|app")
         self.assertNotEqual(baseline.fingerprint(first), baseline.fingerprint(second))
 
+    def test_wrong_signer_bare_image_keeps_tag_and_digest_distinct(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "baseline.json")
+            first = {
+                "VulnerabilityID": "image-unexpected-signer",
+                "Target": "ghcr.io/acme/api:42",
+                "PkgName": "ghcr.io/acme/api",
+                "Severity": "HIGH",
+            }
+            baseline.save_baseline(path, {"json_data": [first]})
+            loaded = baseline.load_baseline(path)
+            self.assertEqual(baseline.new_findings({"json_data": [first]}, loaded), [])
+            other_tag = {**first, "Target": "ghcr.io/acme/api:43"}
+            other_digest = {**first, "Target": "ghcr.io/acme/api@sha256:ab12"}
+            self.assertEqual(
+                baseline.new_findings({"json_data": [other_tag, other_digest]}, loaded),
+                [other_tag, other_digest],
+            )
+
     def test_old_v3_provenance_entry_with_tag_matches_after_upgrade(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "baseline.json")
@@ -598,7 +617,10 @@ class TestProvenanceBaseline(unittest.TestCase):
             with patch("docksec.baseline.ui.info") as info:
                 loaded = baseline.load_baseline(path)
             info.assert_called_once()
-            self.assertIn("--update-baseline", info.call_args[0][0])
+            message = info.call_args[0][0]
+            self.assertIn("--update-baseline", message)
+            self.assertIn("in memory", message)
+            self.assertIn("file on disk is unchanged", message)
             findings = [
                 {
                     "VulnerabilityID": "image-unsigned",
@@ -608,7 +630,7 @@ class TestProvenanceBaseline(unittest.TestCase):
                 },
                 {
                     "VulnerabilityID": "image-unexpected-signer",
-                    "Target": "ghcr.io/acme/web:99",
+                    "Target": "ghcr.io/acme/web@sha256:ab12",
                     "PkgName": "ghcr.io/acme/web",
                     "Severity": "HIGH",
                 },
@@ -621,9 +643,15 @@ class TestProvenanceBaseline(unittest.TestCase):
                 },
             ]
             self.assertEqual(baseline.new_findings({"json_data": findings}, loaded), [])
-            # Ensure tag updates also match the migrated entry.
+            # Ensure tag updates match migrated image-unsigned entries.
             findings[0] = {**findings[0], "Target": "ghcr.io/acme/api:43"}
             self.assertEqual(baseline.new_findings({"json_data": findings}, loaded), [])
+            # Ensure image-unexpected-signer keeps its tag/digest so a different tag is new.
+            new_signer_tag = {**findings[1], "Target": "ghcr.io/acme/web:99"}
+            self.assertEqual(
+                baseline.new_findings({"json_data": [new_signer_tag]}, loaded),
+                [new_signer_tag],
+            )
             # Ensure compose numeric subject was not stripped during load.
             other_port = {**findings[2], "Subject": "6379"}
             self.assertEqual(
@@ -633,13 +661,13 @@ class TestProvenanceBaseline(unittest.TestCase):
 
     def test_dockerfile_targeted_provenance_entries_are_left_untouched_on_load(self):
         """A provenance finding tied to a Dockerfile line has the Dockerfile path
-        as Target. Loading an older file must not treat that path as a tag."""
+        as Target. Loading an older file must not treat a colon in that path as a tag."""
         for target, pkg in (
             ("./Dockerfile", "python"),
             ("./ci/Dockerfile", "ghcr.io/acme/api"),
-            # Paths that begin with the repository name.
-            ("app/Dockerfile", "app"),
             ("./app:1/Dockerfile", "app"),
+            ("/repo/app:1/Dockerfile", "app"),
+            ("/repo/dir:1/Dockerfile", "ghcr.io/acme/api"),
         ):
             for version in (2, 3):
                 with self.subTest(target=target, pkg=pkg, version=version), \
@@ -666,6 +694,141 @@ class TestProvenanceBaseline(unittest.TestCase):
                         "Line": 1,
                     }
                     self.assertEqual(baseline.new_findings({"json_data": [finding]}, loaded), [])
+
+    def test_v3_legacy_unprefixed_relative_dockerfile_targets_match_on_load(self):
+        """Older v3 baselines saved unprefixed relative Dockerfile paths (such as
+        Dockerfile or app:1/Dockerfile) before paths were resolved. Loading them
+        resolves the path against the baseline folder without stripping colons."""
+        from types import SimpleNamespace
+        from docksec import cli, provenance
+
+        fake_out = SimpleNamespace(
+            section=lambda *a, **k: None,
+            success=lambda *a, **k: None,
+            info=lambda *a, **k: None,
+            warn=lambda *a, **k: None,
+        )
+        cases = (
+            ("Dockerfile", "python:3.12", "python", provenance.UNSIGNED, "image-unsigned", "MEDIUM"),
+            ("ci/Dockerfile", "ghcr.io/acme/api:1", "ghcr.io/acme/api", provenance.UNEXPECTED, "image-unexpected-signer", "HIGH"),
+            ("app:1/Dockerfile", "app:2", "app", provenance.UNSIGNED, "image-unsigned", "MEDIUM"),
+        )
+        for rel_path, image, pkg, status, rule, severity in cases:
+            with self.subTest(rel_path=rel_path, rule=rule), tempfile.TemporaryDirectory() as d:
+                root = os.path.realpath(d)
+                dockerfile = os.path.join(root, rel_path)
+                os.makedirs(os.path.dirname(dockerfile), exist_ok=True)
+                with open(dockerfile, "w") as f:
+                    f.write(f"FROM {image}\n")
+                baseline_path = os.path.join(root, ".docksec-baseline.json")
+                original = {
+                    "version": 3,
+                    "fingerprints": [f"{rule}|{rel_path}|{pkg}|{severity}"],
+                }
+                with open(baseline_path, "w") as f:
+                    json.dump(original, f)
+
+                prev_cwd = os.getcwd()
+                try:
+                    os.chdir(root)
+                    with patch("docksec.baseline.ui.info") as info:
+                        loaded = baseline.load_baseline(baseline_path)
+                    info.assert_called_once()
+                    self.assertIn("--update-baseline", info.call_args[0][0])
+                    self.assertEqual(loaded, [f"{rule}|{dockerfile}|{pkg}|{severity}"])
+                    # Loading never rewrites the baseline file on disk.
+                    with open(baseline_path) as f:
+                        self.assertEqual(json.load(f), original)
+
+                    check = provenance.ImageCheck(image=image, status=status, line=1)
+                    args = SimpleNamespace(
+                        compose=None,
+                        image_only=False,
+                        dockerfile=rel_path,
+                        image=None,
+                        offline=True,
+                    )
+                    results = {"json_data": []}
+                    with patch("docksec.provenance.check_images", return_value=[check]):
+                        cli._verify_images(fake_out, args, [], results)
+                finally:
+                    os.chdir(prev_cwd)
+                self.assertEqual(baseline.new_findings(results, loaded), [])
+
+    def test_v3_legacy_dockerfile_target_with_baseline_in_subdirectory_and_symlink(self):
+        """Legacy unprefixed Dockerfile targets were relative to the scan CWD,
+        not the baseline directory, and symlinked Dockerfiles must canonicalize
+        to the same realpath produced by _verify_images."""
+        from types import SimpleNamespace
+        from docksec import cli, provenance
+
+        fake_out = SimpleNamespace(
+            section=lambda *a, **k: None,
+            success=lambda *a, **k: None,
+            info=lambda *a, **k: None,
+            warn=lambda *a, **k: None,
+        )
+        check = provenance.ImageCheck(
+            image="python:3.12", status=provenance.UNSIGNED, line=1
+        )
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.realpath(d)
+            docker_dir = os.path.join(root, "docker")
+            ci_dir = os.path.join(root, "ci")
+            os.makedirs(docker_dir)
+            os.makedirs(ci_dir)
+            real_df = os.path.join(docker_dir, "Dockerfile")
+            with open(real_df, "w") as f:
+                f.write("FROM python:3.12\n")
+            link_df = os.path.join(root, "Dockerfile")
+            os.symlink(real_df, link_df)
+
+            # Case 1: unprefixed "Dockerfile" stored in ci/baseline.json.
+            sub_baseline = os.path.join(ci_dir, "baseline.json")
+            with open(sub_baseline, "w") as f:
+                json.dump(
+                    {
+                        "version": 3,
+                        "fingerprints": ["image-unsigned|Dockerfile|python|MEDIUM"],
+                    },
+                    f,
+                )
+            # Case 2: "./Dockerfile" symlink target stored in root baseline.
+            root_baseline = os.path.join(root, ".docksec-baseline.json")
+            with open(root_baseline, "w") as f:
+                json.dump(
+                    {
+                        "version": 3,
+                        "fingerprints": ["image-unsigned|./Dockerfile|python|MEDIUM"],
+                    },
+                    f,
+                )
+
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                args = SimpleNamespace(
+                    compose=None,
+                    image_only=False,
+                    dockerfile="Dockerfile",
+                    image=None,
+                    offline=True,
+                )
+                results = {"json_data": []}
+                with patch("docksec.provenance.check_images", return_value=[check]):
+                    cli._verify_images(fake_out, args, [], results)
+
+                for bpath in (sub_baseline, root_baseline):
+                    with self.subTest(baseline=bpath):
+                        with patch("docksec.baseline.ui.info") as info:
+                            loaded = baseline.load_baseline(bpath)
+                        info.assert_called_once()
+                        self.assertEqual(
+                            loaded, [f"image-unsigned|{real_df}|python|MEDIUM"]
+                        )
+                        self.assertEqual(baseline.new_findings(results, loaded), [])
+            finally:
+                os.chdir(prev_cwd)
 
     def test_v4_baseline_entries_are_not_rewritten_on_load(self):
         entry = "image-unsigned|ghcr.io/acme/api:42|ghcr.io/acme/api|MEDIUM"
@@ -696,7 +859,8 @@ class TestProvenanceBaseline(unittest.TestCase):
         info.assert_called_once()
         message = info.call_args[0][0]
         self.assertIn("--update-baseline", message)
-        self.assertIn("normalized without tags or digests", message)
+        self.assertIn("normalized in memory without tags or digests", message)
+        self.assertNotIn("accept that many findings", message)
         self.assertEqual(loaded, ["image-unsigned|ghcr.io/acme/api|ghcr.io/acme/api"])
 
         # Same repository with a new build tag passes the ratchet (parity with _IMAGE_TARGET).
@@ -847,6 +1011,73 @@ class TestProvenanceBaseline(unittest.TestCase):
                 baseline.new_findings({"json_data": [first, raised]}, loaded_two),
                 [raised],
             )
+
+    def test_verify_images_ignores_cached_dockerfile_path_from_another_file(self):
+        """Cached full-scan results can carry another Dockerfile's path when two
+        Dockerfiles share identical contents; provenance findings must still use
+        the current args.dockerfile path."""
+        from types import SimpleNamespace
+        from docksec import cli, provenance
+
+        check = provenance.ImageCheck(
+            image="python:3.12",
+            status=provenance.UNSIGNED,
+            line=1,
+        )
+        fake_out = SimpleNamespace(
+            section=lambda *a, **k: None,
+            success=lambda *a, **k: None,
+            info=lambda *a, **k: None,
+            warn=lambda *a, **k: None,
+        )
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.realpath(d)
+            api_dir = os.path.join(root, "api")
+            web_dir = os.path.join(root, "web")
+            os.makedirs(api_dir)
+            os.makedirs(web_dir)
+            api_df = os.path.join(api_dir, "Dockerfile")
+            web_df = os.path.join(web_dir, "Dockerfile")
+            for df in (api_df, web_df):
+                with open(df, "w") as f:
+                    f.write("FROM python:3.12\n")
+            baseline_path = os.path.join(root, ".docksec-baseline.json")
+
+            # Baseline api/Dockerfile.
+            api_args = SimpleNamespace(
+                compose=None,
+                image_only=False,
+                dockerfile="api/Dockerfile",
+                image=None,
+                offline=True,
+            )
+            web_args = SimpleNamespace(
+                compose=None,
+                image_only=False,
+                dockerfile="web/Dockerfile",
+                image=None,
+                offline=True,
+            )
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                api_results = {"json_data": [], "dockerfile_path": api_df}
+                with patch("docksec.provenance.check_images", return_value=[check]):
+                    cli._verify_images(fake_out, api_args, [], api_results)
+                baseline.save_baseline(baseline_path, api_results)
+
+                # Simulate cached results still pointing at api_df while scanning web/Dockerfile.
+                web_results = {"json_data": [], "dockerfile_path": api_df}
+                with patch("docksec.provenance.check_images", return_value=[check]):
+                    cli._verify_images(fake_out, web_args, [], web_results)
+                self.assertEqual(web_results["json_data"][0]["Target"], web_df)
+                loaded = baseline.load_baseline(baseline_path)
+                self.assertEqual(
+                    baseline.new_findings(web_results, loaded),
+                    web_results["json_data"],
+                )
+            finally:
+                os.chdir(prev_cwd)
 
     def test_verify_images_falls_back_to_realpath_when_dockerfile_path_missing(self):
         from types import SimpleNamespace
