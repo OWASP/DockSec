@@ -31,6 +31,11 @@ All notable changes to DockSec are documented in this file.
   and in the AI context. Scores can change for these files, so `score_version`
   is now 9. (#608)
 
+- **An explicit root user in a Compose file is now reported.** The
+  `compose-no-non-root-user` rule only fired when a service had no `user:`
+  directive, so `user: root` and `user: "0:0"` passed while a missing
+  directive was flagged. (#579)
+
 - **A Compose scan now finds the Docker socket however its path is written.** A
   mount of `/var/run//docker.sock` or `/var/run/./docker.sock` is the same
   socket, but neither the rule nor the exploit chain reported it. (#562)
