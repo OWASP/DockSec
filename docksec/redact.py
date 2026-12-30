@@ -270,6 +270,7 @@ def redact_content(content: str) -> Tuple[str, int]:
         )
 
     def _sub_eq_in_line(text: str) -> str:
+        nonlocal count
         # Single cursor pass: if an escape-aware quote match swallows a later
         # secret assignment (e.g. C:\app\" API_KEY=...), fall back to
         # _ASSIGN_EQ_SIMPLE for that match only so other escaped-quote secrets
@@ -284,6 +285,19 @@ def redact_content(content: str) -> Tuple[str, int]:
                     parts.append(_sub_eq(simple))
                     pos = simple.end()
                     continue
+            val = m.group("val")
+            # Unclosed quote on a secret key (e.g. ENV API_KEY="hunter2 rest):
+            # mask to end of line instead of stopping at the first space.
+            if (
+                val
+                and val[0] in ('"', "'")
+                and (len(val) == 1 or val[-1] != val[0])
+                and _SECRET_KEY.search(m.group("key"))
+            ):
+                count += 1
+                parts.append(f"{m.group('key')}={REDACTED}")
+                pos = len(text)
+                break
             parts.append(_sub_eq(m))
             pos = m.end()
         parts.append(text[pos:])

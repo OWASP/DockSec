@@ -327,6 +327,16 @@ def test_redacts_escaped_quotes_in_eq_assignment(line, expected):
             f"      - DB_PASSWORD={REDACTED} # backup_password={REDACTED}",
             2,
         ),
+        (
+            "      password: ${X} # old_password=hunter2",
+            f"      password: ${{X}} # old_password={REDACTED}",
+            1,
+        ),
+        (
+            "      - API_TOKEN=${API_TOKEN} # old_password=hunter2",
+            f"      - API_TOKEN=${{API_TOKEN}} # old_password={REDACTED}",
+            1,
+        ),
     ],
 )
 def test_redacts_secret_eq_in_trailing_comment(line, expected, expected_count):
@@ -377,10 +387,45 @@ def test_redacts_secret_eq_in_trailing_comment(line, expected, expected_count):
             f'ENV APP_DIR="C:\\app\\";API_KEY={REDACTED}',
             1,
         ),
+        (
+            r'ENV API_KEY="a \"b TOKEN=x\" c"',
+            f"ENV API_KEY={REDACTED}",
+            1,
+        ),
+        (
+            'ENV API_KEY="a\\" b TOKEN=x"',
+            f"ENV API_KEY={REDACTED} b TOKEN={REDACTED}",
+            2,
+        ),
     ],
 )
 def test_redacts_secret_after_trailing_backslash_in_quotes(
     line, expected, expected_count
 ):
     """A literal trailing backslash before a closing quote must not hide the next secret."""
+    assert redact_content(f"{line}\n") == (f"{expected}\n", expected_count)
+
+
+@pytest.mark.parametrize(
+    "line, expected, expected_count",
+    [
+        (
+            'ENV API_KEY="hunter2 rest',
+            f"ENV API_KEY={REDACTED}",
+            1,
+        ),
+        (
+            "ENV API_KEY='hunter2 rest",
+            f"ENV API_KEY={REDACTED}",
+            1,
+        ),
+        (
+            'ENV NOTE="oops API_KEY=hunter2',
+            f'ENV NOTE="oops API_KEY={REDACTED}',
+            1,
+        ),
+    ],
+)
+def test_redacts_unclosed_quote_eq_assignment(line, expected, expected_count):
+    """An unclosed quote on a secret KEY=value masks through end of line."""
     assert redact_content(f"{line}\n") == (f"{expected}\n", expected_count)
