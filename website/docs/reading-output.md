@@ -63,6 +63,11 @@ assigned an optimistic tier - missing data is not evidence of low risk.
 `--no-kev` turns the KEV lookup off; `--offline` uses the cached KEV feed
 only, and if no cached copy exists the gap is recorded in Coverage.
 
+The AI pass is sent at most 40 package vulnerabilities. KEV findings are
+chosen first, then other `Fix Now` findings, then the rest by severity. This
+changes what the model reads, and so what it may say. It does not change the
+scanner findings, the score or the exit code.
+
 ## Unrated findings
 
 Some vulnerabilities have no severity rating yet, usually because they are new.
