@@ -402,7 +402,7 @@ class ComposeScanner:
         Docker accepts both ``seccomp:unconfined`` and ``seccomp=unconfined``.
         """
         name, _, value = str(opt).strip().lower().replace('=', ':', 1).partition(':')
-        return name, value
+        return name.strip(), value.strip()
 
     def _check_disabled_security_opt(self, service: str, config: dict, default_line: int):
         sec_opt = config.get('security_opt', [])
