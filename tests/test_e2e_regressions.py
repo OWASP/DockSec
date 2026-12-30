@@ -86,6 +86,24 @@ class TestEntrypointForwardsArguments(unittest.TestCase):
         result = self._run([], env={"INPUT_DOCKERFILE": "Dockerfile", "INPUT_SCAN_ONLY": "true"})
         self.assertIn("ARGS: Dockerfile --scan-only", result.stdout)
 
+    def test_default_dockerfile_input_is_dropped_for_a_compose_scan(self):
+        """action.yml always sets INPUT_DOCKERFILE, and the CLI rejects a missing file."""
+        result = self._run([], env={"INPUT_DOCKERFILE": "Dockerfile",
+                                    "INPUT_COMPOSE": "docker-compose.yml",
+                                    "INPUT_SCAN_ONLY": "true"})
+        self.assertIn("ARGS: -c docker-compose.yml --scan-only\n", result.stdout)
+
+    def test_default_dockerfile_input_is_dropped_for_an_image_only_scan(self):
+        result = self._run([], env={"INPUT_DOCKERFILE": "Dockerfile", "INPUT_IMAGE": "app:1",
+                                    "INPUT_IMAGE_ONLY": "true"})
+        self.assertIn("ARGS: -i app:1 --image-only\n", result.stdout)
+
+    def test_dockerfile_input_is_kept_when_an_image_is_scanned_too(self):
+        """These are the inputs the runner sends: image_only is "false", not empty."""
+        result = self._run([], env={"INPUT_DOCKERFILE": "Dockerfile", "INPUT_IMAGE": "app:1",
+                                    "INPUT_COMPOSE": "", "INPUT_IMAGE_ONLY": "false"})
+        self.assertIn("ARGS: Dockerfile -i app:1\n", result.stdout)
+
     def test_action_inputs_and_cli_arguments_combine(self):
         result = self._run(["--no-color"], env={"INPUT_DOCKERFILE": "Dockerfile"})
         self.assertIn("ARGS: Dockerfile --no-color", result.stdout)

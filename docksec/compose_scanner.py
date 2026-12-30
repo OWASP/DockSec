@@ -10,6 +10,8 @@ except ImportError:
 
 from docksec.chains import (
     SENSITIVE_SERVICE_PORTS,
+    _is_root_user,
+    _is_true,
     _mounts_docker_socket,
     _normalize_posix_path,
     _parse_volume,
@@ -239,7 +241,7 @@ class ComposeScanner:
                 )
 
     def _check_privileged(self, service: str, config: dict, default_line: int):
-        if config.get('privileged') is True:
+        if _is_true(config.get('privileged')):
             self._add_finding(
                 "compose-privileged", Severity.CRITICAL, "Privileged Container",
                 "privileged: true on a service.",
@@ -381,10 +383,11 @@ class ComposeScanner:
         ports = config.get('ports', [])
         if not isinstance(ports, list):
             return
-        local_ips = {'127.0.0.1', 'localhost', '::1'}
+        from docksec.chains import is_loopback_host
+
         for port in ports:
             host_ip, published = self._parse_port_entry(port)
-            if host_ip and str(host_ip).strip('[]') in local_ips:
+            if is_loopback_host(host_ip):
                 continue
             if published in self.SENSITIVE_PORTS:
                 service_type = SENSITIVE_SERVICE_PORTS.get(published, "sensitive service")
@@ -419,13 +422,83 @@ class ComposeScanner:
                 )
 
     def _check_no_non_root_user(self, service: str, config: dict, default_line: int):
-        if 'user' not in config:
-            self._add_finding(
-                "compose-no-non-root-user", Severity.MEDIUM, "No Non-Root User",
-                "A service has no user directive and the image likely runs as root.",
-                "Set a non-root user.",
-                service, default_line
+        # An explicit root user is worse than a missing one: the missing case
+        # may still run as the non-root user the image sets, the explicit one
+        # cannot. _is_root_user reads both the same way the chains do, so
+        # "0:1000" and "root:staff" count as root and "1000:0" does not.
+        if not _is_root_user(config):
+            return
+        if 'user' not in config and self._dockerfile_sets_non_root_user(config):
+            return
+        if 'user' in config:
+            description = "A service sets user to root, so it runs as root."
+        else:
+            description = (
+                "A service has no user directive and the image likely "
+                "runs as root."
             )
+        self._add_finding(
+            "compose-no-non-root-user", Severity.MEDIUM, "No Non-Root User",
+            description,
+            "Set a non-root user.",
+            service, default_line
+        )
+
+    def _build_dockerfile_path(self, config: dict) -> Optional[str]:
+        """Return the local Dockerfile for a service's ``build:``, if any."""
+
+        build = config.get('build')
+        if not build or not _expects_local_dockerfile(build):
+            return None
+        if isinstance(build, str):
+            context, dockerfile = build, 'Dockerfile'
+        elif isinstance(build, dict):
+            context = build.get('context', '.')
+            dockerfile = build.get('dockerfile', 'Dockerfile')
+        else:
+            return None
+
+        path = os.path.expanduser(os.path.join(context, dockerfile))
+        candidates = (
+            os.path.join(os.path.dirname(self.compose_path), path),
+            path,
+        )
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+        return None
+
+    def _dockerfile_sets_non_root_user(self, config: dict) -> bool:
+        """Whether the local Dockerfile's final stage ends with a non-root USER."""
+
+        dockerfile_path = self._build_dockerfile_path(config)
+        if not dockerfile_path:
+            return False
+        try:
+            with open(dockerfile_path, 'r', encoding='utf-8', errors='replace') as f:
+                lines = f.readlines()
+        except OSError:
+            return False
+
+        final_user = None
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line or line.startswith('#'):
+                continue
+            parts = line.split(None, 1)
+            instruction = parts[0].upper()
+            if instruction == 'FROM':
+                # Only the final build stage determines the image user.
+                final_user = None
+            elif instruction == 'USER' and len(parts) > 1:
+                final_user = parts[1].strip().split()[0]
+
+        if not final_user:
+            return False
+        principal = final_user.split(':', 1)[0].strip().strip('"\'').lower()
+        if not principal or principal in ('root', '0') or principal.startswith('$'):
+            return False
+        return True
 
     def _check_latest_or_untagged_image(self, service: str, config: dict, default_line: int):
         image = config.get('image', '')
@@ -464,7 +537,7 @@ class ComposeScanner:
             )
 
     def _check_writable_root_fs(self, service: str, config: dict, default_line: int):
-        if config.get('read_only') is not True:
+        if not _is_true(config.get('read_only')):
             self._add_finding(
                 "compose-writable-root-fs", Severity.LOW, "Writable Root Filesystem",
                 "no read_only: true on a service that does not need a writable root.",
@@ -496,7 +569,7 @@ class ComposeScanner:
             )
 
     def _check_missing_healthcheck(self, service: str, config: dict, default_line: int):
-        if 'healthcheck' not in config:
+        if not _service_defines_healthcheck(config):
             self._add_finding(
                 "compose-missing-healthcheck", Severity.LOW, "Missing Healthcheck",
                 "A long-running service has no healthcheck.",
@@ -522,19 +595,10 @@ class ComposeScanner:
         return [str(path) for path in paths if path]
 
 
-def _is_healthcheck_disabled(disable: object) -> bool:
-    """Interpret Compose healthcheck.disable booleans and string literals."""
-    if isinstance(disable, bool):
-        return disable
-    if isinstance(disable, str):
-        return disable.strip().lower() in {"true", "yes", "1", "on"}
-    return bool(disable)
-
-
 def _service_defines_healthcheck(config: dict) -> bool:
     """Return True when a compose service configures an active healthcheck."""
     hc = config.get('healthcheck')
-    if not isinstance(hc, dict) or not hc or _is_healthcheck_disabled(hc.get('disable')):
+    if not isinstance(hc, dict) or not hc or _is_true(hc.get('disable')):
         return False
     test = hc.get('test')
     if isinstance(test, str):

@@ -36,6 +36,9 @@ logger = get_custom_logger(__name__)
 #   7: empty/comment-only Dockerfiles receive a HIGH finding
 #   8: every Dockerfile finding lowers the Dockerfile axis, instead of one
 #      deduction for all of them together
+#   9: privileged and read_only are read in every spelling Compose accepts, so
+#      privileged: yes lowers the configuration score and read_only: "true"
+#      no longer does
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -43,7 +46,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 8
+SCORE_VERSION = 9
 
 
 class SecurityScoreCalculator:

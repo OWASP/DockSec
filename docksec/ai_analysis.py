@@ -30,6 +30,7 @@ import json
 import os
 from typing import Dict, List, Optional, Tuple
 
+from docksec.chains import _is_true
 from docksec.completeness import DETECTION
 from docksec.enums import Severity
 from docksec.epss import FIX_NOW
@@ -261,7 +262,7 @@ def _format_compose_topology(compose_data: Optional[Dict]) -> str:
             omitted = len(config["volumes"]) - 4
             if omitted > 0:
                 attributes.append(f"... and {omitted} more volumes not listed")
-        if config.get("privileged"):
+        if _is_true(config.get("privileged")):
             attributes.append("privileged=true")
         if config.get("network_mode"):
             attributes.append(f"network_mode={config['network_mode']}")
