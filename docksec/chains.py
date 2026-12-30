@@ -17,6 +17,7 @@ the shapes these rules miss, and explaining impact in context. It is not load
 bearing for the detection itself.
 """
 
+import ipaddress
 import posixpath
 from typing import Dict, List, Optional, Tuple
 
@@ -53,8 +54,6 @@ UNAUTHENTICATED_SERVICE_PORTS = {6006, 7860, 8265, 8888, 11434}
 # Environment keys that name a credential rather than a path to one.
 CREDENTIAL_KEY_HINTS = ("password", "passwd", "secret", "token", "api_key",
                         "apikey", "access_key", "private_key", "auth")
-
-import ipaddress
 
 LOCAL_ADDRESSES = {"127.0.0.1", "localhost", "::1"}
 
