@@ -94,6 +94,15 @@ All notable changes to DockSec are documented in this file.
   `apt-get install tar=6.2.1`, and the plan claimed that it fixed both. Each
   package manager now gets its own command. (#503)
 
+- **OpenVEX exports now emit spec-compliant `pkg:oci` and `pkg:docker` product
+  identifiers.** Digest-pinned images emit a single percent-encoded `pkg:oci`
+  purl with `repository_url`; images without a digest emit both `pkg:oci` (with
+  `repository_url` and optional `tag`) and `pkg:docker` (using `@` for tags,
+  omitting `library/` for official Docker Hub images). This changes the
+  exported product IDs for every image, so consumers matching waivers on the old
+  `pkg:docker/<ref>` or `pkg:oci/<ref>@<digest>` strings should update their
+  matching rules. (#501)
+
 - **Relative `ignore_file` and `baseline` paths in `.docksec.yml` are now read
   from the folder of the config file.** Before, a scan run from a subfolder did
   not find them, so waivers were skipped and `--update-baseline` wrote a second

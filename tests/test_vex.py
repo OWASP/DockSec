@@ -128,7 +128,7 @@ def test_product_identifiers_prefer_the_image_digest():
     ]
     assert vex.product_identifiers("nginx:1.27", None) == [
         "pkg:oci/nginx?repository_url=index.docker.io%2Flibrary%2Fnginx&tag=1.27",
-        "pkg:docker/library/nginx@1.27",
+        "pkg:docker/nginx@1.27",
     ]
     assert vex.product_identifiers("curlimages/curl:8.1.0", None) == [
         "pkg:oci/curl?repository_url=index.docker.io%2Fcurlimages%2Fcurl&tag=8.1.0",
@@ -141,6 +141,10 @@ def test_product_identifiers_prefer_the_image_digest():
     assert vex.product_identifiers("localhost:5000/team/svc", None) == [
         "pkg:oci/svc?repository_url=localhost%3A5000%2Fteam%2Fsvc",
         "pkg:docker/team/svc?repository_url=localhost%3A5000",
+    ]
+    assert vex.product_identifiers("localhost:5000/team/svc:1.0", None) == [
+        "pkg:oci/svc?repository_url=localhost%3A5000%2Fteam%2Fsvc&tag=1.0",
+        "pkg:docker/team/svc@1.0?repository_url=localhost%3A5000",
     ]
     dockerfile = vex.product_identifiers(None, "Dockerfile")
     assert dockerfile[0].startswith("file://")

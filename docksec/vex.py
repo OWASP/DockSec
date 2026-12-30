@@ -114,11 +114,17 @@ def product_identifiers(image: Optional[str] = None,
                 oci_purl += f"&tag={encoded_tag}"
             products.append(oci_purl)
 
+            # Per purl-spec docker examples, official Docker Hub images omit library/.
+            docker_path = (
+                encoded_name
+                if registry == "index.docker.io" and path.startswith("library/")
+                else encoded_path
+            )
             if tag:
                 encoded_tag = quote(tag, safe="")
-                docker_purl = f"pkg:docker/{encoded_path}@{encoded_tag}"
+                docker_purl = f"pkg:docker/{docker_path}@{encoded_tag}"
             else:
-                docker_purl = f"pkg:docker/{encoded_path}"
+                docker_purl = f"pkg:docker/{docker_path}"
             if registry != "index.docker.io":
                 docker_purl += f"?repository_url={quote(registry, safe='')}"
             products.append(docker_purl)
