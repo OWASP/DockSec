@@ -392,7 +392,6 @@ class DockerSecurityScanner:
             os.makedirs(self.RESULTS_DIR, exist_ok=True)
         except Exception as e:
             logger.error(f"Failed to create results directory {self.RESULTS_DIR}: {e}")
-            # Fallback is handled in config.py, but this is a safety check
         
         # Initialize output mode for console display
         self.compact_output = os.getenv("DOCKSEC_COMPACT_OUTPUT", "false").lower() == "true"
