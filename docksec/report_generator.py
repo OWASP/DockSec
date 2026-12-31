@@ -521,7 +521,7 @@ class ReportGenerator:
                 "KEVDueDate": "KEV Due Date",
             }
 
-            with open(output_file, "w", newline="") as csvfile:
+            with open(output_file, "w", newline="", encoding="utf-8") as csvfile:
                 writer = csv.DictWriter(
                     csvfile, fieldnames=list(header_mapping.values())
                 )
