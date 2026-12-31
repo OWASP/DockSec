@@ -750,6 +750,7 @@ def test_docker_socket_mount_emits_only_the_socket_rule(tmp_path):
     ("security_opt: ['apparmor = unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['seccomp : unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['apparmor:unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['systempaths=unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['no-new-privileges:false']", "compose-no-new-privileges"),
     ("security_opt: ['no-new-privileges=false']", "compose-no-new-privileges"),
 ])
