@@ -264,9 +264,22 @@ def _mounts_docker_socket(entry) -> bool:
         return False
 
     source, _ = parsed
-    normalized = _normalize_posix_path(source)
+    if source.rstrip("/") in (
+        "${XDG_RUNTIME_DIR}/docker.sock",
+        "~/.docker/run/docker.sock",
+    ):
+        return True
+    if not source.startswith("/"):
+        return False
 
-    return posixpath.basename(normalized) == "docker.sock"
+    normalized = _normalize_posix_path(source)
+    return (
+        normalized in (
+            "/var/run/docker.sock",
+            "/run/docker.sock",
+        )
+        or re.fullmatch(r"/run/user/\d+/docker\.sock", normalized) is not None
+    )
 
 
 def _is_sensitive_host_path(source: str) -> bool:
