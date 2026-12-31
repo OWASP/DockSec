@@ -79,7 +79,7 @@ class SecurityScoreCalculator:
         return self.get_score_breakdown(results)['overall']
 
     
-    def get_score_breakdown(self, results: Dict) -> Dict[str, float]:
+    def get_score_breakdown(self, results: Dict) -> Dict:
         """
         Get a detailed breakdown of the security score by category.
         

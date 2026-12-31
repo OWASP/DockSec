@@ -244,3 +244,52 @@ def test_cli_passes_the_gap_to_the_score(image, rating, clean_dockerfile, termin
         line for line in terminal.getvalue().splitlines() if "Security Score" in line
     )
     assert rating in score_line
+
+
+@pytest.mark.parametrize("policy, exit_code", [("warn", 0), ("fail", 3)])
+@pytest.mark.parametrize("as_json", [True, False])
+def test_whole_run_without_a_score(policy, exit_code, as_json, tmp_path, monkeypatch, capsys):
+    """Only Trivy and Docker are replaced, so every user of the score gets None."""
+    from unittest.mock import Mock
+
+    from docksec import cli, docker_scanner
+
+    scanner = docker_scanner.DockerSecurityScanner
+    monkeypatch.setattr(scanner, "_check_tools", lambda self: [])
+    monkeypatch.setattr(scanner, "scan_image", lambda self, severity: (False, None))
+    monkeypatch.setattr(scanner, "scan_image_json", lambda self, severity: (False, []))
+    monkeypatch.setattr(docker_scanner.subprocess, "run", Mock(return_value=Mock(returncode=0, stdout="")))
+    monkeypatch.setattr(completeness, "tool_versions", lambda: {})
+    # Put the shared console back after the run.
+    monkeypatch.setattr(output, "_console", None)
+    for key, value in list(output._state.items()):
+        monkeypatch.setitem(output._state, key, value)
+    monkeypatch.chdir(tmp_path)
+    argv = [
+        "docksec", "--image-only", "-i", "app:1", "--offline", "--no-config", "--no-cache",
+        "--fail-on", "low", "--incomplete-policy", policy, "--sarif",
+        "--format", "json,csv,pdf,html,markdown",
+        "--output-dir", str(tmp_path / "out"), "--audit-log", str(tmp_path / "audit.ndjson"),
+    ]
+    monkeypatch.setattr("sys.argv", argv + (["--json"] if as_json else []))
+
+    try:
+        cli.main()
+        code = 0
+    except SystemExit as stop:
+        code = stop.code or 0
+
+    assert code == exit_code
+    printed = capsys.readouterr().out
+    if as_json:
+        info = json.loads(printed)["scan_info"]
+        assert info["analysis_score"] is None
+        assert info["completeness"]["has_detection_gap"] is True
+    else:
+        assert "Security Score  N/A" in printed
+    record = json.loads((tmp_path / "audit.ndjson").read_text(encoding="utf-8"))
+    assert record["score"] is None
+    assert record["exit_code"] == exit_code
+    assert {path.suffix for path in (tmp_path / "out").iterdir()} >= {
+        ".json", ".csv", ".pdf", ".html", ".md", ".sarif",
+    }
