@@ -582,6 +582,9 @@ def test_detection_skips_quantity_token_knobs():
         "MAX_INPUT_TOKENS",
         "MAX_COMPLETION_TOKENS",
         "MAX_NEW_TOKENS",
+        "MAX_TOTAL_TOKENS",
+        "MAX_BATCH_PREFILL_TOKENS",
+        "MAX_BATCH_TOTAL_TOKENS",
         "CONTEXT_TOKENS",
         "TOKENS_PER_SECOND",
         "TOKENS_PER_MINUTE",
@@ -622,6 +625,11 @@ def test_detection_flags_auth_substring_keys():
         "AUTH",
         "access-key",
         "private-key",
+        "API_KEY1",
+        "ACCESS_KEY1",
+        "PRIVATE_KEY2",
+        "API_KEY_1",
+        "TOKEN1",
     ):
         assert is_secret_env_key(key), key
         assert is_redactable_env_key(key), key

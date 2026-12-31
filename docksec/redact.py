@@ -73,7 +73,8 @@ _NONSECRET_EXACT = frozenset({
     "tokens_per_second", "tokens_per_min", "tokens_per_minute",
     "tokens_per_hour", "tokens_per_request",
     "max_output_tokens", "max_input_tokens", "max_completion_tokens",
-    "max_new_tokens",
+    "max_new_tokens", "max_total_tokens",
+    "max_batch_prefill_tokens", "max_batch_total_tokens",
     "min_output_tokens", "min_input_tokens",
     "max_tokens_per_request", "max_tokens_per_minute", "max_tokens_per_second",
     "context_tokens", "completion_tokens",
@@ -147,11 +148,27 @@ def _segment_is_credential(part: str) -> bool:
     return False
 
 
+def _pair_segments(parts: list) -> list:
+    """Segments for pair lookup, with trailing digits stripped.
+
+    ``API_KEY1`` is then the same pair as ``API_KEY``. A segment that is only
+    digits (``API_KEY_1``) is left unchanged so the ``(api, key)`` pair still
+    sits on adjacent segments.
+    """
+    return [re.sub(r"\d+$", "", part) or part for part in parts]
+
+
+def _has_secret_segment_pair(parts: list) -> bool:
+    """True when two adjacent segments form a known credential pair."""
+    normalized = _pair_segments(parts)
+    return any(pair in _SECRET_SEGMENT_PAIRS for pair in zip(normalized, normalized[1:]))
+
+
 def _has_credential_segment(key: str) -> bool:
     parts = _segments(key)
     if not parts:
         return False
-    if any(pair in _SECRET_SEGMENT_PAIRS for pair in zip(parts, parts[1:])):
+    if _has_secret_segment_pair(parts):
         return True
     return any(_segment_is_credential(part) for part in parts)
 
@@ -192,7 +209,7 @@ def _is_nonsecret_token_knob(key: str) -> bool:
     parts = _segments(key_norm)
     if not parts:
         return False
-    if any(pair in _SECRET_SEGMENT_PAIRS for pair in zip(parts, parts[1:])):
+    if _has_secret_segment_pair(parts):
         return False
     for part in parts:
         if part in ("token", "tokens") or part.startswith("tokenizer"):
