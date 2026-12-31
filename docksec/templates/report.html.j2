@@ -679,15 +679,17 @@
                             <td>{% if fixed_version %}<span class="fixed-version">{{ fixed_version }}</span>{% else %}<span class="no-fix">none yet</span>{% endif %}</td>
                             <td>{{ (title[:80] ~ '...') if title | length > 80 else title }}</td>
                             <td>{{ "%.1f" | format(cvss_val) if cvss_val is number else (cvss_val if cvss_val else 'N/A') }}</td>
+                            {% set epss = vuln.get("EPSS") %}
+                            {% set epss_pct = vuln.get("EPSSPercentile") %}
                             <td>
-  {% if vuln.get("EPSS") is not none %}
-    <span {% if vuln.get("EPSSPercentile") is not none %}title="Percentile: {{ '%.1f%%' | format(vuln.get('EPSSPercentile') * 100) }}"{% endif %}>
-      {{ "%.1f%%" | format(vuln.get("EPSS") * 100) }}
-    </span>
-  {% else %}
-    N/A
-  {% endif %}
-</td>
+                                {% if epss is number and epss is not boolean %}
+                                <span{% if epss_pct is number and epss_pct is not boolean %} title="Percentile: {{ '%.1f%%' | format(epss_pct * 100) }}"{% endif %}>
+                                    {{ '%.1f%%' | format(epss * 100) }}
+                                </span>
+                                {% else %}
+                                N/A
+                                {% endif %}
+                            </td>
                             <td><span class="status-badge {{ status_class }}">{{ status }}</span></td>
                         </tr>
                         {% endfor %}
@@ -734,19 +736,22 @@
 
             function render() {
                 const total = rows.length;
-                const pageSize = sizeSelect.value === "all" ? total : parseInt(sizeSelect.value, 10);
-                const totalPages = Math.max(1, Math.ceil(total / pageSize));
+                const rawSize = sizeSelect.value;
+                const effectivePageSize = rawSize === "all"
+                    ? Math.max(1, total)
+                    : parseInt(rawSize, 10);
+                const totalPages = Math.max(1, Math.ceil(total / effectivePageSize));
                 currentPage = Math.min(currentPage, totalPages);
 
-                const start = (currentPage - 1) * pageSize;
-                const end = Math.min(start + pageSize, total);
+                const start = (currentPage - 1) * effectivePageSize;
+                const end = Math.min(start + effectivePageSize, total);
 
                 rows.forEach((row, i) => {
                     row.style.display = i >= start && i < end ? "" : "none";
                 });
 
                 infoEl.textContent = total
-                    ? `Showing ${start + 1}–${end} of ${total} vulnerabilities`
+                    ? `Showing ${start + 1}-${end} of ${total} vulnerabilities`
                     : "Showing 0 vulnerabilities";
                 indicatorEl.textContent = `Page ${currentPage} of ${totalPages}`;
                 prevBtn.disabled = currentPage <= 1;
