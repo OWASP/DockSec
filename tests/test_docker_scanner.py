@@ -390,6 +390,62 @@ class TestDockerSecurityScanner(unittest.TestCase):
             self.assertEqual(cache.cache, {})
         finally:
             shutil.rmtree(temp_dir)
+
+    def test_scan_results_cache_ignores_valid_json_that_is_not_an_object(self):
+        """A cache file holding non-object JSON is treated as empty."""
+        from docksec.docker_scanner import ScanResultsCache
+
+        for content in ("[]", "null", "123", '"text"'):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as temp_dir:
+                cache_file = os.path.join(temp_dir, ".docksec_cache.json")
+                with open(cache_file, 'w', encoding='utf-8') as f:
+                    f.write(content)
+
+                cache = ScanResultsCache(temp_dir)
+                self.assertEqual(cache.cache, {})
+                self.assertIsNone(cache.get("test:latest"))
+                cache.set("test:latest", {"ok": True})
+
+                reloaded = ScanResultsCache(temp_dir)
+                self.assertEqual(reloaded.get("test:latest")["results"], {"ok": True})
+
+    def test_scan_results_cache_drops_non_object_entries(self):
+        """Only dict cache entries are kept when loading a cache file."""
+        from docksec.docker_scanner import ScanResultsCache
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            key = ScanResultsCache(temp_dir).get_key("img:1", "HIGH")
+            payload = {
+                key: {
+                    "image": "img:1",
+                    "severity": "HIGH",
+                    "timestamp": datetime.now().isoformat(),
+                    "results": {"ok": True},
+                },
+                "list-entry": [],
+                "string-entry": "not a cache record",
+            }
+            with open(os.path.join(temp_dir, ".docksec_cache.json"), "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+
+            cache = ScanResultsCache(temp_dir)
+            self.assertEqual(list(cache.cache), [key])
+            self.assertEqual(cache.get("img:1", "HIGH")["results"], {"ok": True})
+            cache.clear_old(days=-1)
+            self.assertEqual(cache.cache, {})
+
+    def test_scan_results_cache_get_ignores_non_object_entry(self):
+        """A malformed in-memory cache entry is treated as a miss and cleared."""
+        from docksec.docker_scanner import ScanResultsCache
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache = ScanResultsCache(temp_dir)
+            key = cache.get_key("img:1", "HIGH")
+            cache.cache[key] = ["not", "a", "dict"]
+            self.assertIsNone(cache.get("img:1", "HIGH"))
+            cache.clear_old()
+            self.assertEqual(cache.cache, {})
     
     def test_scan_results_cache_clear_old(self):
         """Test clearing old cache entries."""
