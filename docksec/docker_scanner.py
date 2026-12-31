@@ -675,10 +675,10 @@ class DockerSecurityScanner:
         """
         filtered_vulnerabilities = []
         
-        for result in scan_results.get("Results", []):
+        for result in scan_results.get("Results") or []:
             target = result.get("Target", "")
             
-            for vulnerability in result.get('Vulnerabilities', []):
+            for vulnerability in result.get('Vulnerabilities') or []:
                 description = vulnerability.get("Description", "")
                 if description and len(description) > 150:
                     description = description[:150] + "..."
@@ -693,7 +693,7 @@ class DockerSecurityScanner:
                     "Title": vulnerability.get("Title"),
                     "Description": description,
                     "Status": vulnerability.get("Status"),
-                    "CVSS": vulnerability.get("CVSS", {}).get("nvd", {}).get("V3Score"),
+                    "CVSS": ((vulnerability.get("CVSS") or {}).get("nvd") or {}).get("V3Score"),
                     "PrimaryURL": vulnerability.get("PrimaryURL")
                 }
                 
