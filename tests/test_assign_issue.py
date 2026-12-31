@@ -84,14 +84,14 @@ class StaleTests(unittest.TestCase):
 
 
 class StaleWorkflowTests(unittest.TestCase):
-    """The stale workflow must not close issues the bot still offers."""
+    """Active contributor and planning issues are exempt from stale closure."""
 
-    def test_claimable_labels_are_exempt_from_stale(self):
+    def test_claimable_and_gsoc_labels_are_exempt_from_stale(self):
         workflow = (SCRIPTS.parent / "workflows" / "stale.yml").read_text(encoding="utf-8")
         match = re.search(r"^\s*exempt-issue-labels:(.*)$", workflow, re.MULTILINE)
         self.assertIsNotNone(match, "stale.yml has no exempt-issue-labels line")
         exempt = {label.strip() for label in match.group(1).split(",")}
-        self.assertEqual(assign.OPEN_LABELS - exempt, set())
+        self.assertEqual((assign.OPEN_LABELS | {assign.GSOC_LABEL}) - exempt, set())
 
 
 class PullRequestLinkTests(unittest.TestCase):
