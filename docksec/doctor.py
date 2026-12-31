@@ -5,9 +5,8 @@ Checks the local setup (scanner binaries, Docker, AI provider, results
 directory and repository config) and prints a fix for everything that is not OK,
 so first-run problems show up together instead of one at a time mid-scan.
 
-Importing this module must stay free of side effects: ``docksec.config`` creates
-the results directory on import, which would hide the problem doctor is meant to
-report. Modules that pull it in are therefore imported inside the checks.
+Importing and running this module must stay free of filesystem side effects:
+doctor only inspects the environment and never creates directories on disk.
 """
 
 import argparse
@@ -349,8 +348,6 @@ def run_checks(output_dir: Optional[str] = None) -> List[CheckResult]:
         except ConfigFileError as exc:
             error = str(exc)
 
-    # check_results_dir has to run before check_ignore_file: the latter imports
-    # modules that create the directory.
     return [
         check_trivy(),
         check_hadolint(),
