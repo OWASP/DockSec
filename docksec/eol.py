@@ -312,7 +312,9 @@ def releases_for(reference: str) -> Tuple[List[Release], Optional[str]]:
     elif product in ("debian", "ubuntu") and CODENAME_PRODUCTS.get(words[0]) == product:
         releases.append(Release(product, codename=words[0]))
 
-    for word, following in zip(words[1:], words[2:] + [""]):
+    # The first word counts too: "python:buster" and "redis:alpine3.18" name only
+    # the distribution.
+    for word, following in zip(words, words[1:] + [""]):
         if word == "alpine":
             # eclipse-temurin writes "alpine-3.20", the other images "alpine3.20".
             word += following

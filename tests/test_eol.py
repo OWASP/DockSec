@@ -293,6 +293,9 @@ class TestTagMapping(unittest.TestCase):
                 eol.Release("eclipse-temurin", version="21"),
                 eol.Release("alpine-linux", version="3.20"),
             ],
+            "python:buster": [eol.Release("debian", codename="buster")],
+            "redis:alpine3.18": [eol.Release("alpine-linux", version="3.18")],
+            "nginx:alpine3.17-slim": [eol.Release("alpine-linux", version="3.17")],
             "eclipse-temurin:21-jre-alpine": [
                 eol.Release("eclipse-temurin", version="21"),
             ],
