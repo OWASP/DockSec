@@ -18,7 +18,9 @@ from docksec.chains import (
     _normalize_posix_path,
     _parse_volume,
 )
+from docksec.dockerfile import final_user
 from docksec.enums import Severity
+from docksec.provenance import DockerfileError
 from docksec.redact import has_url_password, starts_with_variable
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
@@ -491,33 +493,20 @@ class ComposeScanner:
         return None
 
     def _dockerfile_sets_non_root_user(self, config: dict) -> bool:
-        """Whether the local Dockerfile's final stage ends with a non-root USER."""
+        """Whether the image built from the local Dockerfile runs as a non-root USER."""
 
         dockerfile_path = self._build_dockerfile_path(config)
         if not dockerfile_path:
             return False
         try:
             with open(dockerfile_path, 'r', encoding='utf-8', errors='replace') as f:
-                lines = f.readlines()
-        except OSError:
+                user = final_user(f.readlines())
+        except (OSError, DockerfileError):
             return False
 
-        final_user = None
-        for raw_line in lines:
-            line = raw_line.strip()
-            if not line or line.startswith('#'):
-                continue
-            parts = line.split(None, 1)
-            instruction = parts[0].upper()
-            if instruction == 'FROM':
-                # Only the final build stage determines the image user.
-                final_user = None
-            elif instruction == 'USER' and len(parts) > 1:
-                final_user = parts[1].strip().split()[0]
-
-        if not final_user:
+        if user is None:
             return False
-        principal = final_user.split(':', 1)[0].strip().strip('"\'').lower()
+        principal = user[1].split(':', 1)[0].strip().strip('"\'').lower()
         if not principal or principal in ('root', '0') or principal.startswith('$'):
             return False
         return True
