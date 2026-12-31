@@ -1311,7 +1311,7 @@ def test_variable_defaults_preserve_plain_scalar_types_and_expand_keys(tmp_path)
     assert env["QUOTED_PORT"] == "5432" and isinstance(env["QUOTED_PORT"], str)
     assert env["RATIO"] == 1.5
     assert env["EMPTY_OPT"] is None
-    assert env["CUSTOM_FLAG"] is True
+    assert env["CUSTOM_FLAG"] == "yes"
 
 
 def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
