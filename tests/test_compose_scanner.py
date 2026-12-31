@@ -697,6 +697,8 @@ def _rule_ids(tmp_path, service_yaml):
     ("{type: bind, source: /run/, target: /r}", "compose-sensitive-host-mount"),
     ("/var/run/docker.sock:/s", "compose-docker-socket-mount"),
     ("/run/docker.sock:/s", "compose-docker-socket-mount"),
+    ("/run/user/1000/docker.sock:/s", "compose-docker-socket-mount"),
+    ("'${XDG_RUNTIME_DIR}/docker.sock:/var/run/docker.sock'", "compose-docker-socket-mount"),
     ("{type: bind, source: /run/docker.sock, target: /s}", "compose-docker-socket-mount"),
     ("/var/run//docker.sock:/s", "compose-docker-socket-mount"),
     ("/var/run/./docker.sock:/s", "compose-docker-socket-mount"),
@@ -720,7 +722,6 @@ def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
     "/srv/run:/r",
     "./fake.sock:/var/run/docker.sock",
     "{type: bind, source: ./fake.sock, target: /var/run/docker.sock}",
-    "'${XDG_RUNTIME_DIR}/docker.sock:/var/run/docker.sock'",
     "{type: bind, source: /etcetera, target: /e}",
     "{type: bind, source: /running, target: /r}",
 ])
