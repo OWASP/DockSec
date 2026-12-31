@@ -107,7 +107,7 @@ def load_docker_file(docker_file_path: Optional[str] = None) -> Optional[str]:
     if not docker_file_path:
         docker_file_path = BASE_DIR + "/Dockerfile"
     try:
-        with open(docker_file_path, "r") as file:
+        with open(docker_file_path, "r", encoding="utf-8") as file:
             docker_file: str = file.read()
     except FileNotFoundError:
         logger.error(f"File not found at path: {docker_file_path}")
