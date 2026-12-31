@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.2.1",
+  "result": {
+    "name": "centos",
+    "releases": [
+      {
+        "name": "8",
+        "codename": null,
+        "label": "8",
+        "isEol": true,
+        "eolFrom": "2021-12-31",
+        "isMaintained": false
+      },
+      {
+        "name": "7",
+        "codename": null,
+        "label": "7",
+        "isEol": true,
+        "eolFrom": "2024-06-30",
+        "isMaintained": false
+      }
+    ]
+  }
+}
