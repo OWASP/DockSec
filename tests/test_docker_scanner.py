@@ -1013,5 +1013,40 @@ class TestCompromisedScannerRelease(unittest.TestCase):
         self.assertEqual(calls.count("trivy"), 1, "one probe per tool, not two")
 
 
+class TestFilterScanResultsNullFields(unittest.TestCase):
+    """JSON null fields in Trivy output must not crash result filtering."""
+
+    def _scanner(self):
+        return object.__new__(DockerSecurityScanner)
+
+    def test_null_results_and_vulnerabilities(self):
+        scanner = self._scanner()
+        self.assertEqual(scanner._filter_scan_results({"Results": None}), [])
+        self.assertEqual(
+            scanner._filter_scan_results(
+                {"Results": [{"Target": "img", "Vulnerabilities": None}]}
+            ),
+            [],
+        )
+
+    def test_null_cvss_and_nvd(self):
+        scanner = self._scanner()
+        for cvss in (None, {"nvd": None}):
+            filtered = scanner._filter_scan_results(
+                {
+                    "Results": [
+                        {
+                            "Target": "img",
+                            "Vulnerabilities": [
+                                {"VulnerabilityID": "CVE-2024-0001", "CVSS": cvss}
+                            ],
+                        }
+                    ]
+                }
+            )
+            self.assertEqual(len(filtered), 1)
+            self.assertIsNone(filtered[0]["CVSS"])
+
+
 if __name__ == '__main__':
     unittest.main()
