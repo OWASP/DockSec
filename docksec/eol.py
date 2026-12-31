@@ -22,6 +22,7 @@ no image names, tags, file contents or paths. Responses are cached,
 no finding and a completeness gap instead of failing the scan.
 """
 
+import http.client
 import json
 import os
 import re
@@ -335,7 +336,7 @@ def _load_cache(cache_dir: str) -> Dict[str, Dict]:
     try:
         with open(_cache_path(cache_dir), "r", encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: not JSON, or not UTF-8
         return {}
     if not isinstance(data, dict):
         return {}
@@ -346,7 +347,8 @@ def _load_cache(cache_dir: str) -> Dict[str, Dict]:
         if isinstance(entry, dict)
         and isinstance(entry.get("releases"), list)
         and entry["releases"]
-        and now - entry.get("fetched_at", 0) < CACHE_TTL_SECONDS
+        and isinstance(entry.get("fetched_at"), (int, float))
+        and now - entry["fetched_at"] < CACHE_TTL_SECONDS
     }
 
 
@@ -377,6 +379,7 @@ def _fetch_releases(product: str) -> Optional[List[Dict]]:
         urllib.error.HTTPError,
         TimeoutError,
         OSError,
+        http.client.HTTPException,
     ) as exc:
         logger.debug(f"End-of-life lookup for {product} failed: {exc}")
         return None
@@ -384,7 +387,8 @@ def _fetch_releases(product: str) -> Optional[List[Dict]]:
         logger.debug(f"End-of-life response for {product} was not valid JSON: {exc}")
         return None
 
-    releases = ((payload or {}).get("result") or {}).get("releases")
+    result = payload.get("result") if isinstance(payload, dict) else None
+    releases = result.get("releases") if isinstance(result, dict) else None
     if not isinstance(releases, list):
         return None
     releases = [release for release in releases if isinstance(release, dict)]

@@ -6,6 +6,7 @@ date is fixed so the expected severities do not drift as time passes.
 """
 
 import contextlib
+import http.client
 import json
 import os
 import tempfile
@@ -474,10 +475,12 @@ class TestFetch(unittest.TestCase):
         with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
             self.assertIsNone(eol._fetch_releases("python"))
 
-        response = MagicMock()
-        response.__enter__.return_value.read.return_value = b"not json"
-        with patch("urllib.request.urlopen", return_value=response):
-            self.assertIsNone(eol._fetch_releases("python"))
+        for answer in (b"not json", b"[1]", b'{"result": [1]}', http.client.IncompleteRead(b"{", 100)):
+            response = MagicMock()
+            response.__enter__.return_value.read.side_effect = [answer]
+            with self.subTest(answer=answer), \
+                 patch("urllib.request.urlopen", return_value=response):
+                self.assertIsNone(eol._fetch_releases("python"))
 
     def test_an_empty_release_list_is_a_failed_lookup_and_is_not_cached(self):
         response = MagicMock()
@@ -497,6 +500,14 @@ class TestFetch(unittest.TestCase):
                 json.dump({"python": {"releases": [], "fetched_at": time.time()}}, handle)
 
             self.assertEqual(eol._load_cache(cache_dir), {})
+
+    def test_a_damaged_cache_is_ignored(self):
+        entry = {"releases": [{"name": "3.12"}], "fetched_at": "x"}
+        for content in (b"\xff\xfe", json.dumps({"python": entry}).encode()):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as cache_dir:
+                with open(eol._cache_path(cache_dir), "wb") as handle:
+                    handle.write(content)
+                self.assertEqual(eol._load_cache(cache_dir), {})
 
     def test_releases_are_read_from_the_v1_response(self):
         payload = (FIXTURES / "python.json").read_bytes()
