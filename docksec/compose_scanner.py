@@ -435,10 +435,10 @@ class ComposeScanner:
             return
         for opt in sec_opt:
             name, value = self._split_security_opt(opt)
-            if name in ('apparmor', 'seccomp') and value == 'unconfined':
+            if name in ('apparmor', 'seccomp', 'systempaths') and value == 'unconfined':
                 self._add_finding(
                     "compose-disabled-security-opt", Severity.HIGH, "Disabled Security Options",
-                    "security_opt sets apparmor:unconfined or seccomp:unconfined.",
+                    "security_opt sets apparmor, seccomp or systempaths to unconfined.",
                     "Keep default profiles unless there is a tested reason.",
                     service, self._get_line(sec_opt, default_line), name
                 )
