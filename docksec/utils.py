@@ -107,7 +107,7 @@ def load_docker_file(docker_file_path: Optional[str] = None) -> Optional[str]:
     if not docker_file_path:
         docker_file_path = BASE_DIR + "/Dockerfile"
     try:
-        with open(docker_file_path, "r") as file:
+        with open(docker_file_path, "r", encoding="utf-8") as file:
             docker_file: str = file.read()
     except FileNotFoundError:
         logger.error(f"File not found at path: {docker_file_path}")
@@ -357,7 +357,8 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
             llm_kwargs = {
                 "model": model,
                 "timeout": timeout,
-                "max_retries": max_retries
+                # This client counts total attempts, the setting counts retries.
+                "max_retries": max_retries + 1
             }
             # temperature is deprecated on Gemini 3+ models. Allowlist the
             # older generations that support it instead of enumerating every
@@ -379,7 +380,7 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
                 model=model,
                 temperature=temperature,
                 base_url=config.ollama_base_url,
-                timeout=timeout
+                client_kwargs={"timeout": timeout},
             )
             logger.info(f"Ollama LLM initialized successfully with base URL: {config.ollama_base_url}")
             return llm

@@ -68,16 +68,17 @@ MESSAGES = {
                 "`Closes #{issue}` in its description. If no pull request is linked "
                 "within {release} days, the issue is released for someone else. "
                 "Comment here if you get stuck, or if you can no longer work on it. "
-                "If you find DockSec useful, please star the repository: it helps "
-                "other people find the project.",
+                "If you find DockSec useful, you can optionally "
+                "[star the repository](https://github.com/OWASP/DockSec) "
+                "to help others discover it.",
     "taken": "This issue is already assigned to {who}. If no pull request is "
              "linked within {release} days of assignment, it is released and you "
              "can claim it then. Unassigned issues labelled `good first issue` or "
              "`help wanted` are open to claim.",
-    "gsoc": "Google Summer of Code ideas are not assigned. To work on this one, "
-            "write a proposal and submit it through the program: see #262 for how "
-            "to apply. Issues labelled `good first issue` are a good way to start "
-            "in the meantime.",
+    "gsoc": "See #262 for the current Google Summer of Code proposal and "
+            "contribution policy. Implementation of selected scope starts "
+            "during the coding period with mentor approval. For regular "
+            "contributions, look for `good first issue` or `help wanted`.",
     "not-open": "This issue is not marked as open for contributions yet (it has no "
                 "`good first issue` or `help wanted` label), so it has not been "
                 "assigned. The maintainer will reply here.",

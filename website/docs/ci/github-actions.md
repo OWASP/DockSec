@@ -9,7 +9,7 @@ sidebar_position: 0
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: OWASP/DockSec@v2026.12.29
+- uses: OWASP/DockSec@v2026.12.30
   with:
     dockerfile: Dockerfile
     scan_only: 'true'
@@ -19,7 +19,18 @@ sidebar_position: 0
 `scan_only` runs the scanners without the AI pass, so no API key is needed. To
 add it, pass a provider key from your repository secrets, for example
 `openai_api_key: ${{ secrets.OPENAI_API_KEY }}`. The Action also accepts
-`image`, `compose`, `severity`, `format`, `output_dir` and `sarif`.
+`image`, `image_only`, `compose`, `severity`, `format`, `output_dir` and `sarif`.
+
+With `compose` or `image_only: 'true'`, `dockerfile` is not used, so the
+repository does not need one:
+
+```yaml
+- uses: OWASP/DockSec@v2026.12.30
+  with:
+    compose: docker-compose.yml
+    scan_only: 'true'
+    fail_on: HIGH
+```
 
 ## Findings on the pull request
 
@@ -29,7 +40,7 @@ request and in the Security tab:
 
 ```yaml
 - name: Run DockSec
-  uses: OWASP/DockSec@v2026.12.29
+  uses: OWASP/DockSec@v2026.12.30
   with:
     dockerfile: Dockerfile
     scan_only: 'true'

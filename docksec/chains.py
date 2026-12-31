@@ -17,7 +17,9 @@ the shapes these rules miss, and explaining impact in context. It is not load
 bearing for the detection itself.
 """
 
+import ipaddress
 import posixpath
+import re
 from typing import Dict, List, Optional, Tuple
 
 from docksec.enums import Severity
@@ -28,6 +30,10 @@ from docksec.redact import starts_with_variable, url_password_hosts
 # itself; the others also match subpaths (except the Docker socket, which is
 # handled separately by chain-exposed-escape-path).
 SENSITIVE_HOST_PREFIXES = ("/etc", "/root", "/run", "/var/run", "/proc", "/sys")
+
+# Capabilities that can allow a container escape. ALL comes first because it
+# includes SYS_ADMIN.
+ESCAPE_CAPABILITIES = ("ALL", "SYS_ADMIN")
 
 # Ports whose exposure means the service speaks a protocol worth attacking
 # directly: databases, caches, brokers, admin interfaces, and unauthenticated
@@ -54,36 +60,63 @@ UNAUTHENTICATED_SERVICE_PORTS = {6006, 7860, 8265, 8888, 11434}
 CREDENTIAL_KEY_HINTS = ("password", "passwd", "secret", "token", "api_key",
                         "apikey", "access_key", "private_key", "auth")
 
+# Switches of the official MySQL and MariaDB images. Their value is "yes" or "1":
+# it asks for a generated or expiring root password and is not one itself.
+PASSWORD_SWITCHES = {"mysql_random_root_password", "mariadb_random_root_password",
+                     "mysql_onetime_password"}
+
 LOCAL_ADDRESSES = {"127.0.0.1", "localhost", "::1"}
 
 
-def _parse_port(entry) -> tuple:
-    """Return (host_ip, published_port) for a compose port entry."""
-    if isinstance(entry, dict):
-        published = entry.get("published") or entry.get("target")
-        try:
-            return entry.get("host_ip"), int(str(published))
-        except (TypeError, ValueError):
-            return entry.get("host_ip"), None
-
-    text = str(entry).split("/")[0]
-    parts = text.rsplit(":", 2)
-    host_ip, published = None, None
-    if len(parts) == 3:
-        # An IPv6 host IP is written in brackets here: "[::1]:5432:5432".
-        host_ip, published = parts[0].strip("[]"), parts[1]
-    elif len(parts) == 2:
-        published = parts[0]
-    else:
-        published = parts[0]
+def is_loopback_host(host: object) -> bool:
+    """Return True if *host* is localhost or any IPv4/IPv6 loopback address (e.g. 127.0.0.2)."""
+    if not host:
+        return False
+    cleaned = str(host).strip().strip("[]").lower()
+    if cleaned == "localhost":
+        return True
     try:
-        return host_ip, int(str(published))
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def _parse_port(entry) -> tuple:
+    """Return (host_ip, published_port) for a compose port entry.
+
+    published_port is an int, an inclusive (start, end) tuple for a port range
+    ("5432-5433"), or None when it cannot be determined.
+    """
+    if isinstance(entry, dict):
+        host_ip = entry.get("host_ip")
+        published = entry.get("published") or entry.get("target")
+    else:
+        text = str(entry).split("/")[0]
+        parts = text.rsplit(":", 2)
+        host_ip, published = None, None
+        if len(parts) == 3:
+            # An IPv6 host IP is written in brackets here: "[::1]:5432:5432".
+            host_ip, published = parts[0].strip("[]"), parts[1]
+        elif len(parts) == 2:
+            published = parts[0]
+        else:
+            published = parts[0]
+    text = str(published)
+    port_range = re.fullmatch(r"([0-9]+)-([0-9]+)", text.strip())
+    try:
+        if port_range:
+            start, end = int(port_range[1]), int(port_range[2])
+            return host_ip, (start, end) if start <= end else None
+        return host_ip, int(text)
     except (TypeError, ValueError):
         return host_ip, None
 
 
 def _service_networks(config: Dict) -> List[str]:
     """Networks a service is attached to; the implicit default counts."""
+    network_mode = config.get("network_mode")
+    if isinstance(network_mode, str) and network_mode.strip():
+        return []
     networks = config.get("networks")
     if not networks:
         return ["default"]
@@ -116,7 +149,7 @@ def _environment_pairs(config: Dict) -> List[Tuple[str, str]]:
 def _is_credential_key(key: str) -> bool:
     """A key that names a credential, and not the path to one."""
     lowered = key.lower()
-    if lowered.endswith(("_file", "_path", "_filepath")):
+    if lowered.endswith(("_file", "_path", "_filepath")) or lowered in PASSWORD_SWITCHES:
         return False
     return any(hint in lowered for hint in CREDENTIAL_KEY_HINTS)
 
@@ -182,7 +215,7 @@ def _is_internet_facing(config: Dict) -> bool:
         return True
     for entry in config.get("ports") or []:
         host_ip, _ = _parse_port(entry)
-        if host_ip is None or str(host_ip) not in LOCAL_ADDRESSES:
+        if not is_loopback_host(host_ip):
             return True
     return False
 
@@ -197,6 +230,20 @@ def _is_root_user(config: Dict) -> bool:
     return name in ("", "0", "root")
 
 
+def _escape_capability(config: Dict) -> Optional[str]:
+    """Return ``ALL`` or ``SYS_ADMIN`` when a root service adds it in ``cap_add``, else ``None``."""
+    cap_add = config.get("cap_add")
+    if not isinstance(cap_add, list) or not _is_root_user(config):
+        return None
+    names = {str(cap).upper().removeprefix("CAP_") for cap in cap_add}
+    return next((cap for cap in ESCAPE_CAPABILITIES if cap in names), None)
+
+
+def _is_true(value) -> bool:
+    """Return True for the values Compose reads as true: true, yes, on and y, quoted or not."""
+    return str(value).lower() in ("true", "yes", "on", "y")
+
+
 def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
     """Return ``(source, read_only)`` for a named volume or host bind mount, else ``None``."""
     if isinstance(entry, dict):
@@ -206,7 +253,7 @@ def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
         source = str(entry.get("source") or "").strip()
         if not source:
             return None
-        return source, bool(entry.get("read_only"))
+        return source, _is_true(entry.get("read_only"))
 
     text = str(entry).strip()
     if ":" not in text:
@@ -316,9 +363,16 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             continue
         exposed_sensitive = []
         for entry in config.get("ports") or []:
-            host_ip, port = _parse_port(entry)
-            if port in SENSITIVE_SERVICE_PORTS:
-                bound_locally = host_ip and str(host_ip) in LOCAL_ADDRESSES
+            host_ip, published = _parse_port(entry)
+            if isinstance(published, tuple):
+                # Compare each sensitive port with the bounds instead of
+                # expanding the range, so a huge range costs no more.
+                start, end = published
+                sensitive = sorted(p for p in SENSITIVE_SERVICE_PORTS if start <= p <= end)
+            else:
+                sensitive = [published] if published in SENSITIVE_SERVICE_PORTS else []
+            for port in sensitive:
+                bound_locally = is_loopback_host(host_ip)
                 exposed_sensitive.append({
                     "port": port,
                     "service_type": SENSITIVE_SERVICE_PORTS[port],
@@ -332,12 +386,36 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             "credentials": _plaintext_credentials(config) + url_credentials[name],
             "sensitive_ports": exposed_sensitive,
             "internet_facing": _is_internet_facing(config),
-            "privileged": bool(config.get("privileged")),
+            "privileged": _is_true(config.get("privileged")),
             "socket_mounted": any(_mounts_docker_socket(v) for v in volume_list),
+            "escape_capability": _escape_capability(config),
             "sensitive_host_mounts": _sensitive_host_mounts(config),
             "root_user": _is_root_user(config),
             "mounts": _service_mounts(config),
         }
+
+    # network_mode "container:<name>" is intentionally left unresolved because
+    # external container namespaces aren't defined in the compose file.
+    def _resolve_networks(service_name: str, seen: set) -> set:
+        if service_name in seen or service_name not in view:
+            return set()
+        seen.add(service_name)
+        mode = view[service_name]["config"].get("network_mode")
+        if isinstance(mode, str):
+            stripped = mode.strip()
+            if stripped.startswith("service:"):
+                target = stripped.split(":", 1)[1].strip()
+                return _resolve_networks(target, seen)
+        return view[service_name]["networks"]
+
+    resolved_networks: Dict[str, set] = {}
+    for name, data in view.items():
+        mode = data["config"].get("network_mode")
+        if isinstance(mode, str) and mode.strip().startswith("service:"):
+            target = mode.strip().split(":", 1)[1].strip()
+            resolved_networks[name] = set(_resolve_networks(target, {name}))
+    for name, networks in resolved_networks.items():
+        view[name]["networks"] = networks
 
     chains: List[Dict] = []
 
@@ -369,33 +447,51 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 ))
 
         # Chain 2: container escape reachable through an exposed service.
-        if (data["privileged"] or data["socket_mounted"]) and data["internet_facing"]:
-            mechanism = (
-                "mounts the Docker socket" if data["socket_mounted"]
-                else "runs privileged"
+        if data["internet_facing"] and (
+            data["privileged"] or data["socket_mounted"] or data["escape_capability"]
+        ):
+            impact = (
+                "Any remote code execution in this service is a host compromise rather "
+                "than a container one: the escape path is already open, so the "
+                "container boundary provides no containment."
             )
-            escape_finding = (
-                "compose-docker-socket-mount" if data["socket_mounted"]
-                else "compose-privileged"
+            fix = (
+                f"Remove the {'socket mount' if data['socket_mounted'] else 'privileged flag'} "
+                f"first - it is what turns a service compromise into a host compromise."
             )
+            if data["socket_mounted"]:
+                mechanism = "mounts the Docker socket"
+                escape_finding = "compose-docker-socket-mount"
+            elif data["privileged"]:
+                mechanism, escape_finding = "runs privileged", "compose-privileged"
+            else:
+                mechanism = f"runs with cap_add {data['escape_capability']}"
+                escape_finding = "compose-dangerous-capabilities"
+                impact = (
+                    "This can allow an escape from the container when it runs as root, "
+                    "depending on the host's security profiles such as AppArmor, so remote "
+                    "code execution in this service can become a host compromise."
+                )
+                fix = (
+                    f"Remove {data['escape_capability']} from cap_add first - it is what "
+                    f"can turn a service compromise into a host compromise."
+                )
             chains.append(_chain(
                 "chain-exposed-escape-path",
                 f"'{name}' publishes a port and {mechanism}",
                 Severity.CRITICAL.value,
                 [name],
                 [escape_finding, "compose-port-bound-all-interfaces"],
-                f"'{name}' is reachable from outside the host and {mechanism}. Any "
-                f"remote code execution in this service is a host compromise rather "
-                f"than a container one: the escape path is already open, so the "
-                f"container boundary provides no containment.",
-                f"Remove the {'socket mount' if data['socket_mounted'] else 'privileged flag'} "
-                f"first - it is what turns a service compromise into a host compromise.",
+                f"'{name}' is reachable from outside the host and {mechanism}. {impact}",
+                fix,
             ))
 
         # Chain 4: internet-facing service with a sensitive host bind mount.
         # Already covered by chain-exposed-escape-path when the service is
         # privileged or mounts the Docker socket; emitting both on the same
-        # service would report two host-compromise chains for one exposure.
+        # service would report two host-compromise chains for one exposure. A
+        # capability does not hide this chain: it can allow an escape, not
+        # guarantee one.
         if (
             data["internet_facing"]
             and data["sensitive_host_mounts"]
@@ -454,6 +550,57 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 fix,
             ))
 
+    # Chain 6: lateral movement to a container escape. An internet-facing service
+    # shares a network with an unexposed service whose settings can allow control
+    # of the host.
+    for entry_name, entry in view.items():
+        if not entry["internet_facing"]:
+            continue
+        # Already covered by chain-exposed-escape-path.
+        if entry["privileged"] or entry["socket_mounted"]:
+            continue
+        for target_name, target in view.items():
+            if target_name == entry_name or target["internet_facing"]:
+                continue
+            if not (
+                target["privileged"] or target["socket_mounted"] or target["escape_capability"]
+            ):
+                continue
+            # Published on localhost only: left out, as issue #293 asks.
+            if target["config"].get("ports"):
+                continue
+            shared = entry["networks"] & target["networks"]
+            if not shared:
+                continue
+
+            outcome = "leads to control of the host"
+            if target["socket_mounted"]:
+                mechanism = "mounts the Docker socket"
+                escape_finding = "compose-docker-socket-mount"
+            elif target["privileged"]:
+                mechanism, escape_finding = "runs privileged", "compose-privileged"
+            else:
+                mechanism = f"runs with cap_add {target['escape_capability']}"
+                escape_finding = "compose-dangerous-capabilities"
+                outcome = f"can allow an escape to the host when '{target_name}' runs as root"
+            finding_ids = [escape_finding]
+            # That finding is only reported when no service sets networks.
+            if not any("networks" in s["config"] for s in view.values()):
+                finding_ids.append("compose-no-network-segmentation")
+            chains.append(_chain(
+                "chain-lateral-to-escape",
+                f"'{entry_name}' is internet-facing and can reach '{target_name}', "
+                f"which {mechanism}",
+                Severity.CRITICAL.value,
+                [entry_name, target_name],
+                finding_ids,
+                f"'{entry_name}' accepts connections from outside the host and shares "
+                f"network '{sorted(shared)[0]}' with '{target_name}', which {mechanism}. "
+                f"Compromising '{entry_name}' and then '{target_name}' {outcome}.",
+                f"Put '{target_name}' on its own network that '{entry_name}' does not "
+                f"join.",
+            ))
+
     # Chain 3: lateral movement. An internet-facing service shares a network
     # with a credentialed datastore that is not itself exposed. Each service
     # looks acceptable alone; together they are a path.
@@ -481,13 +628,17 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 "specified" if shared == {"default"}
                 else f"network '{sorted(shared)[0]}'"
             )
+            finding_ids = ["compose-plaintext-secret-env"]
+            # That finding is only reported when no service sets networks.
+            if not any("networks" in s["config"] for s in view.values()):
+                finding_ids.append("compose-no-network-segmentation")
             chains.append(_chain(
                 "chain-lateral-to-datastore",
                 f"'{entry_name}' is internet-facing and can reach '{target_name}' "
                 f"with a committed credential",
                 Severity.HIGH.value,
                 [entry_name, target_name],
-                ["compose-plaintext-secret-env", "compose-no-network-segmentation"],
+                finding_ids,
                 f"'{entry_name}' accepts connections from outside the host and shares "
                 f"{network_note} with '{target_name}'. '{target_name}' is not exposed "
                 f"directly, but its credential ({', '.join(target['credentials'])}) is "
@@ -505,8 +656,8 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
     for entry_name, entry in view.items():
         if not entry["internet_facing"]:
             continue
-        # Already covered by chain 2 when the exposed service can escape on its
-        # own: that is the shorter path to the host, so only it is reported.
+        # Already covered by chain 2 when the exposed service is privileged or mounts
+        # the Docker socket: that is the shorter path to the host, so only it is reported.
         if entry["privileged"] or entry["socket_mounted"]:
             continue
         # A sensitive host path is already reported for the exposed service by
@@ -525,7 +676,9 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 volume for volume, writable in entry["mounts"].items()
                 if writable and volume in target["mounts"] and volume not in reported
             ]
-            escapes = target["privileged"] or target["socket_mounted"]
+            escapes = (
+                target["privileged"] or target["socket_mounted"] or target["escape_capability"]
+            )
             if not escapes:
                 # A root service is only a step up when it can change what is
                 # in the volume; one that can escape is, even reading it.
@@ -535,12 +688,20 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
             if not shared:
                 continue
             volumes = ", ".join(f"'{v}'" for v in shared)
+            outcome = "and from there the host is one step away"
             if target["socket_mounted"]:
                 mechanism, finding = "mounts the Docker socket", "compose-docker-socket-mount"
             elif target["privileged"]:
                 mechanism, finding = "runs privileged", "compose-privileged"
+            elif target["escape_capability"]:
+                mechanism = f"runs with cap_add {target['escape_capability']}"
+                finding = "compose-dangerous-capabilities"
+                outcome = (
+                    f"and that can allow an escape to the host when '{target_name}' runs as root"
+                )
             else:
                 mechanism, finding = "runs as root", "compose-no-non-root-user"
+                outcome = "as root in a second container"
             # Chain 3 can fire on the same pair. It is a different path (a
             # credential over the network, not a file in a volume) with a
             # different fix, so both are reported.
@@ -555,11 +716,7 @@ def detect(compose_data: Optional[Dict], findings: Optional[List[Dict]] = None) 
                 f"mounts {volumes} writable. '{target_name}' is not exposed, but it "
                 f"mounts the same volume and {mechanism}. A file that a compromised "
                 f"'{entry_name}' writes there is read or executed by "
-                f"'{target_name}' with more privilege"
-                + (
-                    ", and from there the host is one step away."
-                    if escapes else ", as root in a second container."
-                ),
+                f"'{target_name}' with more privilege, {outcome}.",
                 f"Stop sharing {volumes} between '{entry_name}' and '{target_name}'."
                 if escapes else
                 f"Mount {volumes} read-only in '{target_name}' (':ro'), or stop "

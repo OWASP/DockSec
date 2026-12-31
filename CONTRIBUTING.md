@@ -11,6 +11,7 @@ It's people like you that make DockSec such a great tool. We welcome contributio
 - [Reporting Bugs](#reporting-bugs)
 - [Suggesting Features](#suggesting-features)
 - [Your First Code Contribution](#your-first-code-contribution)
+- [Google Summer of Code 2027](#google-summer-of-code-2027)
 - [Pull Requests](#pull-requests)
 - [Development Setup](#development-setup)
 - [Code Style Guidelines](#code-style-guidelines)
@@ -93,6 +94,24 @@ Unsure where to begin? Look for issues labeled:
 - `good first issue` - Good for newcomers
 - `help wanted` - Issues where we need community help
 - `documentation` - Documentation improvements
+
+Optional: [star DockSec on GitHub](https://github.com/OWASP/DockSec) if it helps your work.
+Stars help others discover the project.
+
+### Google Summer of Code 2027
+
+See [the proposal page](docs/gsoc-2027.md) and [issue #262](https://github.com/OWASP/DockSec/issues/262)
+for the proposed project and places to ask questions. Implementation of selected
+scope opens when its GSoC coding period begins and mentors confirm the work plan.
+Before then, maintainers will close or defer implementation tickets and PRs
+within the reserved scope. If you are unsure whether work overlaps, ask in
+[#project-docksec](https://owasp.slack.com/archives/C0APXGCUW7M) on OWASP Slack
+before you start. Prototype reserved work in your own fork and link it in your
+proposal instead of opening a pull request.
+
+Regular maintenance, documentation, and security fixes remain open to everyone.
+A merged PR is optional for GSoC applicants. The proposal page describes ways
+to demonstrate familiarity with DockSec.
 
 ### Pull Requests
 
@@ -224,42 +243,9 @@ Good documentation is crucial! When contributing:
 
 ## Project Structure
 
-```
-DockSec/
-├── docksec/                  # The Python package
-│   ├── cli.py                # Entry point: flags, modes, the scan pipeline, exit codes
-│   ├── docker_scanner.py     # Trivy image scans, Docker Scout, the results cache
-│   ├── findings.py           # Dockerfile findings from Hadolint and Trivy config
-│   ├── compose_scanner.py    # Compose rules and per-service scans
-│   ├── chains.py             # Cross-service exploit chains (rule-based)
-│   ├── epss.py               # EPSS lookups and priority tiers
-│   ├── kev.py                # CISA KEV known-exploited signal
-│   ├── completeness.py       # What a scan could not determine
-│   ├── sbom_check.py         # --sbom-check: NTIA and CISA minimum elements
-│   ├── remediation.py        # Fix plan: upgrade commands and file edits
-│   ├── autofix.py            # --fix
-│   ├── dockerfile.py         # Build stages and the final USER
-│   ├── ai_analysis.py        # The AI pass: context, prompt, injection hardening
-│   ├── score_calculator.py   # Deterministic 0-100 score
-│   ├── report_generator.py   # JSON, CSV, PDF, HTML, Markdown, SARIF, CycloneDX
-│   ├── output.py             # Terminal output
-│   ├── baseline.py, ignore.py, redact.py
-│   ├── config.py, config_manager.py, project_config.py
-│   ├── install_skill.py, setup_external_tools.py, utils.py, enums.py
-│   └── templates/            # HTML report template
-├── tests/                    # pytest suite; golden/ holds recorded output
-├── docs/
-│   ├── rules/                # One page per compose rule
-│   └── docksec-config-schema.json
-├── examples/                 # Dockerfiles and compose files with expected findings
-├── website/                  # Documentation site (Docusaurus), the canonical user docs
-├── images/                   # README logo and demo GIF (demo.tape regenerates it)
-├── .github/                  # Workflows, templates, maintainer-agent scripts
-├── action.yml, entrypoint.sh # GitHub Action
-├── Dockerfile                # Published container image
-├── .pre-commit-hooks.yaml    # pre-commit hook definitions
-└── pyproject.toml            # Package metadata and dependencies
-```
+[ARCHITECTURE.md](ARCHITECTURE.md) explains the scan pipeline, repository layout,
+and extension points. Use [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) when changing the
+website, terminal, or rendered reports.
 
 ## Development Workflow
 
@@ -335,7 +321,7 @@ Maintainers follow this process for releases:
 
 ### Getting Help
 
-- Read the [README](../README.md)
+- Read the [README](README.md)
 - Check [existing issues](https://github.com/OWASP/DockSec/issues)
 - Ask questions in [Discussions](https://github.com/OWASP/DockSec/discussions)
 
