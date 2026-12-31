@@ -290,8 +290,8 @@ def test_html_special_characters_are_escaped(tmp_path):
     output_path = rg.generate_html_report(results)
     with open(output_path) as f:
         content = f.read()
-    assert "<script>" not in content
-    assert "&lt;script&gt;" in content
+    assert "<script>alert('xss')</script>" not in content
+    assert "&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;" in content
 
 
 def test_html_links_vulnerability_id_to_primary_url(tmp_path):
@@ -446,11 +446,10 @@ def test_html_renders_vulnerabilities_table_and_truncation(tmp_path):
 
     assert "<h2>Detailed Vulnerabilities</h2>" in content
     assert "Total vulnerabilities:</strong> 60" in content
-    assert "Showing 50 of 60 vulnerabilities" in content
     assert "CVE-2024-1000" in content
-    # All 30 CRITICAL findings are listed, so the 10 left out are HIGH.
     assert "CVE-2024-1058" in content
-    assert "CVE-2024-1059" not in content
+    assert "CVE-2024-1059" in content
+    assert 'id="pagination-controls"' in content
 
 
 def test_html_empty_vulnerabilities_renders_success_state(tmp_path):
@@ -506,6 +505,77 @@ def test_html_renders_dockerfile_scan_results(tmp_path):
 
     assert "<h2>Dockerfile Scan Results</h2>" in content
     assert "DL3006 Always tag the version of an image explicitly" in content
+
+def test_html_renders_epss_score_and_percentile_tooltip(tmp_path):
+    vulns = [
+        {
+            "VulnerabilityID": "CVE-2026-0001",
+            "Severity": "HIGH",
+            "PkgName": "openssl",
+            "InstalledVersion": "3.0.0",
+            "FixedVersion": "3.0.1",
+            "Title": "Example vuln with EPSS",
+            "CVSS": 7.5,
+            "EPSS": 0.125,
+            "EPSSPercentile": 0.873,
+            "Status": "fixed",
+        }
+    ]
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    output_path = rg.generate_html_report(make_results(vulns))
+    with open(output_path, encoding="utf-8") as f:
+        content = f.read()
+
+    assert "<th>EPSS</th>" in content
+    assert "12.5%" in content
+    assert 'title="Percentile: 87.3%"' in content
+
+
+def test_html_renders_na_when_epss_missing(tmp_path):
+    vulns = [
+        {
+            "VulnerabilityID": "CVE-2026-0002",
+            "Severity": "MEDIUM",
+            "PkgName": "curl",
+            "InstalledVersion": "8.0.0",
+            "Title": "Example vuln without EPSS",
+            "Status": "affected",
+        }
+    ]
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    output_path = rg.generate_html_report(make_results(vulns))
+    with open(output_path, encoding="utf-8") as f:
+        content = f.read()
+
+    assert "<th>EPSS</th>" in content
+    assert "N/A" in content
+    assert "Percentile:" not in content
+
+
+def test_html_renders_all_rows_with_pagination_controls(tmp_path):
+    vulns = [
+        {
+            "VulnerabilityID": f"CVE-2026-{i:04d}",
+            "Severity": "HIGH",
+            "PkgName": f"pkg-{i}",
+            "InstalledVersion": "1.0.0",
+            "Title": f"Finding {i}",
+            "Status": "affected",
+        }
+        for i in range(60)
+    ]
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    output_path = rg.generate_html_report(make_results(vulns))
+    with open(output_path, encoding="utf-8") as f:
+        content = f.read()
+
+    # All 60 rows must be present in the HTML for client-side pagination to work
+    assert "CVE-2026-0000" in content
+    assert "CVE-2026-0059" in content
+    assert 'id="pagination-controls"' in content
+    assert 'id="page-size"' in content
+    assert 'id="prev-page"' in content
+    assert 'id="next-page"' in content    
 
 
 # ---------- MARKDOWN REPORT TESTS ----------
