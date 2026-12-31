@@ -699,7 +699,9 @@ class ComposeOrchestrator:
             image_name = config.get('image')
             
             build = config.get('build')
-            if build:
+            # With dockerfile_inline, Compose does not read the Dockerfile that
+            # may be in the build context.
+            if build and _expects_local_dockerfile(build):
                 if isinstance(build, str):
                     dockerfile_path = os.path.join(build, 'Dockerfile')
                 elif isinstance(build, dict):
@@ -718,11 +720,10 @@ class ComposeOrchestrator:
                 else:
                     # Recorded also when the service has an image: the image is
                     # scanned, but the build never was.
-                    if _expects_local_dockerfile(build):
-                        missing_dockerfiles.append({
-                            "service": service_name,
-                            "path": os.path.normpath(dockerfile_path)
-                        })
+                    missing_dockerfiles.append({
+                        "service": service_name,
+                        "path": os.path.normpath(dockerfile_path)
+                    })
                     dockerfile_path = None
                     
             if not dockerfile_path and not image_name:
