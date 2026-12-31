@@ -350,3 +350,64 @@ def test_redacts_yaml_key_val_escaped_quotes_and_comment_secrets(
     line, expected, expected_count
 ):
     assert redact_content(f"{line}\n") == (f"{expected}\n", expected_count)
+
+
+@pytest.mark.parametrize(
+    "block, expected",
+    [
+        (
+            "command:\n  - redis-server\n  - --requirepass\n  - hunter2\n",
+            f"command:\n  - redis-server\n  - --requirepass\n  - {REDACTED}\n",
+        ),
+        (
+            'command:\n  - app\n  - "--password"\n  - "hunter 2" # dev\n',
+            f'command:\n  - app\n  - "--password"\n  - {REDACTED} # dev\n',
+        ),
+        (
+            "command:\n  - app\n  - '--api-key'\n  - 'secret-value'\n",
+            f"command:\n  - app\n  - '--api-key'\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - app\n  - --token # auth flag\n  - s3cr3t\n",
+            f"command:\n  - app\n  - --token # auth flag\n  - {REDACTED}\n",
+        ),
+        (
+            'command:\n  - app\n  - --password\n  - "hunter 2\n',
+            f"command:\n  - app\n  - --password\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - app\n  - --password\n  - 'a' b\n",
+            f"command:\n  - app\n  - --password\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - app\n  - --requirepass\n  - -hunter2\n",
+            f"command:\n  - app\n  - --requirepass\n  - {REDACTED}\n",
+        ),
+        (
+            'command:\n  - app\n  - --requirepass\n  - "-hunter2"\n',
+            f"command:\n  - app\n  - --requirepass\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - redis-server\n  - --requirepass hunter2\n",
+            f"command:\n  - redis-server\n  - --requirepass {REDACTED}\n",
+        ),
+    ],
+)
+def test_redacts_yaml_command_list_split_option_and_value(block, expected):
+    assert redact_content(block) == (expected, 1)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "command:\n  - redis-server\n  - --requirepass\n  - ${DB_PASSWORD}\n",
+        'command:\n  - redis-server\n  - --requirepass\n  - "${DB_PASSWORD}"\n',
+        "command:\n  - redis-server\n  - --requirepass\n  - $DB_PASSWORD\n",
+        "command:\n  - app\n  - --token-file\n  - /run/secrets/token\n",
+        "command:\n  - mongod\n  - --auth\n  - --bind_ip_all\n",
+        'command:\n  - mongod\n  - --auth\n  - "--bind_ip_all"\n',
+        "command:\n  - app\n  - --password\n- unrelated_item\n",
+    ],
+)
+def test_leaves_yaml_command_list_non_secret_next_item_alone(block):
+    assert redact_content(block) == (block, 0)

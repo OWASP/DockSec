@@ -99,7 +99,7 @@ _SECRET_OPTION = (
 )
 # "docker build --secret id=name" names a secret and does not hold it.
 _OPTION_VALUE = re.compile(
-    rf"(?P<lead>{_SECRET_OPTION}{_GAP})(?![-;&|<>)]|id=|type=)(?P<val>{_WORD})", re.IGNORECASE
+    rf"(?P<lead>{_SECRET_OPTION}{_GAP})(?![-;&|<>#)]|id=|type=)(?P<val>{_WORD})", re.IGNORECASE
 )
 
 # The same in an exec-form list: ["app", "--password", "hunter2"]
@@ -107,6 +107,23 @@ _OPTION_EXEC = re.compile(
     rf"(?P<lead>(?P<quote>[\"']){_SECRET_OPTION}(?P=quote)[\s\\]*,[\s\\]*(?P=quote))"
     r"(?!-)(?P<val>(?:(?!(?P=quote))[^\\\n]|\\.)*)(?=(?P=quote))",
     re.IGNORECASE,
+)
+
+# The same in a YAML block list where option and value are separate items:
+#   - --requirepass
+#   - hunter2
+# A subsequent long flag (--other) is skipped as a separate option, while
+# single-dash values (e.g. a password starting with "-") are still redacted.
+# If a value starts with an unclosed quote or has trailing text after quotes,
+# the fallback treats the rest of the line as the value (matching _WORD).
+_OPTION_YAML_LIST = re.compile(
+    r"^(?P<lead>(?P<indent>[ \t]*)-\s+(?P<opt_q>[\"']?)"
+    rf"{_SECRET_OPTION}(?P=opt_q)(?:[ \t]+#[^\r\n]*)?[ \t]*\r?\n"
+    r"(?P=indent)-\s+)"
+    r"(?![\"']?--)"
+    rf"(?:(?P<val>{_QUOTED}|[^\s\"'#][^\r\n]*?)(?P<end>(?:[ \t]+#[^\r\n]*)?[ \t]*)"
+    r"|(?P<rest>[\"'][^\r\n]*))(?P<cr>\r?)$",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # -p and -u hold a secret only in some commands, so these match the command up to
@@ -188,6 +205,17 @@ def _redact_arguments(content: str) -> Tuple[str, int]:
             return match.group(0)
         return match.group("lead") + _mask(header, header.group("end"))
 
+    def _mask_yaml_list(match: re.Match) -> str:
+        nonlocal count
+        value = match.group("val") if match.group("val") is not None else match.group("rest")
+        end = (match.group("end") or "") + (match.group("cr") or "")
+        if _is_placeholder(value) or _is_argument_placeholder(value):
+            return match.group(0)
+        if REDACTED not in value:  # Else it was counted when it was masked.
+            count += 1
+        return f"{match.group('lead')}{REDACTED}{end}"
+
+    content = _OPTION_YAML_LIST.sub(_mask_yaml_list, content)
     content = _OPTION_EXEC.sub(_mask, content)
     content = _OPTION_VALUE.sub(_mask, content)
     content = _HEADER.sub(_sub_header, content)
