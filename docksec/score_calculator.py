@@ -8,6 +8,8 @@ compliance report both depend on that number.
 
 import re
 from typing import Dict, Optional
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 from docksec.dockerfile import final_healthcheck, final_user
 from docksec.enums import Severity
 from docksec.provenance import DockerfileError, _instructions, find_base_images
@@ -503,22 +505,38 @@ class SecurityScoreCalculator:
             return False
 
     @staticmethod
-    def _is_dockerfile_content(content: str) -> bool:
-        """Whether content is a Dockerfile rather than Compose YAML.
+    def _is_compose_yaml(content: str) -> bool:
+        """Whether content is a Compose file rather than a Dockerfile.
 
         Compose scans currently pass the Compose file as dockerfile_path
-        (issue #550). That YAML has no FROM instruction, so Dockerfile-only
-        checks such as HEALTHCHECK must not run on it.
+        (issue #550). Detect the YAML mapping explicitly: a FROM-less
+        Dockerfile is still a Dockerfile and must still lose points for a
+        missing HEALTHCHECK.
         """
         try:
-            instructions = _instructions(content)
-        except DockerfileError:
-            return True
-        for _, instruction in instructions:
-            words = instruction.split()
-            if words and words[0].upper() == "FROM":
-                return True
-        return False
+            data = YAML(typ="safe").load(content)
+        except YAMLError:
+            return False
+        return isinstance(data, dict) and (
+            "services" in data or "include" in data
+        )
+
+    @staticmethod
+    def _compose_yaml_has_healthcheck(content: str) -> bool:
+        """Whether any Compose service defines a healthcheck: key."""
+        try:
+            data = YAML(typ="safe").load(content)
+        except YAMLError:
+            return False
+        if not isinstance(data, dict):
+            return False
+        services = data.get("services") or {}
+        if not isinstance(services, dict):
+            return False
+        return any(
+            isinstance(service, dict) and "healthcheck" in service
+            for service in services.values()
+        )
 
     @staticmethod
     def _base_image_penalty(dockerfile_content: str) -> int:
@@ -667,13 +685,16 @@ class SecurityScoreCalculator:
         # Without a HEALTHCHECK, orchestrators cannot detect unhealthy
         # containers and restart them automatically.
         # ------------------------------------------------------------------
-        if (
-            dockerfile_content
-            and self._is_dockerfile_content(dockerfile_content)
-            and not self._has_healthcheck(dockerfile_content)
-        ):
-            logger.debug("Config score: HEALTHCHECK missing (-10)")
-            score -= 10
+        if dockerfile_content:
+            if self._is_compose_yaml(dockerfile_content):
+                missing_healthcheck = not self._compose_yaml_has_healthcheck(
+                    dockerfile_content
+                )
+            else:
+                missing_healthcheck = not self._has_healthcheck(dockerfile_content)
+            if missing_healthcheck:
+                logger.debug("Config score: HEALTHCHECK missing (-10)")
+                score -= 10
 
         # ------------------------------------------------------------------
         # Check 5: Sensitive port exposure (-10 points)

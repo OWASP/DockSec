@@ -424,7 +424,7 @@ class TestComposeConfigurationAxis(unittest.TestCase):
 
         Compose scans currently pass the YAML as dockerfile_path (issue #550).
         The instruction parser finds no HEALTHCHECK there, so without a
-        Dockerfile-only gate every stack with healthcheck: would lose 10.
+        Compose YAML gate every stack with healthcheck: would lose 10.
         YAML still loses 25 for missing USER until #552 lands.
         """
         content = (
@@ -436,6 +436,37 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         )
         score = self.calc._calculate_config_score(_results(), content)
         self.assertEqual(score, 75.0)
+
+    def test_compose_yaml_with_inline_from_does_not_deduct_dockerfile_healthcheck(self):
+        """Compose detection must not key off FROM.
+
+        dockerfile_inline can contain a FROM line while the file is still
+        Compose YAML with a healthcheck: key.
+        """
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    build:\n"
+            "      dockerfile_inline: |\n"
+            "        FROM alpine:3.20\n"
+            "    healthcheck:\n"
+            '      test: ["CMD", "true"]\n'
+        )
+        score = self.calc._calculate_config_score(_results(), content)
+        self.assertEqual(score, 75.0)
+
+    def test_compose_without_healthcheck_deducts(self):
+        """Compose YAML with no healthcheck: key still loses the HEALTHCHECK 10.
+
+        YAML still loses 25 for missing USER until #552 lands.
+        """
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    image: nginx:1.31.6-alpine\n"
+        )
+        score = self.calc._calculate_config_score(_results(), content)
+        self.assertEqual(score, 65.0)
 
 
 class TestDockerfileConfigurationAxis(unittest.TestCase):
@@ -592,6 +623,29 @@ class TestDockerfileConfigurationAxis(unittest.TestCase):
                 "CMD true",
             ),
             100.0,
+        )
+
+    def test_from_less_dockerfile_without_healthcheck_deducts(self):
+        """A Dockerfile with no FROM is still a Dockerfile.
+
+        Absence of FROM must not skip the missing-HEALTHCHECK deduction.
+        """
+        self.assertEqual(self._healthcheck_score("USER app"), 90.0)
+
+    def test_dockerfile_parsing_as_yaml_services_include_is_still_judged(self):
+        """services/include keys must not hide a Dockerfile HEALTHCHECK check.
+
+        A file that mentions those keys is still a Dockerfile when it has
+        FROM/USER instructions, so a missing HEALTHCHECK still deducts.
+        """
+        self.assertEqual(
+            self._healthcheck_score(
+                "services: {}",
+                "include: []",
+                "FROM python:3.12",
+                "USER app",
+            ),
+            90.0,
         )
 
 
