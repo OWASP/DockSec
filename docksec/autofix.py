@@ -206,18 +206,19 @@ def _add_user(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     commands = [index for index, words in build_stages(lines)[-1]
                 if words[0].upper() in ("CMD", "ENTRYPOINT")]
     insert_at = commands[-1] if commands else -1
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
     block = [
-        "# Added by docksec --fix: run as a non-root user\n",
+        f"# Added by docksec --fix: run as a non-root user{newline}",
         # The base image or a heredoc may hold the user already, out of sight of the file.
         f"RUN id -u {DEFAULT_USER} >/dev/null 2>&1 || "
         f"useradd --create-home --shell /bin/false {DEFAULT_USER} || "
-        f"adduser -D -s /bin/false {DEFAULT_USER}\n",
-        f"USER {DEFAULT_USER}\n",
+        f"adduser -D -s /bin/false {DEFAULT_USER}{newline}",
+        f"USER {DEFAULT_USER}{newline}",
     ]
     new_lines = list(lines)
     if insert_at == -1:
         if new_lines and not new_lines[-1].endswith("\n"):
-            new_lines[-1] += "\n"
+            new_lines[-1] += newline
         new_lines.extend(block)
         return new_lines, f"appended 'USER {DEFAULT_USER}'"
 
@@ -237,7 +238,7 @@ def _apt_no_recommends(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     # The flag belongs to an install only if it comes before the end of that
     # shell command: &&, ||, ;, |, or a newline that is not a line continuation.
     flag_in_same_command = re.compile(
-        r"(?:(?!&&|\|\||;|\||(?<!\\)\n)[\s\S])*?--no-install-recommends"
+        r"(?:(?!&&|\|\||;|\||(?<!\\)(?<!\\\r)\n)[\s\S])*?--no-install-recommends"
     )
     new_lines, touched = list(lines), []
     for _, instruction, indices in _instruction_records("".join(lines)):
@@ -365,7 +366,8 @@ def apply_to_dockerfile(
     """
     result = FixResult()
 
-    with open(dockerfile_path, "r", encoding="utf-8") as handle:
+    # newline="" here and below keeps the line endings of the file as they are.
+    with open(dockerfile_path, "r", encoding="utf-8", newline="") as handle:
         result.original_content = handle.read()
 
     lines = result.original_content.splitlines(keepends=True)
@@ -408,7 +410,7 @@ def apply_to_dockerfile(
         shutil.copy2(dockerfile_path, backup_path)
         result.backup_path = backup_path
 
-    with open(dockerfile_path, "w", encoding="utf-8") as handle:
+    with open(dockerfile_path, "w", encoding="utf-8", newline="") as handle:
         handle.write(result.new_content)
 
     return result
