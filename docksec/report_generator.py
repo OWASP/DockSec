@@ -21,7 +21,7 @@ import warnings
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from docksec import output
+from docksec import completeness, output
 from docksec.config import RESULTS_DIR, TEMPLATES_DIR
 from docksec.enums import Severity
 from docksec.score_calculator import SCORE_VERSION
@@ -81,12 +81,12 @@ class ReportGenerator:
             
         logger.info(f"ReportGenerator initialized. Reports will be saved to: {self.results_dir}")
 
-    def set_analysis_score(self, score: float) -> None:
+    def set_analysis_score(self, score: Optional[float]) -> None:
         """
         Set the security analysis score for reports.
 
         Args:
-            score: Security score (0-100)
+            score: Security score (0-100), or None when nothing was checked
         """
         self.analysis_score = score
         logger.debug(f"Analysis score set to: {score}")
@@ -206,6 +206,21 @@ class ReportGenerator:
                 }
             ],
         }
+
+        # Without this, a failed scan and a clean one are the same file.
+        gaps = self._detection_gaps(results)
+        if gaps:
+            sarif_doc["runs"][0]["invocations"] = [{
+                "executionSuccessful": False,
+                "toolExecutionNotifications": [
+                    {
+                        "descriptor": {"id": gap["code"]},
+                        "level": "error",
+                        "message": {"text": gap["message"]},
+                    }
+                    for gap in gaps
+                ],
+            }]
 
         try:
             with open(output_file, "w") as f:
@@ -626,8 +641,19 @@ class ReportGenerator:
                 "Dockerfile:", results.get("dockerfile_path", "N/A")
             )
             pdf.multi_cell_with_title("Scan Date:", results.get("timestamp", ""))
-            pdf.multi_cell_with_title("Analysis Score:", str(self.analysis_score))
+            pdf.multi_cell_with_title(
+                "Analysis Score:",
+                "N/A" if self.analysis_score is None else str(self.analysis_score),
+            )
             pdf.ln(5)
+
+            gaps = self._detection_gaps(results)
+            if gaps:
+                pdf.add_section_header("Incomplete Scan")
+                pdf.set_font("helvetica", "", 10)
+                for gap in gaps:
+                    pdf.multi_cell(0, 5, gap["message"], new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+                pdf.ln(5)
 
             # AI Dockerfile Analysis (if available)
             if "ai_findings" in results:
@@ -751,7 +777,12 @@ class ReportGenerator:
 
                 if results["dockerfile_scan"]["success"]:
                     pdf.set_font("helvetica", "", 10)
-                    pdf.cell(0, 7, "No Dockerfile linting issues found.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+                    lint_result = (
+                        "The Dockerfile was not fully checked."
+                        if results.get("dockerfile_scan_errors")
+                        else "No Dockerfile linting issues found."
+                    )
+                    pdf.cell(0, 7, lint_result, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
                 else:
                     pdf.set_font("helvetica", "", 10)
                     pdf.cell(0, 7, "Dockerfile linting issues:", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -772,9 +803,11 @@ class ReportGenerator:
             unrated_note = self._unrated_note(results)
 
             pdf.set_font("helvetica", "", 10)
-            if not vulnerabilities and not unrated_note:
+            if not vulnerabilities and (gaps or not unrated_note):
                 pdf.cell(
-                    0, 7, "No vulnerabilities found.",
+                    0, 7,
+                    "No vulnerabilities listed, but the scan is incomplete." if gaps
+                    else "No vulnerabilities found.",
                     new_x=XPos.LMARGIN, new_y=YPos.NEXT,
                 )
             elif vulnerabilities:
@@ -902,6 +935,8 @@ class ReportGenerator:
                 suppressed_count=results.get("suppressed_count"),
                 ignore_file=results.get("ignore_file"),
                 unrated_note=self._unrated_note(results),
+                gaps=self._detection_gaps(results),
+                dockerfile_unchecked=bool(results.get("dockerfile_scan_errors")),
             )
 
             # Save the HTML file
@@ -952,6 +987,14 @@ class ReportGenerator:
                 "**Analysis Score:** "
                 f"{self.analysis_score if self.analysis_score is not None else 'N/A'}",
                 "",
+            ]
+            gaps = self._detection_gaps(results)
+            for gap in gaps:
+                lines.extend([
+                    f"> **Incomplete scan:** {self._escape_markdown(gap['message'])}",
+                    "",
+                ])
+            lines += [
                 "## Severity Summary",
                 "",
                 "| Severity | Count |",
@@ -965,7 +1008,7 @@ class ReportGenerator:
                     lines.append(f"| {severity} | {count} |")
             unrated_note = self._unrated_note(results)
             empty = (
-                "No vulnerabilities listed" if unrated_note
+                "No vulnerabilities listed" if unrated_note or gaps
                 else "No vulnerabilities found"
             )
             if not any(severity_counts.values()):
@@ -1075,6 +1118,23 @@ class ReportGenerator:
             .replace("|", "\\|")
             .replace("\n", " ")
         )
+
+    @staticmethod
+    def _detection_gaps(results: Dict) -> List[Dict]:
+        """What the scan could not check, so findings may be missing.
+
+        The CLI records this before it writes reports. Other callers may not,
+        so it is derived here when the results say whether the image scan ran.
+        """
+        record = results.get("completeness")
+        if record is None and "image_scan" in results:
+            record = completeness.build(
+                results, dockerfile_errors=results.get("dockerfile_scan_errors")
+            ).to_dict()
+        return [
+            gap for gap in (record or {}).get("gaps", [])
+            if gap.get("impact") == completeness.DETECTION
+        ]
 
     @staticmethod
     def _unrated_note(results: Dict) -> str:

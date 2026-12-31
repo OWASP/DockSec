@@ -144,6 +144,12 @@ Coverage
 A scan with a detection gap exits `3`, not `0`. Use `--incomplete-policy fail`
 to make CI treat any detection gap as fatal.
 
+The HTML, PDF, Markdown, JSON and SARIF reports name each detection gap too, so
+a failed scan does not read as a clean one. In SARIF it is an `invocations`
+entry with `executionSuccessful: false`. A score from such a scan is rated
+`INCOMPLETE` unless it is already `POOR`, and there is no score (`N/A`, or
+`null` in JSON) when nothing could be checked.
+
 ## Machine-readable output
 
 | Flag | Output |

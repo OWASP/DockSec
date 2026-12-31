@@ -172,8 +172,12 @@ def severity_table(counts: Dict[str, int]) -> None:
     console.print(table)
 
 
-def score(value, rating: Optional[str] = None) -> None:
-    """Render the security score with a color-coded rating band."""
+def score(value, rating: Optional[str] = None, incomplete: bool = False) -> None:
+    """Render the security score with a color-coded rating band.
+
+    ``incomplete`` marks a scan with a detection gap. Findings may be missing,
+    so the score can only be too high: POOR stays, any better band does not.
+    """
     console = get_console()
     try:
         numeric = float(value)
@@ -182,6 +186,8 @@ def score(value, rating: Optional[str] = None) -> None:
         return
 
     band, style = _score_band(numeric)
+    if incomplete and band != "POOR":
+        band, style = "INCOMPLETE", "yellow"
     label = rating or band
     if not is_quiet():
         console.print()
