@@ -49,20 +49,24 @@ def resolve_inside(path: str, root: Path) -> Path:
 def scan_args(kind: str, target: str, root: Path) -> List[str]:
     """Build the CLI argument list for one scan. AI analysis is always off."""
     cli = [sys.executable, "-m", "docksec.cli"]
+    # A scanner that could not run exits 3 instead of 0, so a partial scan is
+    # reported as an error rather than as a clean result.
+    flags = ["--json", "--incomplete-policy", "fail"]
     if kind == "dockerfile":
-        return cli + [str(resolve_inside(target, root)), "--scan-only", "--json"]
+        return cli + [str(resolve_inside(target, root)), "--scan-only", *flags]
     if kind == "compose":
         return cli + [
             "--compose",
             str(resolve_inside(target, root)),
             "--scan-only",
-            "--json",
+            *flags,
         ]
     if kind == "image":
         if target.startswith("-"):
             raise ValueError(f"Invalid image name: {target}")
         image = DockerSecurityScanner._validate_image_name(target)
-        return cli + ["--image-only", "-i", image, "--json"]
+        # The "=" form keeps argparse from reading the name as an option.
+        return cli + ["--image-only", f"--image={image}", *flags]
     raise ValueError(f"Unknown scan kind: {kind}")
 
 

@@ -268,7 +268,8 @@ pip install "docksec[mcp]"
 
 Tools: `scan_dockerfile(path)`, `scan_compose(path)`, `scan_image(image)` and
 `explain_finding(id)`. Scans run with the AI pass off, paths must be inside the
-folder the server starts in, and secrets are redacted from the results.
+folder the server starts in, and secrets are redacted from the results. A scan
+that could not run every scanner is returned as an error, not as a result.
 
 Claude Code:
 

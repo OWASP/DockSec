@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from docksec import mcp_server
+from docksec.cli import build_parser
 
 
 @pytest.fixture
@@ -48,6 +49,9 @@ def test_rejects_empty_directories_and_missing_files(workdir, path):
         mcp_server.resolve_inside(path, workdir)
 
 
+FLAGS = ["--json", "--incomplete-policy", "fail"]
+
+
 def test_dockerfile_scan_runs_the_cli_with_ai_off(workdir):
     args = mcp_server.scan_args("dockerfile", "Dockerfile", workdir)
     assert args == [
@@ -56,28 +60,45 @@ def test_dockerfile_scan_runs_the_cli_with_ai_off(workdir):
         "docksec.cli",
         str(workdir / "Dockerfile"),
         "--scan-only",
-        "--json",
+        *FLAGS,
     ]
 
 
 def test_compose_scan_runs_the_cli_with_ai_off(workdir):
     args = mcp_server.scan_args("compose", "svc/compose.yml", workdir)
-    assert args[-4:] == [
+    assert args[3:] == [
         "--compose",
         str(workdir / "svc" / "compose.yml"),
         "--scan-only",
-        "--json",
+        *FLAGS,
     ]
+
+
+@pytest.mark.parametrize(
+    "kind, target", [("dockerfile", "Dockerfile"), ("image", "nginx")]
+)
+def test_partial_scans_exit_3(workdir, kind, target):
+    args = build_parser().parse_args(mcp_server.scan_args(kind, target, workdir)[3:])
+    assert args.incomplete_policy == "fail"
+
+
+@pytest.mark.parametrize("image", ["nginx:1.27", "@sha256:abc", "registry:5000/app"])
+def test_cli_reads_the_image_as_the_image(workdir, image):
+    args = build_parser().parse_args(mcp_server.scan_args("image", image, workdir)[3:])
+    assert args.image == image
+    assert args.image_only and args.dockerfile is None
 
 
 def test_image_scan_validates_the_image_name(workdir):
-    assert mcp_server.scan_args("image", "nginx:1.27", workdir)[-4:] == [
-        "--image-only",
-        "-i",
-        "nginx:1.27",
-        "--json",
-    ]
-    for bad in ["nginx; rm -rf /", "../nginx", "--fix", ""]:
+    for bad in [
+        "nginx; rm -rf /",
+        "../nginx",
+        "--fix",
+        "",
+        "a b",
+        "a\nb",
+        "/etc/passwd",
+    ]:
         with pytest.raises(ValueError):
             mcp_server.scan_args("image", bad, workdir)
     with pytest.raises(ValueError, match="Unknown scan kind"):
@@ -186,9 +207,9 @@ def test_each_tool_runs_its_scan(monkeypatch, workdir):
     assert [r.is_error for r in results] == [False] * 4
     assert [json.loads(r.content[0].text) for r in results[:3]] == [{"ok": True}] * 3
     assert seen == [
-        [str(workdir / "Dockerfile"), "--scan-only", "--json"],
-        ["--compose", str(workdir / "svc" / "compose.yml"), "--scan-only", "--json"],
-        ["--image-only", "-i", "nginx:1.27", "--json"],
+        [str(workdir / "Dockerfile"), "--scan-only", *FLAGS],
+        ["--compose", str(workdir / "svc" / "compose.yml"), "--scan-only", *FLAGS],
+        ["--image-only", "--image=nginx:1.27", *FLAGS],
     ]
     assert "Pin the base image" in results[3].content[0].text
 
