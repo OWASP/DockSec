@@ -179,7 +179,7 @@ class ReportGenerator:
 
         vulnerabilities = results.get("json_data", [])
         artifact_uri = self._sarif_artifact_uri(results)
-        root_dir, compose_dir = self._sarif_root_and_compose_dir(results)
+        base_dir, compose_prefix = self._sarif_compose_context(results)
 
         rules: Dict[str, Dict] = {}
         sarif_results = []
@@ -194,8 +194,8 @@ class ReportGenerator:
                     rule_id,
                     vuln,
                     artifact_uri,
-                    base_dir=root_dir,
-                    compose_dir=compose_dir,
+                    base_dir=base_dir,
+                    compose_prefix=compose_prefix,
                 )
             )
 
@@ -349,18 +349,6 @@ class ReportGenerator:
             return ""
 
     @staticmethod
-    def _find_repo_root(start_dir: str) -> Optional[str]:
-        """Walk up from ``start_dir`` to find the enclosing git repository root."""
-        current = os.path.abspath(start_dir)
-        while True:
-            if os.path.exists(os.path.join(current, ".git")):
-                return current
-            parent = os.path.dirname(current)
-            if parent == current:
-                return None
-            current = parent
-
-    @staticmethod
     def _relpath_posix(target_path: str, base_dir: str) -> Optional[str]:
         """Return ``target_path`` relative to ``base_dir`` in POSIX form, or None."""
         try:
@@ -370,44 +358,37 @@ class ReportGenerator:
         return posixpath.normpath(rel.replace("\\", "/"))
 
     @staticmethod
-    def _sarif_root_and_compose_dir(
-        results: Dict,
-    ) -> Tuple[Optional[str], Optional[str]]:
-        """Return ``(root_dir, file_dir)`` for resolving SARIF artifact URIs.
+    def _sarif_compose_context(results: Dict) -> Tuple[Optional[str], str]:
+        """Return ``(base_dir, compose_prefix)`` derived deterministically from ``dockerfile_path``.
 
-        Prefers the enclosing git repository root, then the current working
-        directory when it contains the scanned file, and finally the scanned
-        file's own directory.
+        ``base_dir`` is the absolute directory of the scanned file (used to turn
+        absolute service Dockerfile paths into relative ones). ``compose_prefix``
+        is the normalized relative POSIX directory of ``dockerfile_path`` when it
+        was given as a relative subdirectory path (for example ``deploy`` for
+        ``deploy/docker-compose.yml``), or ``""`` otherwise.
         """
         dockerfile_path = results.get("dockerfile_path")
         if not dockerfile_path or str(dockerfile_path).startswith("N/A"):
-            return None, None
-        abs_path = os.path.abspath(str(dockerfile_path))
-        file_dir = os.path.dirname(abs_path)
-        repo_root = ReportGenerator._find_repo_root(file_dir)
-        if repo_root is not None:
-            return repo_root, file_dir
-        cwd = os.path.abspath(os.getcwd())
-        rel_to_cwd = ReportGenerator._relpath_posix(abs_path, cwd)
-        if rel_to_cwd is not None and rel_to_cwd != ".." and not rel_to_cwd.startswith("../"):
-            return cwd, file_dir
-        return file_dir, file_dir
+            return None, ""
+        raw = str(dockerfile_path).strip()
+        base_dir = os.path.dirname(os.path.abspath(raw))
+        is_windows_abs = bool(re.match(r"^[A-Za-z]:[/\\]", raw)) or raw.startswith("\\\\")
+        if is_windows_abs or raw.startswith("/") or os.path.isabs(raw):
+            return base_dir, ""
+        norm = posixpath.normpath(raw.replace("\\", "/"))
+        prefix = posixpath.dirname(norm)
+        if not prefix or prefix in (".", "..") or prefix.startswith("../") or ":" in prefix:
+            return base_dir, ""
+        return base_dir, prefix
 
     def _sarif_artifact_uri(self, results: Dict) -> str:
-        """Resolve the repo-relative file URI SARIF results should point at.
+        """Resolve the file SARIF results should point at.
 
-        Falls back to the file basename when the path cannot be expressed
-        relative to the workspace root, or to the image name when there is no
-        Dockerfile/compose file on disk (image-only scans).
+        Falls back to the image name when there is no Dockerfile/compose file
+        on disk (image-only scans), so results still have a valid location.
         """
         dockerfile_path = results.get("dockerfile_path")
         if dockerfile_path and not str(dockerfile_path).startswith("N/A"):
-            root_dir, _ = self._sarif_root_and_compose_dir(results)
-            normalized = self._normalize_sarif_uri(
-                str(dockerfile_path), base_dir=root_dir
-            )
-            if normalized is not None:
-                return normalized
             return os.path.basename(str(dockerfile_path))
         return self.image_name or "docksec-scan"
 
@@ -492,7 +473,7 @@ class ReportGenerator:
         vuln: Dict,
         artifact_uri: str,
         base_dir: Optional[str] = None,
-        compose_dir: Optional[str] = None,
+        compose_prefix: str = "",
     ) -> Dict:
         """Build one SARIF result for a finding."""
         pkg = vuln.get("PkgName")
@@ -502,7 +483,7 @@ class ReportGenerator:
             message = f"{message} ({pkg}{'@' + version if version else ''})"
 
         resolved_uri, region = ReportGenerator._sarif_location(
-            vuln, artifact_uri, base_dir=base_dir, compose_dir=compose_dir
+            vuln, artifact_uri, base_dir=base_dir, compose_prefix=compose_prefix
         )
         location = {
             "physicalLocation": {
@@ -571,9 +552,9 @@ class ReportGenerator:
     def _normalize_sarif_uri(
         path_str: str,
         base_dir: Optional[str] = None,
-        compose_dir: Optional[str] = None,
+        compose_prefix: str = "",
     ) -> Optional[str]:
-        """Normalize a file path to a safe repo-relative POSIX SARIF URI.
+        """Normalize a Dockerfile path to a safe repo-relative POSIX SARIF URI.
 
         Returns None when the path cannot be resolved safely inside ``base_dir``
         (for example, parent traversal, an absolute path outside the workspace,
@@ -592,20 +573,12 @@ class ReportGenerator:
             posix_rel = ReportGenerator._relpath_posix(raw, base_dir)
             if posix_rel is None:
                 return None
-        elif (
-            base_dir
-            and compose_dir
-            and os.path.abspath(compose_dir) != os.path.abspath(base_dir)
-            and not os.path.isfile(os.path.join(base_dir, raw))
-            and os.path.isfile(os.path.join(compose_dir, raw))
-        ):
-            posix_rel = ReportGenerator._relpath_posix(
-                os.path.join(compose_dir, raw), base_dir
-            )
-            if posix_rel is None:
-                return None
+            if compose_prefix:
+                posix_rel = posixpath.normpath(f"{compose_prefix}/{posix_rel}")
         else:
             posix_rel = posixpath.normpath(raw.replace("\\", "/"))
+            if compose_prefix and not posix_rel.startswith(f"{compose_prefix}/"):
+                posix_rel = posixpath.normpath(f"{compose_prefix}/{posix_rel}")
 
         if (
             posix_rel in ("", ".", "..")
@@ -621,7 +594,7 @@ class ReportGenerator:
         vuln: Dict,
         artifact_uri: str,
         base_dir: Optional[str] = None,
-        compose_dir: Optional[str] = None,
+        compose_prefix: str = "",
     ) -> Tuple[str, Optional[Dict]]:
         """Resolve the SARIF artifact URI and optional region for one finding.
 
@@ -638,7 +611,7 @@ class ReportGenerator:
             inner_path = ReportGenerator._extract_service_target_path(target)
             if inner_path is not None:
                 resolved_uri = ReportGenerator._normalize_sarif_uri(
-                    inner_path, base_dir=base_dir, compose_dir=compose_dir
+                    inner_path, base_dir=base_dir, compose_prefix=compose_prefix
                 )
                 if resolved_uri is not None:
                     region = (
@@ -674,8 +647,6 @@ class ReportGenerator:
             return None
         filename, service, line_str = parts
         if not filename or not service or not line_str.isdigit():
-            return None
-        if "/" in filename or "\\" in filename:
             return None
         if any(ch in service for ch in ("/", "\\", "@")) or any(
             ch.isspace() for ch in service

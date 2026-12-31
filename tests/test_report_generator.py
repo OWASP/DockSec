@@ -835,8 +835,8 @@ def test_sarif_severity_level_mapping():
 
 
 def test_sarif_region_parses_compose_target_line_number():
-    region = ReportGenerator._sarif_region("docker-compose.yml:web:12")
-    assert region == {"startLine": 12}
+    assert ReportGenerator._sarif_region("docker-compose.yml:web:12") == {"startLine": 12}
+    assert ReportGenerator._sarif_region("deploy/docker-compose.yml:web:8") == {"startLine": 8}
 
 
 def test_sarif_region_none_for_non_numeric_target():
@@ -854,8 +854,7 @@ def test_sarif_region_none_for_non_numeric_target():
         "localhost:5000/app:16",
         "registry.example.com:5000/org/app:2024",
         "repo:1@sha256:1234",
-        "dir/docker-compose.yml:web:12",
-        r"dir\docker-compose.yml:web:12",
+        "http://example.com:8080",
         "docker-compose.yml:web:0",
         "docker-compose.yml::12",
         ":web:12",
@@ -898,13 +897,7 @@ def test_normalize_sarif_uri_rejects_unsafe_paths(path_str, base_dir):
     assert ReportGenerator._normalize_sarif_uri(path_str, base_dir=base_dir) is None
 
 
-def test_normalize_sarif_uri_handles_relpath_value_error(monkeypatch, tmp_path):
-    repo = tmp_path / "repo"
-    deploy = repo / "deploy"
-    web_df = deploy / "services" / "web" / "Dockerfile"
-    web_df.parent.mkdir(parents=True)
-    web_df.write_text("FROM alpine\n", encoding="utf-8")
-
+def test_normalize_sarif_uri_handles_relpath_value_error(monkeypatch):
     def _raise_value_error(_path, _start):
         raise ValueError("paths are on different drives")
 
@@ -915,24 +908,25 @@ def test_normalize_sarif_uri_handles_relpath_value_error(monkeypatch, tmp_path):
         )
         is None
     )
-    assert (
-        ReportGenerator._normalize_sarif_uri(
-            "./services/web/Dockerfile", base_dir=str(repo), compose_dir=str(deploy)
-        )
-        is None
-    )
 
 
-def test_sarif_root_and_compose_dir_none_for_image_only_scan():
-    assert ReportGenerator._sarif_root_and_compose_dir(
+def test_sarif_compose_context_handles_image_only_and_escaping_paths():
+    assert ReportGenerator._sarif_compose_context(
         {"dockerfile_path": "N/A - Image-only scan"}
-    ) == (None, None)
-    assert ReportGenerator._sarif_root_and_compose_dir({}) == (None, None)
-
-
-def test_sarif_artifact_uri_falls_back_to_basename_when_unnormalizable(tmp_path):
-    rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
-    assert rg._sarif_artifact_uri({"dockerfile_path": "../outside/Dockerfile"}) == "Dockerfile"
+    ) == (None, "")
+    assert ReportGenerator._sarif_compose_context({}) == (None, "")
+    _, prefix = ReportGenerator._sarif_compose_context(
+        {"dockerfile_path": "../outside/docker-compose.yml"}
+    )
+    assert prefix == ""
+    _, root_prefix = ReportGenerator._sarif_compose_context(
+        {"dockerfile_path": "docker-compose.yml"}
+    )
+    assert root_prefix == ""
+    _, subdir_prefix = ReportGenerator._sarif_compose_context(
+        {"dockerfile_path": "deploy/docker-compose.yml"}
+    )
+    assert subdir_prefix == "deploy"
 
 
 @pytest.mark.parametrize("line", [True, False, 0, -5])
@@ -1073,23 +1067,18 @@ def test_sarif_report_compose_service_dockerfile_locations(tmp_path):
     ]
 
 
-def test_sarif_report_compose_subdirectory_anchors_to_repo_root(tmp_path):
-    repo = tmp_path / "repo"
-    (repo / ".git").mkdir(parents=True)
-    deploy = repo / "deploy"
-    compose_file = deploy / "docker-compose.yml"
+def test_sarif_report_compose_subdirectory_prefixes_service_uris(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    deploy = workspace / "deploy"
     web_df = deploy / "services" / "web" / "Dockerfile"
-    web_df.parent.mkdir(parents=True)
-    web_df.write_text("FROM alpine\n", encoding="utf-8")
-    shared_df = repo / "shared" / "Dockerfile"
-    shared_df.parent.mkdir(parents=True)
-    shared_df.write_text("FROM alpine\n", encoding="utf-8")
     outside_df = tmp_path / "outside" / "Dockerfile"
+    deploy.mkdir(parents=True)
+    monkeypatch.chdir(workspace)
 
     vulns = [
         {
             "VulnerabilityID": "compose-privileged",
-            "Target": "docker-compose.yml:web:8",
+            "Target": "deploy/docker-compose.yml:web:8",
             "PkgName": "docker-compose",
             "InstalledVersion": "N/A",
             "Severity": "CRITICAL",
@@ -1140,48 +1129,17 @@ def test_sarif_report_compose_subdirectory_anchors_to_repo_root(tmp_path):
             "Title": "Image runs as root",
             "Line": 7,
         },
-    ]
-
-    rg = ReportGenerator(image_name="Multiple Services", results_dir=str(tmp_path))
-    scan_results = make_results(vulns)
-    scan_results["dockerfile_path"] = str(compose_file)
-    scan_results["scan_mode"] = "compose"
-    output_path = rg.generate_sarif_report(scan_results, tool_version="1.2.3")
-    with open(output_path) as f:
-        locations = [
-            r["locations"][0]["physicalLocation"]
-            for r in json.load(f)["runs"][0]["results"]
-        ]
-
-    assert locations == [
-        {"artifactLocation": {"uri": "deploy/docker-compose.yml"}, "region": {"startLine": 8}},
-        {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 12}},
-        {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 10}},
-        {"artifactLocation": {"uri": "deploy/services/api/Dockerfile"}, "region": {"startLine": 5}},
-        {"artifactLocation": {"uri": "shared/Dockerfile"}, "region": {"startLine": 3}},
-        {"artifactLocation": {"uri": "deploy/docker-compose.yml"}},
-    ]
-
-
-def test_sarif_report_compose_subdirectory_without_git_uses_cwd(tmp_path, monkeypatch):
-    workspace = tmp_path / "workspace"
-    deploy = workspace / "deploy"
-    web_df = deploy / "services" / "web" / "Dockerfile"
-    web_df.parent.mkdir(parents=True)
-    web_df.write_text("FROM alpine\n", encoding="utf-8")
-    monkeypatch.chdir(workspace)
-
-    vulns = [
         {
-            "VulnerabilityID": "DL3008",
-            "Target": f"web ({web_df})",
+            "VulnerabilityID": "DS002",
+            "Target": "escape (../../outside/Dockerfile)",
             "PkgName": "dockerfile",
             "InstalledVersion": "N/A",
-            "Severity": "MEDIUM",
-            "Title": "Pin versions",
-            "Line": 6,
-        }
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 9,
+        },
     ]
+
     rg = ReportGenerator(image_name="Multiple Services", results_dir=str(tmp_path))
     scan_results = make_results(vulns)
     scan_results["dockerfile_path"] = "deploy/docker-compose.yml"
@@ -1194,7 +1152,13 @@ def test_sarif_report_compose_subdirectory_without_git_uses_cwd(tmp_path, monkey
         ]
 
     assert locations == [
-        {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 6}},
+        {"artifactLocation": {"uri": "docker-compose.yml"}, "region": {"startLine": 8}},
+        {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 12}},
+        {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 10}},
+        {"artifactLocation": {"uri": "deploy/services/api/Dockerfile"}, "region": {"startLine": 5}},
+        {"artifactLocation": {"uri": "shared/Dockerfile"}, "region": {"startLine": 3}},
+        {"artifactLocation": {"uri": "docker-compose.yml"}},
+        {"artifactLocation": {"uri": "docker-compose.yml"}},
     ]
 
 
