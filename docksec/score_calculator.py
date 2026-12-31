@@ -505,8 +505,8 @@ class SecurityScoreCalculator:
             return False
 
     @staticmethod
-    def _is_compose_yaml(content: str) -> bool:
-        """Whether content is a Compose file rather than a Dockerfile.
+    def _compose_yaml_data(content: str) -> Optional[dict]:
+        """Parse Compose YAML once, or None when content is not Compose.
 
         Compose scans currently pass the Compose file as dockerfile_path
         (issue #550). Detect the YAML mapping explicitly: a FROM-less
@@ -516,20 +516,14 @@ class SecurityScoreCalculator:
         try:
             data = YAML(typ="safe").load(content)
         except YAMLError:
-            return False
-        return isinstance(data, dict) and (
-            "services" in data or "include" in data
-        )
+            return None
+        if isinstance(data, dict) and ("services" in data or "include" in data):
+            return data
+        return None
 
     @staticmethod
-    def _compose_yaml_has_healthcheck(content: str) -> bool:
+    def _compose_yaml_has_healthcheck(data: dict) -> bool:
         """Whether any Compose service defines a healthcheck: key."""
-        try:
-            data = YAML(typ="safe").load(content)
-        except YAMLError:
-            return False
-        if not isinstance(data, dict):
-            return False
         services = data.get("services") or {}
         if not isinstance(services, dict):
             return False
@@ -686,9 +680,10 @@ class SecurityScoreCalculator:
         # containers and restart them automatically.
         # ------------------------------------------------------------------
         if dockerfile_content:
-            if self._is_compose_yaml(dockerfile_content):
+            compose_data = self._compose_yaml_data(dockerfile_content)
+            if compose_data is not None:
                 missing_healthcheck = not self._compose_yaml_has_healthcheck(
-                    dockerfile_content
+                    compose_data
                 )
             else:
                 missing_healthcheck = not self._has_healthcheck(dockerfile_content)
