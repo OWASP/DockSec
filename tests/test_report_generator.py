@@ -888,6 +888,8 @@ def test_extract_service_target_path_rejects_non_service_targets(target):
         ("/repo/services/web/Dockerfile", None),
         (r"C:\repo\services\web\Dockerfile", "/repo"),
         ("C:Dockerfile", None),
+        ("postgres:16", None),
+        ("localhost:5000/app:16", None),
         ("../outside/Dockerfile", None),
         (".", None),
     ],
@@ -896,7 +898,13 @@ def test_normalize_sarif_uri_rejects_unsafe_paths(path_str, base_dir):
     assert ReportGenerator._normalize_sarif_uri(path_str, base_dir=base_dir) is None
 
 
-def test_normalize_sarif_uri_handles_relpath_value_error(monkeypatch):
+def test_normalize_sarif_uri_handles_relpath_value_error(monkeypatch, tmp_path):
+    repo = tmp_path / "repo"
+    deploy = repo / "deploy"
+    web_df = deploy / "services" / "web" / "Dockerfile"
+    web_df.parent.mkdir(parents=True)
+    web_df.write_text("FROM alpine\n", encoding="utf-8")
+
     def _raise_value_error(_path, _start):
         raise ValueError("paths are on different drives")
 
@@ -907,11 +915,24 @@ def test_normalize_sarif_uri_handles_relpath_value_error(monkeypatch):
         )
         is None
     )
+    assert (
+        ReportGenerator._normalize_sarif_uri(
+            "./services/web/Dockerfile", base_dir=str(repo), compose_dir=str(deploy)
+        )
+        is None
+    )
 
 
-def test_sarif_base_dir_none_for_image_only_scan():
-    assert ReportGenerator._sarif_base_dir({"dockerfile_path": "N/A - Image-only scan"}) is None
-    assert ReportGenerator._sarif_base_dir({}) is None
+def test_sarif_root_and_compose_dir_none_for_image_only_scan():
+    assert ReportGenerator._sarif_root_and_compose_dir(
+        {"dockerfile_path": "N/A - Image-only scan"}
+    ) == (None, None)
+    assert ReportGenerator._sarif_root_and_compose_dir({}) == (None, None)
+
+
+def test_sarif_artifact_uri_falls_back_to_basename_when_unnormalizable(tmp_path):
+    rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
+    assert rg._sarif_artifact_uri({"dockerfile_path": "../outside/Dockerfile"}) == "Dockerfile"
 
 
 @pytest.mark.parametrize("line", [True, False, 0, -5])
@@ -1050,6 +1071,159 @@ def test_sarif_report_compose_service_dockerfile_locations(tmp_path):
         {"artifactLocation": {"uri": "docker-compose.yml"}},
         {"artifactLocation": {"uri": "docker-compose.yml"}},
     ]
+
+
+def test_sarif_report_compose_subdirectory_anchors_to_repo_root(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    deploy = repo / "deploy"
+    compose_file = deploy / "docker-compose.yml"
+    web_df = deploy / "services" / "web" / "Dockerfile"
+    web_df.parent.mkdir(parents=True)
+    web_df.write_text("FROM alpine\n", encoding="utf-8")
+    shared_df = repo / "shared" / "Dockerfile"
+    shared_df.parent.mkdir(parents=True)
+    shared_df.write_text("FROM alpine\n", encoding="utf-8")
+    outside_df = tmp_path / "outside" / "Dockerfile"
+
+    vulns = [
+        {
+            "VulnerabilityID": "compose-privileged",
+            "Target": "docker-compose.yml:web:8",
+            "PkgName": "docker-compose",
+            "InstalledVersion": "N/A",
+            "Severity": "CRITICAL",
+            "Title": "Privileged Container",
+        },
+        {
+            "VulnerabilityID": "DL3008",
+            "Target": f"web ({web_df})",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "MEDIUM",
+            "Title": "Pin versions in apt get install",
+            "Line": 12,
+        },
+        {
+            "VulnerabilityID": "DL3009",
+            "Target": "web (./services/web/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "LOW",
+            "Title": "Delete apt-get lists",
+            "Line": 10,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": "api (deploy/services/api/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 5,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": "shared (../shared/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 3,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": f"outside ({outside_df})",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 7,
+        },
+    ]
+
+    rg = ReportGenerator(image_name="Multiple Services", results_dir=str(tmp_path))
+    scan_results = make_results(vulns)
+    scan_results["dockerfile_path"] = str(compose_file)
+    scan_results["scan_mode"] = "compose"
+    output_path = rg.generate_sarif_report(scan_results, tool_version="1.2.3")
+    with open(output_path) as f:
+        locations = [
+            r["locations"][0]["physicalLocation"]
+            for r in json.load(f)["runs"][0]["results"]
+        ]
+
+    assert locations == [
+        {"artifactLocation": {"uri": "deploy/docker-compose.yml"}, "region": {"startLine": 8}},
+        {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 12}},
+        {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 10}},
+        {"artifactLocation": {"uri": "deploy/services/api/Dockerfile"}, "region": {"startLine": 5}},
+        {"artifactLocation": {"uri": "shared/Dockerfile"}, "region": {"startLine": 3}},
+        {"artifactLocation": {"uri": "deploy/docker-compose.yml"}},
+    ]
+
+
+def test_sarif_report_compose_subdirectory_without_git_uses_cwd(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    deploy = workspace / "deploy"
+    web_df = deploy / "services" / "web" / "Dockerfile"
+    web_df.parent.mkdir(parents=True)
+    web_df.write_text("FROM alpine\n", encoding="utf-8")
+    monkeypatch.chdir(workspace)
+
+    vulns = [
+        {
+            "VulnerabilityID": "DL3008",
+            "Target": f"web ({web_df})",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "MEDIUM",
+            "Title": "Pin versions",
+            "Line": 6,
+        }
+    ]
+    rg = ReportGenerator(image_name="Multiple Services", results_dir=str(tmp_path))
+    scan_results = make_results(vulns)
+    scan_results["dockerfile_path"] = "deploy/docker-compose.yml"
+    scan_results["scan_mode"] = "compose"
+    output_path = rg.generate_sarif_report(scan_results, tool_version="1.2.3")
+    with open(output_path) as f:
+        locations = [
+            r["locations"][0]["physicalLocation"]
+            for r in json.load(f)["runs"][0]["results"]
+        ]
+
+    assert locations == [
+        {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 6}},
+    ]
+
+
+def test_sarif_location_does_not_rewrite_non_dockerfile_service_targets():
+    # Non-dockerfile findings with a Line and "service (image:tag)" Target must
+    # stay anchored to the default artifact URI and keep their region.
+    vuln = {
+        "VulnerabilityID": "image-unsigned",
+        "Target": "db (postgres:16)",
+        "PkgName": "postgres",
+        "Severity": "MEDIUM",
+        "Line": 12,
+    }
+    uri, region = ReportGenerator._sarif_location(vuln, "docker-compose.yml")
+    assert uri == "docker-compose.yml"
+    assert region == {"startLine": 12}
+
+    # Even with PkgName == "dockerfile", an image reference with a colon must
+    # not be emitted as a SARIF artifact URI.
+    bad_df_vuln = {
+        "VulnerabilityID": "DL3008",
+        "Target": "web (postgres:16)",
+        "PkgName": "dockerfile",
+        "Severity": "MEDIUM",
+        "Line": 12,
+    }
+    uri, region = ReportGenerator._sarif_location(bad_df_vuln, "docker-compose.yml")
+    assert uri == "docker-compose.yml"
+    assert region is None
 
 
 def test_sarif_artifact_uri_uses_dockerfile_basename(tmp_path, sample_scan_info):

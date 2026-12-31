@@ -179,7 +179,7 @@ class ReportGenerator:
 
         vulnerabilities = results.get("json_data", [])
         artifact_uri = self._sarif_artifact_uri(results)
-        base_dir = self._sarif_base_dir(results)
+        root_dir, compose_dir = self._sarif_root_and_compose_dir(results)
 
         rules: Dict[str, Dict] = {}
         sarif_results = []
@@ -190,7 +190,13 @@ class ReportGenerator:
             else:
                 self._sarif_merge_rule(rules[rule_id], vuln)
             sarif_results.append(
-                self._sarif_result(rule_id, vuln, artifact_uri, base_dir=base_dir)
+                self._sarif_result(
+                    rule_id,
+                    vuln,
+                    artifact_uri,
+                    base_dir=root_dir,
+                    compose_dir=compose_dir,
+                )
             )
 
         sarif_doc = {
@@ -342,24 +348,68 @@ class ReportGenerator:
             output.error(f"Failed to save SBOM: {e}")
             return ""
 
-    def _sarif_artifact_uri(self, results: Dict) -> str:
-        """Resolve the file SARIF results should point at.
+    @staticmethod
+    def _find_repo_root(start_dir: str) -> Optional[str]:
+        """Walk up from ``start_dir`` to find the enclosing git repository root."""
+        current = os.path.abspath(start_dir)
+        while True:
+            if os.path.exists(os.path.join(current, ".git")):
+                return current
+            parent = os.path.dirname(current)
+            if parent == current:
+                return None
+            current = parent
 
-        Falls back to the image name when there is no Dockerfile/compose file
-        on disk (image-only scans), so results still have a valid location.
+    @staticmethod
+    def _relpath_posix(target_path: str, base_dir: str) -> Optional[str]:
+        """Return ``target_path`` relative to ``base_dir`` in POSIX form, or None."""
+        try:
+            rel = os.path.relpath(os.path.abspath(target_path), os.path.abspath(base_dir))
+        except ValueError:
+            return None
+        return posixpath.normpath(rel.replace("\\", "/"))
+
+    @staticmethod
+    def _sarif_root_and_compose_dir(
+        results: Dict,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Return ``(root_dir, file_dir)`` for resolving SARIF artifact URIs.
+
+        Prefers the enclosing git repository root, then the current working
+        directory when it contains the scanned file, and finally the scanned
+        file's own directory.
+        """
+        dockerfile_path = results.get("dockerfile_path")
+        if not dockerfile_path or str(dockerfile_path).startswith("N/A"):
+            return None, None
+        abs_path = os.path.abspath(str(dockerfile_path))
+        file_dir = os.path.dirname(abs_path)
+        repo_root = ReportGenerator._find_repo_root(file_dir)
+        if repo_root is not None:
+            return repo_root, file_dir
+        cwd = os.path.abspath(os.getcwd())
+        rel_to_cwd = ReportGenerator._relpath_posix(abs_path, cwd)
+        if rel_to_cwd is not None and rel_to_cwd != ".." and not rel_to_cwd.startswith("../"):
+            return cwd, file_dir
+        return file_dir, file_dir
+
+    def _sarif_artifact_uri(self, results: Dict) -> str:
+        """Resolve the repo-relative file URI SARIF results should point at.
+
+        Falls back to the file basename when the path cannot be expressed
+        relative to the workspace root, or to the image name when there is no
+        Dockerfile/compose file on disk (image-only scans).
         """
         dockerfile_path = results.get("dockerfile_path")
         if dockerfile_path and not str(dockerfile_path).startswith("N/A"):
+            root_dir, _ = self._sarif_root_and_compose_dir(results)
+            normalized = self._normalize_sarif_uri(
+                str(dockerfile_path), base_dir=root_dir
+            )
+            if normalized is not None:
+                return normalized
             return os.path.basename(str(dockerfile_path))
         return self.image_name or "docksec-scan"
-
-    @staticmethod
-    def _sarif_base_dir(results: Dict) -> Optional[str]:
-        """Return the directory containing the scanned file, when available."""
-        dockerfile_path = results.get("dockerfile_path")
-        if dockerfile_path and not str(dockerfile_path).startswith("N/A"):
-            return os.path.dirname(os.path.abspath(str(dockerfile_path)))
-        return None
 
     @staticmethod
     def _sarif_level(severity) -> str:
@@ -442,6 +492,7 @@ class ReportGenerator:
         vuln: Dict,
         artifact_uri: str,
         base_dir: Optional[str] = None,
+        compose_dir: Optional[str] = None,
     ) -> Dict:
         """Build one SARIF result for a finding."""
         pkg = vuln.get("PkgName")
@@ -451,7 +502,7 @@ class ReportGenerator:
             message = f"{message} ({pkg}{'@' + version if version else ''})"
 
         resolved_uri, region = ReportGenerator._sarif_location(
-            vuln, artifact_uri, base_dir=base_dir
+            vuln, artifact_uri, base_dir=base_dir, compose_dir=compose_dir
         )
         location = {
             "physicalLocation": {
@@ -518,12 +569,15 @@ class ReportGenerator:
 
     @staticmethod
     def _normalize_sarif_uri(
-        path_str: str, base_dir: Optional[str] = None
+        path_str: str,
+        base_dir: Optional[str] = None,
+        compose_dir: Optional[str] = None,
     ) -> Optional[str]:
-        """Normalize a Dockerfile path to a safe repo-relative POSIX SARIF URI.
+        """Normalize a file path to a safe repo-relative POSIX SARIF URI.
 
         Returns None when the path cannot be resolved safely inside ``base_dir``
-        (for example, parent traversal or an absolute path outside the workspace).
+        (for example, parent traversal, an absolute path outside the workspace,
+        or a non-path target such as an image reference with a colon).
         """
         raw = path_str.strip()
         if not raw or "://" in raw:
@@ -533,52 +587,66 @@ class ReportGenerator:
         is_posix_abs = raw.startswith("/")
 
         if is_windows_abs or is_posix_abs or os.path.isabs(raw):
-            if not base_dir:
+            if not base_dir or (is_windows_abs and os.name != "nt"):
                 return None
-            if is_windows_abs and os.name != "nt":
+            posix_rel = ReportGenerator._relpath_posix(raw, base_dir)
+            if posix_rel is None:
                 return None
-            try:
-                rel = os.path.relpath(os.path.abspath(raw), os.path.abspath(base_dir))
-            except ValueError:
+        elif (
+            base_dir
+            and compose_dir
+            and os.path.abspath(compose_dir) != os.path.abspath(base_dir)
+            and not os.path.isfile(os.path.join(base_dir, raw))
+            and os.path.isfile(os.path.join(compose_dir, raw))
+        ):
+            posix_rel = ReportGenerator._relpath_posix(
+                os.path.join(compose_dir, raw), base_dir
+            )
+            if posix_rel is None:
                 return None
-            posix_rel = posixpath.normpath(rel.replace("\\", "/"))
         else:
             posix_rel = posixpath.normpath(raw.replace("\\", "/"))
-            if len(posix_rel) >= 2 and posix_rel[1] == ":":
-                return None
 
         if (
             posix_rel in ("", ".", "..")
             or posix_rel.startswith("../")
             or posix_rel.startswith("/")
+            or ":" in posix_rel
         ):
             return None
         return posix_rel
 
     @staticmethod
     def _sarif_location(
-        vuln: Dict, artifact_uri: str, base_dir: Optional[str] = None
+        vuln: Dict,
+        artifact_uri: str,
+        base_dir: Optional[str] = None,
+        compose_dir: Optional[str] = None,
     ) -> Tuple[str, Optional[Dict]]:
         """Resolve the SARIF artifact URI and optional region for one finding.
 
         Compose per-service Dockerfile findings rewrite ``Target`` to
         ``<service> (<dockerfile_path>)`` while retaining the Dockerfile's line
-        number. Anchor those findings to the normalized Dockerfile URI rather
-        than the compose file, or omit the mismatched region if the path cannot
-        be safely resolved relative to the workspace.
+        number. Anchor those findings to the normalized repo-relative Dockerfile
+        URI rather than the compose file, or omit the mismatched region if the
+        path cannot be safely resolved relative to the workspace.
         """
         target = vuln.get("Target")
         line = vuln.get("Line")
-        has_valid_line = ReportGenerator._is_valid_line(line)
 
-        if vuln.get("PkgName") == "dockerfile" or has_valid_line:
+        if vuln.get("PkgName") == "dockerfile":
             inner_path = ReportGenerator._extract_service_target_path(target)
             if inner_path is not None:
                 resolved_uri = ReportGenerator._normalize_sarif_uri(
-                    inner_path, base_dir=base_dir
+                    inner_path, base_dir=base_dir, compose_dir=compose_dir
                 )
                 if resolved_uri is not None:
-                    return resolved_uri, ({"startLine": line} if has_valid_line else None)
+                    region = (
+                        {"startLine": line}
+                        if ReportGenerator._is_valid_line(line)
+                        else None
+                    )
+                    return resolved_uri, region
                 return artifact_uri, None
 
         return artifact_uri, ReportGenerator._sarif_region(target, line)
