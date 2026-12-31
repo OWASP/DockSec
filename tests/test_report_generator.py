@@ -846,7 +846,7 @@ def test_sarif_region_none_for_non_numeric_target():
     assert ReportGenerator._sarif_region("") is None
 
 
-def test_sarif_artifact_uri_uses_dockerfile_basename(tmp_path, sample_scan_info):
+def test_sarif_artifact_uri_uses_dockerfile_basename(tmp_path):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
     results = {"dockerfile_path": "/some/deep/path/Dockerfile"}
     assert rg._sarif_artifact_uri(results) == "Dockerfile"

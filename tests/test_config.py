@@ -31,7 +31,7 @@ class TestConfig(unittest.TestCase):
         and covered by a golden-file test. Leaving copies in config.py would
         give a reader two sources of truth for what gets sent to a model.
         """
-        import docksec.config as config
+        from docksec import config
 
         for name in ("docker_agent_template", "docker_score_template",
                      "docker_agent_prompt", "docker_score_prompt"):

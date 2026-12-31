@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 
@@ -52,7 +53,6 @@ class TestComposeScanFailuresAreFatal(unittest.TestCase):
         """
         import os
         import tempfile
-        from unittest import mock
 
         from docksec.compose_scanner import ComposeOrchestrator
 
@@ -68,7 +68,7 @@ class TestComposeScanFailuresAreFatal(unittest.TestCase):
             with open(path, "w") as fh:
                 fh.write(compose)
 
-            with mock.patch.dict(os.environ, {"DOCKSEC_PULL_MISSING_IMAGES": "false"}):
+            with patch.dict(os.environ, {"DOCKSEC_PULL_MISSING_IMAGES": "false"}):
                 orchestrator = ComposeOrchestrator(
                     path, scan_only=True,
                 )

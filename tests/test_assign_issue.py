@@ -10,6 +10,7 @@ import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).parent.parent / ".github" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -160,16 +161,15 @@ class HandledCommentTests(unittest.TestCase):
     """A processed comment is never classified again, whatever it was judged."""
 
     def run_handle(self, already_seen):
-        from unittest import mock
         issue = {"state": "OPEN", "title": "t", "labels": [{"name": "help wanted"}],
                  "assignees": []}
         comment = '{"body": "I will take this", "login": "alice", "type": "User"}'
-        with mock.patch.object(assign, "load_issue", return_value=issue), \
-                mock.patch.object(assign, "gh", return_value=comment), \
-                mock.patch.object(assign, "comments", return_value=[]), \
-                mock.patch.object(assign, "seen", return_value=already_seen), \
-                mock.patch.object(assign, "mark_seen") as mark, \
-                mock.patch.object(assign, "classify", return_value="other") as classify:
+        with patch.object(assign, "load_issue", return_value=issue), \
+                patch.object(assign, "gh", return_value=comment), \
+                patch.object(assign, "comments", return_value=[]), \
+                patch.object(assign, "seen", return_value=already_seen), \
+                patch.object(assign, "mark_seen") as mark, \
+                patch.object(assign, "classify", return_value="other") as classify:
             assign.handle_comment("o/r", 7, 99, "maint", dry=False)
         return classify, mark
 
@@ -186,9 +186,8 @@ class HandledCommentTests(unittest.TestCase):
 
 class PaginationTests(unittest.TestCase):
     def test_api_rows_reads_every_page(self):
-        from unittest import mock
         two_pages = '{"id": 1}\n{"id": 2}\n{"id": 3}\n'
-        with mock.patch.object(assign, "gh", return_value=two_pages) as gh:
+        with patch.object(assign, "gh", return_value=two_pages) as gh:
             self.assertEqual([r["id"] for r in assign.api_rows("repos/o/r/x", "{id}")], [1, 2, 3])
         self.assertEqual(gh.call_args.args[-1], ".[] | {id}")
 
@@ -237,10 +236,9 @@ class SweepSmokeTests(unittest.TestCase):
     """sweep() once crashed because a local variable shadowed a helper."""
 
     def test_sweep_runs_end_to_end_with_no_work(self):
-        from unittest import mock
 
         def fake_gh(*args, **kwargs):
             return "" if "--jq" in args else "[]"
 
-        with mock.patch.object(assign, "gh", side_effect=fake_gh):
+        with patch.object(assign, "gh", side_effect=fake_gh):
             assign.sweep("o/r", "maint", dry=True)
