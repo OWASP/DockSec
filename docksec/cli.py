@@ -1438,11 +1438,11 @@ def _main_impl(audit_state: _AuditState) -> int:
                 output.section("Advanced scan (Docker Scout)")
                 scanner.advanced_scan()
 
-            # A compose run whose services could not be scanned must not report
-            # success: the summary and score describe only the static rules, and
-            # exiting 0 would let CI pass on a scan that never inspected the
-            # images. Exit 3 (tool/runtime error) rather than 1, since this is a
-            # scan that did not complete, not a policy violation.
+            # A compose run whose services could not be fully scanned must not
+            # report success: findings may be missing, and exiting 0 would let CI
+            # pass on a scan that never inspected an image or a Dockerfile. Exit 3
+            # (tool/runtime error) rather than 1, since this is a scan that did
+            # not complete, not a policy violation.
             failed_services = _failed_service_names(results.get("failed_services"))
             scan_ok = not failed_services
 
@@ -1492,9 +1492,8 @@ def _main_impl(audit_state: _AuditState) -> int:
                     "One or more services could not be scanned"
                 )
                 output.error(
-                    f"{scope} service(s) could not be scanned: "
-                    f"{', '.join(failed_services)}. Results cover the compose "
-                    f"file's static rules only."
+                    f"{scope} service(s) could not be fully scanned: "
+                    f"{', '.join(failed_services)}. Findings may be missing."
                 )
 
             if unverified_images:
@@ -2081,9 +2080,9 @@ def _quick_take_lines(results, counts, run_ai):
         names = ", ".join(failed_names)
         total = results.get("total_services")
         if isinstance(total, int) and total > 0:
-            lines.append(f"{len(failed_names)} of {total} services could not be scanned: {names}")
+            lines.append(f"{len(failed_names)} of {total} services could not be fully scanned: {names}")
         else:
-            lines.append(f"{len(failed_names)} service(s) could not be scanned: {names}")
+            lines.append(f"{len(failed_names)} service(s) could not be fully scanned: {names}")
 
     if not run_ai and not results.get("ai_findings"):
         if results.get("scan_mode") == "image_only":

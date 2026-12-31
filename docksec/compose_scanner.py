@@ -738,13 +738,35 @@ class ComposeOrchestrator:
                 
             logger.info(f"Scanning service {service_name} (Dockerfile: {dockerfile_path}, Image: {image_name})")
             
+            image_error = None
             try:
-                service_scanner = DockerSecurityScanner(
-                    dockerfile_path=dockerfile_path,
-                    image_name=image_name,
-                    scan_only=self.scan_only,
-                    offline=self.offline
-                )
+                try:
+                    service_scanner = DockerSecurityScanner(
+                        dockerfile_path=dockerfile_path,
+                        image_name=image_name,
+                        scan_only=self.scan_only,
+                        offline=self.offline
+                    )
+                except CompromisedScannerError:
+                    raise
+                except Exception as e:
+                    if not (dockerfile_path and image_name):
+                        raise
+                    # The Dockerfile needs no image, so scan it alone.
+                    logger.error(f"Failed to scan the image of service {service_name}: {e}")
+                    image_error = str(e)
+                    try:
+                        service_scanner = DockerSecurityScanner(
+                            dockerfile_path=dockerfile_path,
+                            image_name=None,
+                            scan_only=self.scan_only,
+                            offline=self.offline
+                        )
+                    except CompromisedScannerError:
+                        raise
+                    except Exception:
+                        # The first error names every missing tool.
+                        raise e
                 
                 # Disable cache for service scans to ensure fresh results?
                 # service_scanner.use_cache = False
@@ -785,11 +807,13 @@ class ComposeOrchestrator:
                         })
                     if df_errors or not res['dockerfile_scan']['success']:
                         dockerfiles_ok = False
-                    if not res['image_scan']['success']:
+                    # A scanner without an image reports its image scan as
+                    # successful, so the image error has to count here.
+                    if image_error or not res['image_scan']['success']:
                         images_ok = False
                         failed_services.append({
                             "service": service_name,
-                            "reason": "Image scan failed"
+                            "reason": image_error or "Image scan failed"
                         })
 
                     df_findings = res.get('dockerfile_findings')

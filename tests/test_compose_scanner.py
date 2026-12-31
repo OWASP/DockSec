@@ -418,7 +418,7 @@ def test_compose_orchestrator_reports_total_services(valid_compose_file, mocker)
     orchestrator = ComposeOrchestrator(valid_compose_file, scan_only=True)
     results = orchestrator.run_full_scan()
 
-    # The quick take renders "N of M services could not be scanned", so the
+    # The quick take renders "N of M services could not be fully scanned", so the
     # denominator has to travel with failed_services.
     assert results['total_services'] == 2
     assert results['failed_services'] == []
@@ -1480,3 +1480,190 @@ def test_secure_example_has_no_findings():
 
 def test_insecure_example_has_findings():
     assert _example_findings("docker-compose-insecure.yml")
+
+
+def _missing_image_stack(
+    tmp_path, monkeypatch, mocker, image="example/app:1.0", docker_error=None,
+    missing_tools=(), trivy_versions=(), dockerfile_rules=("DS031",), build="    build: .\n",
+):
+    """A service with `build:` and an `image:` that cannot be used.
+
+    Only the processes and the two Dockerfile scanners are replaced, so the
+    real scanner decides what to do about the image.
+    """
+    import subprocess
+
+    versions = iter(trivy_versions)
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[0] in missing_tools:
+            raise FileNotFoundError(cmd[0])
+        if cmd[:3] == ["docker", "image", "inspect"] and docker_error == "inspect timeout":
+            raise subprocess.TimeoutExpired(cmd, 30)
+        if cmd[:3] == ["docker", "image", "inspect"] or cmd[:2] == ["docker", "pull"]:
+            stderr = docker_error or "No such image"
+            raise subprocess.CalledProcessError(1, cmd, stderr=stderr)
+        version = next(versions, "0.70.0") if cmd[0] == "trivy" else "0.70.0"
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"Version: {version}", stderr="")
+
+    # Away from the ignore file in the root of this repository.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REGISTRY", raising=False)
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  app:\n{build}    image: {image}\n")
+    mocker.patch.dict(
+        "os.environ",
+        {"DOCKSEC_USE_CACHE": "false", "DOCKSEC_PULL_MISSING_IMAGES": "true"},
+    )
+    mocker.patch("docksec.docker_scanner.subprocess.run", side_effect=fake_run)
+    mocker.patch("docksec.findings.run_hadolint", side_effect=lambda *a, **k: (True, [], None))
+    mocker.patch(
+        "docksec.findings.run_trivy_config",
+        side_effect=lambda *a, **k: (
+            True, [_dockerfile_finding(rule, "CRITICAL") for rule in dockerfile_rules], None,
+        ),
+    )
+    return str(compose)
+
+
+@pytest.mark.parametrize(
+    "image, offline, docker_error, missing_tools, reason",
+    [
+        ("example/app:1.0", True, None, (), "--offline forbids pulling it"),
+        ("example/app:1.0", False, None, (), "could not be pulled"),
+        ("example/app:1.0", False, "Cannot connect to the Docker daemon", (),
+         "Unable to access Docker"),
+        ("${REGISTRY}/app:1.0", True, None, (), "Image name contains invalid characters"),
+        ("example/app:1.0", True, None, ("docker",), "Missing required tools: docker"),
+        ("example/app:1.0", True, "inspect timeout", (), "timed out"),
+    ],
+    ids=["offline", "failed pull", "docker not running", "unresolved variable",
+         "docker not installed", "inspect timeout"],
+)
+def test_a_missing_image_does_not_hide_the_dockerfile_findings(
+    tmp_path, monkeypatch, mocker, image, offline, docker_error, missing_tools, reason
+):
+    compose = _missing_image_stack(
+        tmp_path, monkeypatch, mocker, image, docker_error, missing_tools
+    )
+
+    results = ComposeOrchestrator(compose, scan_only=True, offline=offline).run_full_scan()
+
+    assert [
+        (f["VulnerabilityID"], f["Target"])
+        for f in results["json_data"] if f.get("PkgName") == "dockerfile"
+    ] == [("DS031", "app (Dockerfile)")]
+    assert [entry["service"] for entry in results["failed_services"]] == ["app"]
+    assert reason in results["failed_services"][0]["reason"]
+    assert results["image_scan"]["success"] is False
+
+
+@pytest.mark.parametrize(
+    "docker_error, missing_tools",
+    [(None, ()), (None, ("docker",)), ("inspect timeout", ())],
+    ids=["offline", "docker not installed", "inspect timeout"],
+)
+def test_cli_reports_the_dockerfile_findings_of_a_service_with_a_missing_image(
+    tmp_path, monkeypatch, mocker, capsys, docker_error, missing_tools
+):
+    """The findings match a standalone scan of the Dockerfile (#345), and the
+    run still exits 3 because the image was not scanned."""
+    compose = _missing_image_stack(
+        tmp_path, monkeypatch, mocker, docker_error=docker_error, missing_tools=missing_tools
+    )
+    options = ["--output-dir", str(tmp_path)]
+
+    alone_exit, alone = _run_cli_json(mocker, capsys, str(tmp_path / "Dockerfile"), *options)
+    compose_exit, stack = _run_cli_json(mocker, capsys, "--compose", compose, *options)
+
+    def dockerfile_findings(payload):
+        return [
+            {k: v for k, v in f.items() if k not in ("Target", "Image")}
+            for f in payload["vulnerabilities"] if f["PkgName"] == "dockerfile"
+        ]
+
+    assert [f["VulnerabilityID"] for f in dockerfile_findings(alone)] == ["DS031"]
+    assert dockerfile_findings(stack) == dockerfile_findings(alone)
+    assert (alone_exit, compose_exit) == (0, 3)
+    assert [entry["service"] for entry in stack["scan_info"]["failed_services"]] == ["app"]
+
+
+def test_cli_says_the_service_could_not_be_fully_scanned(tmp_path, monkeypatch, mocker, capsys):
+    compose = _missing_image_stack(tmp_path, monkeypatch, mocker)
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    mocker.patch("sys.argv", [
+        "docksec", "--compose", compose, "--scan-only", "--offline", "--no-config",
+        "--no-epss", "--output-dir", str(tmp_path),
+    ])
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+
+    assert exit_info.value.code == 3
+    captured = capsys.readouterr()
+    # The console wraps long lines.
+    text = " ".join((captured.out + captured.err).split())
+    assert "1 of 1 service(s) could not be fully scanned: app. Findings may be missing." in text
+    assert "1 of 1 services could not be fully scanned: app" in text
+    assert "static rules only" not in text
+
+
+def test_cli_still_exits_3_for_a_clean_dockerfile_with_a_missing_image(
+    tmp_path, monkeypatch, mocker, capsys
+):
+    compose = _missing_image_stack(tmp_path, monkeypatch, mocker, dockerfile_rules=())
+
+    exit_code, payload = _run_cli_json(
+        mocker, capsys, "--compose", compose, "--output-dir", str(tmp_path)
+    )
+
+    assert exit_code == 3
+    assert [entry["service"] for entry in payload["scan_info"]["failed_services"]] == ["app"]
+    assert [f for f in payload["vulnerabilities"] if f["PkgName"] == "dockerfile"] == []
+
+
+def test_a_service_that_fails_twice_is_recorded_once_with_the_first_error(
+    tmp_path, monkeypatch, mocker
+):
+    compose = _missing_image_stack(
+        tmp_path, monkeypatch, mocker, missing_tools=("docker", "hadolint")
+    )
+
+    results = ComposeOrchestrator(compose, scan_only=True, offline=True).run_full_scan()
+
+    assert [entry["service"] for entry in results["failed_services"]] == ["app"]
+    # Only the first attempt needs Docker, so only its error names it.
+    assert "Missing required tools: docker, hadolint" in results["failed_services"][0]["reason"]
+    assert results["dockerfile_scan"]["success"] is False
+    assert results["image_scan"]["success"] is False
+
+
+@pytest.mark.parametrize(
+    "trivy_versions", [("0.69.5",), ("0.70.0", "0.69.5")], ids=["first attempt", "second attempt"]
+)
+def test_a_refused_scanner_propagates_from_either_attempt(
+    tmp_path, monkeypatch, mocker, trivy_versions
+):
+    from docksec.errors import CompromisedScannerError
+
+    compose = _missing_image_stack(tmp_path, monkeypatch, mocker, trivy_versions=trivy_versions)
+
+    with pytest.raises(CompromisedScannerError):
+        ComposeOrchestrator(compose, scan_only=True, offline=True).run_full_scan()
+
+
+def test_an_image_only_service_with_a_missing_image_is_tried_once(tmp_path, monkeypatch, mocker):
+    from docksec.docker_scanner import DockerSecurityScanner
+
+    compose = _missing_image_stack(tmp_path, monkeypatch, mocker, build="")
+    scanner = mocker.patch(
+        "docksec.compose_scanner.DockerSecurityScanner", wraps=DockerSecurityScanner
+    )
+
+    results = ComposeOrchestrator(compose, scan_only=True, offline=True).run_full_scan()
+
+    assert scanner.call_count == 1
+    assert [entry["service"] for entry in results["failed_services"]] == ["app"]

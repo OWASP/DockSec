@@ -41,6 +41,8 @@ logger = get_custom_logger(__name__)
 #      no longer does
 #  10: Dockerfile findings of compose services with only `build:` are counted
 #      like all others, and a clean Dockerfile in a compose scan costs nothing
+#  11: the Dockerfile of a compose service with `build:` and `image:` is scored
+#      also when the image cannot be scanned
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -48,7 +50,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 10
+SCORE_VERSION = 11
 
 
 class SecurityScoreCalculator:

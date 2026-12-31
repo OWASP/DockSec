@@ -75,6 +75,12 @@ All notable changes to DockSec are documented in this file.
   user only if it is missing. A group named `appuser` without a user, from the
   base image, a heredoc or a build argument, can still break the build. (#657)
 
+- **A Compose scan now reports the Dockerfile findings of a service whose image
+  cannot be scanned.** For a service with `build:` and `image:`, an image that
+  was not available also skipped the Dockerfile, so its findings, secrets
+  included, were missing. The exit code is still `3`. New findings can appear and
+  scores can change in both directions, so `score_version` is now 11. (#666)
+
 ## 2026.12.30
 
 ### Changed
