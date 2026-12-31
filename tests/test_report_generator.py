@@ -846,6 +846,161 @@ def test_sarif_region_none_for_non_numeric_target():
     assert ReportGenerator._sarif_region("") is None
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        "postgres:16",
+        "ubuntu:2204",
+        "localhost:5000/app:16",
+        "registry.example.com:5000/org/app:2024",
+        "repo:1@sha256:1234",
+        "docker-compose.yml:web:0",
+        "docker-compose.yml::12",
+        ":web:12",
+    ],
+)
+def test_sarif_region_ignores_image_tags_and_invalid_targets(target):
+    assert ReportGenerator._sarif_region(target) is None
+
+
+@pytest.mark.parametrize("line", [True, False, 0, -5])
+def test_sarif_region_rejects_booleans_and_non_positive_lines(line):
+    assert ReportGenerator._sarif_region("Dockerfile", line) is None
+
+
+def test_sarif_report_provenance_numeric_tag_and_bool_line(tmp_path):
+    vulns = [
+        {
+            "VulnerabilityID": "image-unsigned",
+            "Target": "postgres:16",
+            "PkgName": "postgres",
+            "InstalledVersion": "16",
+            "Severity": "MEDIUM",
+            "Title": "Image is not signed",
+            "Line": None,
+        },
+        {
+            "VulnerabilityID": "image-unsigned",
+            "Target": "ubuntu:2204",
+            "PkgName": "ubuntu",
+            "InstalledVersion": "2204",
+            "Severity": "MEDIUM",
+            "Title": "Image is not signed",
+            "Line": None,
+        },
+        {
+            "VulnerabilityID": "DL3008",
+            "Target": "Dockerfile",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "MEDIUM",
+            "Title": "Pin versions in apt get install",
+            "Line": True,
+        },
+    ]
+    rg = ReportGenerator(image_name="postgres:16", results_dir=str(tmp_path))
+    output_path = rg.generate_sarif_report(make_results(vulns), tool_version="1.2.3")
+    with open(output_path) as f:
+        results = json.load(f)["runs"][0]["results"]
+
+    for result in results:
+        phys = result["locations"][0]["physicalLocation"]
+        assert "region" not in phys
+
+
+def test_sarif_report_compose_service_dockerfile_locations(tmp_path):
+    compose_dir = tmp_path / "workspace"
+    compose_dir.mkdir()
+    compose_file = compose_dir / "docker-compose.yml"
+    abs_service_df = compose_dir / "services" / "api" / "Dockerfile"
+    outside_df = tmp_path / "outside" / "Dockerfile"
+
+    vulns = [
+        {
+            "VulnerabilityID": "compose-privileged",
+            "Target": "docker-compose.yml:web:8",
+            "PkgName": "docker-compose",
+            "InstalledVersion": "N/A",
+            "Severity": "CRITICAL",
+            "Title": "Privileged Container",
+        },
+        {
+            "VulnerabilityID": "DL3008",
+            "Target": "web (./services/web/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "MEDIUM",
+            "Title": "Pin versions in apt get install",
+            "Line": 12,
+        },
+        {
+            "VulnerabilityID": "DL3009",
+            "Target": r"worker (services\worker\Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "LOW",
+            "Title": "Delete apt-get lists",
+            "Line": 4,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": f"api ({abs_service_df})",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 9,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": "escape (../outside/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 7,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": f"outside ({outside_df})",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 11,
+        },
+        {
+            "VulnerabilityID": "CVE-2025-0001",
+            "Target": "db (postgres:16)",
+            "PkgName": "openssl",
+            "InstalledVersion": "3.0.0",
+            "Severity": "HIGH",
+            "Title": "OpenSSL issue",
+        },
+    ]
+
+    rg = ReportGenerator(image_name="Multiple Services", results_dir=str(tmp_path))
+    scan_results = make_results(vulns)
+    scan_results["dockerfile_path"] = str(compose_file)
+    scan_results["scan_mode"] = "compose"
+    output_path = rg.generate_sarif_report(scan_results, tool_version="1.2.3")
+    with open(output_path) as f:
+        locations = [
+            r["locations"][0]["physicalLocation"]
+            for r in json.load(f)["runs"][0]["results"]
+        ]
+
+    assert locations == [
+        {"artifactLocation": {"uri": "docker-compose.yml"}, "region": {"startLine": 8}},
+        {"artifactLocation": {"uri": "services/web/Dockerfile"}, "region": {"startLine": 12}},
+        {"artifactLocation": {"uri": "services/worker/Dockerfile"}, "region": {"startLine": 4}},
+        {"artifactLocation": {"uri": "services/api/Dockerfile"}, "region": {"startLine": 9}},
+        {"artifactLocation": {"uri": "docker-compose.yml"}},
+        {"artifactLocation": {"uri": "docker-compose.yml"}},
+        {"artifactLocation": {"uri": "docker-compose.yml"}},
+    ]
+
+
 def test_sarif_artifact_uri_uses_dockerfile_basename(tmp_path, sample_scan_info):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
     results = {"dockerfile_path": "/some/deep/path/Dockerfile"}
