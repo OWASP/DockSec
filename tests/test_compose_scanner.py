@@ -295,6 +295,18 @@ def test_latest_or_untagged_image_handles_registry_port(
             "FROM alpine:3.20\nUSER 1000:1000\nCMD [\"sleep\", \"infinity\"]\n",
             False,
         ),
+        # A stage built on another stage keeps its user.
+        ("FROM alpine:3.20 AS base\nUSER app\nFROM base\nCOPY . .\n", False),
+        (
+            "FROM alpine:3.20 AS base\nUSER app\nFROM base AS deps\nRUN true\n"
+            "FROM deps\nCOPY . .\n",
+            False,
+        ),
+        ("FROM alpine:3.20 AS base\nUSER app\nFROM base\nUSER root\n", True),
+        # USER inside a heredoc is text, not an instruction.
+        ("FROM alpine:3.20\nRUN cat <<EOF > /notes\nUSER app\nEOF\n", True),
+        # A Dockerfile that cannot be read as instructions proves nothing.
+        ("FROM alpine:3.20\nUSER app\nRUN cat <<EOF > /notes\n", True),
     ],
 )
 def test_compose_non_root_user_checks_build_dockerfile(
