@@ -496,6 +496,26 @@ def test_missing_dockerfile_is_recorded(tmp_path, mocker, build, expected, image
     assert results["missing_dockerfiles"] == missing
 
 
+@pytest.mark.parametrize("image", [None, "example/api:1.0"])
+def test_dockerfile_inline_is_not_replaced_by_the_file_in_the_context(tmp_path, mocker, image):
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    (tmp_path / "Dockerfile").write_text("FROM other:1\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n  api:\n    build:\n      context: .\n"
+        "      dockerfile_inline: |\n        FROM alpine:3.20\n"
+        + (f"    image: {image}\n" if image else "")
+    )
+
+    ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
+
+    scanned = [
+        (call.kwargs["dockerfile_path"], call.kwargs["image_name"])
+        for call in scanner.call_args_list
+    ]
+    assert scanned == ([(None, image)] if image else [])
+
+
 @pytest.mark.parametrize("image", ["", "    image: example/api:1.0\n"])
 @pytest.mark.parametrize(
     "dockerfile, policy, expected_exit",
