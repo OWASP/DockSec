@@ -854,6 +854,8 @@ def test_sarif_region_none_for_non_numeric_target():
         "localhost:5000/app:16",
         "registry.example.com:5000/org/app:2024",
         "repo:1@sha256:1234",
+        "dir/docker-compose.yml:web:12",
+        r"dir\docker-compose.yml:web:12",
         "docker-compose.yml:web:0",
         "docker-compose.yml::12",
         ":web:12",
@@ -861,6 +863,55 @@ def test_sarif_region_none_for_non_numeric_target():
 )
 def test_sarif_region_ignores_image_tags_and_invalid_targets(target):
     assert ReportGenerator._sarif_region(target) is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        None,
+        "",
+        "Dockerfile",
+        "my service (Dockerfile)",
+        "web (   )",
+    ],
+)
+def test_extract_service_target_path_rejects_non_service_targets(target):
+    assert ReportGenerator._extract_service_target_path(target) is None
+
+
+@pytest.mark.parametrize(
+    ("path_str", "base_dir"),
+    [
+        ("", None),
+        ("   ", None),
+        ("file:///etc/passwd", None),
+        ("/repo/services/web/Dockerfile", None),
+        (r"C:\repo\services\web\Dockerfile", "/repo"),
+        ("C:Dockerfile", None),
+        ("../outside/Dockerfile", None),
+        (".", None),
+    ],
+)
+def test_normalize_sarif_uri_rejects_unsafe_paths(path_str, base_dir):
+    assert ReportGenerator._normalize_sarif_uri(path_str, base_dir=base_dir) is None
+
+
+def test_normalize_sarif_uri_handles_relpath_value_error(monkeypatch):
+    def _raise_value_error(_path, _start):
+        raise ValueError("paths are on different drives")
+
+    monkeypatch.setattr(os.path, "relpath", _raise_value_error)
+    assert (
+        ReportGenerator._normalize_sarif_uri(
+            "/repo/services/web/Dockerfile", base_dir="/repo"
+        )
+        is None
+    )
+
+
+def test_sarif_base_dir_none_for_image_only_scan():
+    assert ReportGenerator._sarif_base_dir({"dockerfile_path": "N/A - Image-only scan"}) is None
+    assert ReportGenerator._sarif_base_dir({}) is None
 
 
 @pytest.mark.parametrize("line", [True, False, 0, -5])
