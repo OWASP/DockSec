@@ -498,9 +498,11 @@ class ComposeScanner:
         dockerfile_path = self._build_dockerfile_path(config)
         if not dockerfile_path:
             return False
+        build = config['build']
+        target = build.get('target') if isinstance(build, dict) else None
         try:
             with open(dockerfile_path, 'r', encoding='utf-8', errors='replace') as f:
-                user = final_user(f.readlines())
+                user = final_user(f.readlines(), None if target is None else str(target))
         except (OSError, DockerfileError):
             return False
 

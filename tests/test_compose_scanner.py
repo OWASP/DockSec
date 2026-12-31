@@ -322,6 +322,39 @@ def test_compose_non_root_user_checks_build_dockerfile(
     assert ("compose-no-non-root-user" in finding_ids) is expected_finding
 
 
+@pytest.mark.parametrize(
+    ("target", "expected_finding"),
+    [
+        ("dev", True),
+        ("DEV", True),
+        ("0", True),
+        ("prod", False),
+        ("1", False),
+        # Built on a non-root stage, but switches back to root.
+        ("debug", True),
+        # The build fails without such a stage, so nothing shows a non-root user.
+        ("missing", True),
+        ("9", True),
+    ],
+)
+def test_compose_non_root_user_checks_build_target(tmp_path, target, expected_finding):
+    (tmp_path / "Dockerfile").write_text(
+        "FROM alpine:3.20 AS dev\nCMD [\"sleep\", \"infinity\"]\n"
+        "FROM alpine:3.20 AS prod\nUSER app\n"
+        "FROM prod AS debug\nUSER root\n"
+        "FROM prod AS final\nCOPY . .\n"
+    )
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f"services:\n  app:\n    build:\n      context: .\n      target: {target}\n"
+    )
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert ("compose-no-non-root-user" in finding_ids) is expected_finding
+
+
 def test_compose_non_root_user_checks_build_dict_dockerfile(tmp_path):
     (tmp_path / "Dockerfile.app").write_text(
         "FROM alpine:3.20\nUSER app\nCMD [\"sleep\", \"infinity\"]\n"
