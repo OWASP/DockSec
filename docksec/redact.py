@@ -112,11 +112,17 @@ _OPTION_EXEC = re.compile(
 # The same in a YAML block list where option and value are separate items:
 #   - --requirepass
 #   - hunter2
+# A subsequent long flag (--other) is skipped as a separate option, while
+# single-dash values (e.g. a password starting with "-") are still redacted.
+# If a value starts with an unclosed quote or has trailing text after quotes,
+# the fallback treats the rest of the line as the value (matching _WORD).
 _OPTION_YAML_LIST = re.compile(
     r"^(?P<lead>(?P<indent>[ \t]*)-\s+(?P<opt_q>[\"']?)"
-    rf"{_SECRET_OPTION}(?P=opt_q)(?:[ \t]+#[^\n]*)?[ \t]*\r?\n"
+    rf"{_SECRET_OPTION}(?P=opt_q)(?:[ \t]+#[^\r\n]*)?[ \t]*\r?\n"
     r"(?P=indent)-\s+)"
-    rf"(?![\"']?-)(?P<val>{_QUOTED}|[^\s\"'#][^\n]*?)(?P<end>(?:[ \t]+#[^\n]*)?[ \t]*)$",
+    r"(?![\"']?--)"
+    rf"(?:(?P<val>{_QUOTED}|[^\s\"'#][^\r\n]*?)(?P<end>(?:[ \t]+#[^\r\n]*)?[ \t]*)"
+    r"|(?P<rest>[\"'][^\r\n]*))(?P<cr>\r?)$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -201,12 +207,13 @@ def _redact_arguments(content: str) -> Tuple[str, int]:
 
     def _mask_yaml_list(match: re.Match) -> str:
         nonlocal count
-        value = match.group("val")
+        value = match.group("val") if match.group("val") is not None else match.group("rest")
+        end = (match.group("end") or "") + (match.group("cr") or "")
         if _is_placeholder(value) or _is_argument_placeholder(value):
             return match.group(0)
         if REDACTED not in value:  # Else it was counted when it was masked.
             count += 1
-        return f"{match.group('lead')}{REDACTED}{match.group('end')}"
+        return f"{match.group('lead')}{REDACTED}{end}"
 
     content = _OPTION_YAML_LIST.sub(_mask_yaml_list, content)
     content = _OPTION_EXEC.sub(_mask, content)

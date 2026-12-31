@@ -371,6 +371,26 @@ def test_redacts_yaml_key_val_escaped_quotes_and_comment_secrets(
             "command:\n  - app\n  - --token # auth flag\n  - s3cr3t\n",
             f"command:\n  - app\n  - --token # auth flag\n  - {REDACTED}\n",
         ),
+        (
+            'command:\n  - app\n  - --password\n  - "hunter 2\n',
+            f"command:\n  - app\n  - --password\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - app\n  - --password\n  - 'a' b\n",
+            f"command:\n  - app\n  - --password\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - app\n  - --requirepass\n  - -hunter2\n",
+            f"command:\n  - app\n  - --requirepass\n  - {REDACTED}\n",
+        ),
+        (
+            'command:\n  - app\n  - --requirepass\n  - "-hunter2"\n',
+            f"command:\n  - app\n  - --requirepass\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - redis-server\n  - --requirepass hunter2\n",
+            f"command:\n  - redis-server\n  - --requirepass {REDACTED}\n",
+        ),
     ],
 )
 def test_redacts_yaml_command_list_split_option_and_value(block, expected):
