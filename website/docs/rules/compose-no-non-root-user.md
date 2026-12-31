@@ -9,6 +9,15 @@ title: "compose-no-non-root-user: No non-root user"
 ## What it catches
 
 A service has no `user:` directive, so it runs as whatever the image defaults to - usually root.
+A service that sets `user:` to root (`root`, `0`, `0:0`, `root:staff`) is reported too.
+
+For a service with a local `build:`, the final build stage of its Dockerfile is
+checked as well: a non-root `USER` there suppresses the finding. A pulled
+`image:` is not inspected by the compose scanner, so an image that sets its own
+non-root user can still produce this finding; check it with
+`docker image inspect --format '{{.Config.User}}' <image>` before waiving the
+finding with a note. Remote build contexts and `dockerfile_inline` are not
+inspected.
 
 ## Example
 

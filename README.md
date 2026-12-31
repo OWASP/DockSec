@@ -51,12 +51,12 @@ docker run --rm -v "$PWD":/work -w /work ghcr.io/owasp/docksec:latest Dockerfile
 The image is multi-arch (amd64, arm64), also published as `owasp/docksec`, and
 carries a build provenance attestation
 (`gh attestation verify oci://ghcr.io/owasp/docksec:latest --repo OWASP/DockSec`).
-Pin a version such as `ghcr.io/owasp/docksec:2026.12.29` in CI.
+Pin a version such as `ghcr.io/owasp/docksec:2026.12.30` in CI.
 
 Or add the GitHub Action:
 
 ```yaml
-- uses: OWASP/DockSec@v2026.12.29
+- uses: OWASP/DockSec@v2026.12.30
   with:
     dockerfile: Dockerfile
     scan_only: 'true'
@@ -149,7 +149,8 @@ Issues labelled [good first issue](https://github.com/OWASP/DockSec/labels/good%
 are a good place to start. Read the [contributing guide](https://github.com/OWASP/DockSec/blob/main/CONTRIBUTING.md) and the
 [code of conduct](https://github.com/OWASP/DockSec/blob/main/CODE_OF_CONDUCT.md), and see [ROADMAP.md](https://github.com/OWASP/DockSec/blob/main/ROADMAP.md) for
 where the project is heading. DockSec is applying to Google Summer of Code 2027;
-see [#262](https://github.com/OWASP/DockSec/issues/262).
+see the [GSoC proposal page](https://github.com/OWASP/DockSec/blob/main/docs/gsoc-2027.md) and
+[#262](https://github.com/OWASP/DockSec/issues/262).
 
 ## Community
 

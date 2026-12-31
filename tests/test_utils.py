@@ -1,7 +1,10 @@
 """Unit tests for utility functions."""
+import importlib.util
 import unittest
 import os
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch, Mock
 
 # Import after mocking external dependencies
@@ -270,6 +273,55 @@ class TestUtils(unittest.TestCase):
         mock_chatgoogle.assert_called_once()
         self.assertEqual(mock_chatgoogle.call_args.kwargs.get("temperature"), 0.0)
     
+    @unittest.skipUnless(
+        importlib.util.find_spec("langchain_ollama"), "needs the [ai] extra"
+    )
+    @patch('docksec.config_manager.get_config')
+    def test_get_llm_ollama_applies_timeout(self, mock_get_config):
+        """A silent Ollama server must hit DOCKSEC_TIMEOUT_LLM."""
+        import httpx
+        from docksec.utils import get_llm
+
+        release = threading.Event()
+
+        class SilentOllama(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("content-length", 0)))
+                release.wait(5)
+                try:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(
+                        b'{"model":"m","done":true,"done_reason":"stop",'
+                        b'"message":{"role":"assistant","content":"ok"}}\n'
+                    )
+                except OSError:
+                    pass  # the client already gave up
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SilentOllama)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(release.set)
+
+        mock_config = Mock()
+        mock_config.llm_provider = "ollama"
+        mock_config.llm_model = "llama3.1"
+        mock_config.llm_temperature = 0.0
+        mock_config.timeout_llm = 1
+        mock_config.max_retries_llm = 0
+        mock_config.ollama_base_url = f"http://127.0.0.1:{server.server_port}"
+        mock_get_config.return_value = mock_config
+
+        with patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
+            llm = get_llm()
+
+        with self.assertRaises(httpx.TimeoutException):
+            llm.invoke("hi")
+
     def test_print_section_with_items(self):
         """Test print_section with list of items."""
         from docksec.utils import print_section

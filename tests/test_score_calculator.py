@@ -107,18 +107,21 @@ class TestUnmeasuredAxes(unittest.TestCase):
         self.assertIn("vulnerabilities", breakdown["measured_axes"])
         self.assertEqual(breakdown["vulnerabilities"], 100.0)
 
-    def test_service_separators_are_not_counted_as_lint_issues(self):
-        """The compose orchestrator joins per-service output with '--- Service: x ---'
-        separators; those lines are not findings."""
+    def test_compose_output_lines_are_not_counted_as_issues(self):
+        """The compose orchestrator joins a one-line summary per service, also for
+        a clean Dockerfile; only the findings count (#345)."""
         results = _results(
-            dockerfile_path="Dockerfile",
+            dockerfile_path="docker-compose.yml",
             dockerfile_skipped=False,
-            dockerfile_success=False,
-            dockerfile_output="--- Service: web ---\n\nDL3002 warning: root\n",
+            dockerfile_success=True,
+            dockerfile_output=(
+                "--- Service: web ---\nNo Dockerfile issues found.\n\n"
+                "--- Service: api ---\nNo Dockerfile issues found."
+            ),
         )
         results["scan_mode"] = "compose"
         breakdown = self.calc.get_score_breakdown(results)
-        self.assertEqual(breakdown["dockerfile"], 95.0)
+        self.assertEqual(breakdown["dockerfile"], 100.0)
 
     def test_dockerfile_axis_is_not_scored_for_empty_dockerfile(self):
         """An empty Dockerfile skips Hadolint/Trivy, so the lint axis is unmeasured."""
@@ -173,14 +176,15 @@ class TestUnmeasuredAxes(unittest.TestCase):
         from docksec.findings import empty_dockerfile_finding
 
         empty = empty_dockerfile_finding("empty_svc (./empty/Dockerfile)")
+        root = {**_finding("MEDIUM", "DL3002"), "PkgName": "dockerfile"}
         results = _results(
-            vulnerabilities=[empty],
+            vulnerabilities=[empty, root],
             dockerfile_path="docker-compose.yml",
             dockerfile_skipped=False,
             dockerfile_success=False,
             dockerfile_output=(
                 "--- Service: empty_svc ---\n1 Dockerfile issue(s) - HIGH: 1\n\n"
-                "--- Service: web ---\nDL3002 warning: root\n"
+                "--- Service: web ---\n1 Dockerfile issue(s) - MEDIUM: 1\n"
             ),
         )
         results["scan_mode"] = "compose"
