@@ -54,6 +54,9 @@ comes from the environment rather than the file. A default written in the file
 (`POSTGRES_PASSWORD: ${DB_PASSWORD:-hunter2}`) does not: the default is committed, so it is
 reported.
 
+`MYSQL_RANDOM_ROOT_PASSWORD`, `MARIADB_RANDOM_ROOT_PASSWORD` and `MYSQL_ONETIME_PASSWORD` are not
+reported. They are switches of the official images, and their value (`yes` or `1`) is not a password.
+
 ## When you might keep it
 
 A throwaway value in a local development stack that is never deployed and never reachable

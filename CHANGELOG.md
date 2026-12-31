@@ -123,6 +123,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **`MYSQL_RANDOM_ROOT_PASSWORD: "yes"` is no longer reported as a plaintext
+  secret.** This switch of the official MySQL and MariaDB images asks for a
+  generated root password, but its value was read as the password. That gave a
+  HIGH finding, capped the score at 20 and could add a CRITICAL exploit chain. (#610)
+
 - **Exploit chains stay on screen when the AI pass reports none.** A Compose scan
   with AI hid the chains its own rules had found, even when the model returned
   none, so they were only visible in the `--json` output. They are now left out

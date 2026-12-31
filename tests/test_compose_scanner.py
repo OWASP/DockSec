@@ -1214,6 +1214,29 @@ def test_only_a_secret_written_in_the_file_is_reported(tmp_path, env_block, in_f
     assert ("chain-exposed-credentialed-datastore" in chain_ids) is in_file
 
 
+@pytest.mark.parametrize("entry, is_secret", [
+    ('MYSQL_RANDOM_ROOT_PASSWORD: "yes"', False),
+    ('MARIADB_RANDOM_ROOT_PASSWORD: "1"', False),
+    ('MYSQL_ONETIME_PASSWORD: "yes"', False),
+    ("- MYSQL_RANDOM_ROOT_PASSWORD=yes", False),
+    ("MYSQL_ROOT_PASSWORD: hunter2", True),
+    # An empty root password is still worth a finding.
+    ('MYSQL_ALLOW_EMPTY_PASSWORD: "yes"', True),
+])
+def test_password_switches_are_not_secrets(tmp_path, entry, is_secret):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n  db:\n    image: mysql:8.4\n"
+        f"    ports: ['3306:3306']\n    environment:\n      {entry}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    chain_ids = {c["chain_id"] for c in chains.detect(scanner.data, scanner.findings)}
+    assert ("compose-plaintext-secret-env" in ids) is is_secret
+    assert ("chain-exposed-credentialed-datastore" in chain_ids) is is_secret
+
+
 @pytest.mark.parametrize("env_format", ["{key}: {value}", "- {key}={value}"], ids=["dict", "list"])
 @pytest.mark.parametrize(("key", "value", "flagged"), [
     ("DB_PASSWD", "hunter2", True),
