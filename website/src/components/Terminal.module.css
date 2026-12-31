@@ -49,7 +49,9 @@
 }
 
 .line {
-  white-space: pre;
+  /* Wrap long lines the way a terminal does, keeping the output's own spacing. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .command {

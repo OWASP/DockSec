@@ -40,16 +40,17 @@ Be clear about this, because it is often the right answer:
 
 | | Trivy | DockSec |
 |---|---|---|
-| Output on `node:18` | 2,200 findings, grouped by package | 2,200 findings, **9 ranked `Fix Now`** |
+| Output on `node:18`, CRITICAL and HIGH | 3,218 findings, grouped by package | 3,218 findings, **38 ranked `Fix Now`** |
 | Ordering | Package name, then severity | KEV first, then tiers from severity and EPSS |
 | Compose file | Not a supported config type; you scan each image yourself | Rule checks, every service image, and cross-service chains |
-| Remediation | Fixed version in a column | `apt-get install --only-upgrade -y openssl=3.5.7-1~deb13u2` |
+| Remediation | Fixed version in a column | `apt-get install --only-upgrade -y openssl=3.0.22-1~deb12u2` |
 | Applying fixes | Manual | `--fix` edits the Dockerfile, keeps a `.bak` |
 | Incomplete scan | Logged; the exit code reflects findings only | Reported in the output and `--json`. Exit code 3 when a Compose service cannot be scanned, or on any gap with `--incomplete-policy fail` |
 | Usage data | Anonymous, on by default; `--disable-telemetry` turns it off | DockSec collects none, but the Trivy it runs still sends its own unless `TRIVY_DISABLE_TELEMETRY=true` |
 
-The `node:18` row is the crux. Both tools find the same 2,200 findings -
-DockSec found them *using* Trivy. The difference is that one output can be
+The `node:18` row is the crux. It was measured on 2026-12-29 with DockSec
+2026.12.29.1 and Trivy 0.74.0. Both tools find the same 3,218 CRITICAL and
+HIGH findings - DockSec found them *using* Trivy. The difference is that one output can be
 acted on this week and the other cannot.
 
 ## On EPSS
