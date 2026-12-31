@@ -9,7 +9,6 @@ except ImportError:
     raise ImportError("ruamel.yaml is required for compose scanning. Install with: pip install ruamel.yaml")
 
 from docksec.chains import (
-    PASSWORD_SWITCHES,
     SENSITIVE_SERVICE_PORTS,
     _is_root_user,
     _is_sensitive_host_path,
@@ -21,7 +20,7 @@ from docksec.chains import (
 from docksec.dockerfile import final_user
 from docksec.enums import Severity
 from docksec.provenance import DockerfileError
-from docksec.redact import has_url_password, starts_with_variable
+from docksec.redact import has_url_password, is_secret_env_key, starts_with_variable
 from docksec.utils import get_custom_logger
 from docksec.docker_scanner import DockerSecurityScanner
 from docksec.errors import CompromisedScannerError
@@ -332,20 +331,8 @@ class ComposeScanner:
                         service, self._get_line(env, default_line), str(k)
                     )
 
-    # Suffixes marking a variable that holds a *path to* a secret rather than
-    # the secret itself. POSTGRES_PASSWORD_FILE=/run/secrets/db_password is the
-    # Docker secrets pattern - the recommended alternative to a plaintext value -
-    # so flagging it penalizes teams for doing the right thing.
-    _SECRET_INDIRECTION_SUFFIXES = ('_file', '_path', '_filepath')
-
     def _is_secret_key(self, key: str) -> bool:
-        key = str(key).lower()
-        if key.endswith(self._SECRET_INDIRECTION_SUFFIXES) or key in PASSWORD_SWITCHES:
-            return False
-        return any(s in key for s in [
-            'password', 'passwd', 'secret', 'token', 'api_key', 'apikey', 'api-key',
-            'access_key', 'access-key', 'private_key', 'private-key',
-        ])
+        return is_secret_env_key(key)
 
     # Ports whose exposure on all interfaces is a real risk signal: remote
     # admin, databases, caches, message brokers, the Docker API itself, and

@@ -16,6 +16,27 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **`MAX_TOKENS` and `TOKENIZERS_PARALLELISM` are no longer treated as exposed
+  credentials.** Matching looked for the substring `TOKEN` in any env var name,
+  so a Dockerfile or Compose file that set those knobs capped the security score
+  at 20, the same as `ENV DB_PASSWORD=hunter2`. Scoring and finding detection
+  now match credential hints as whole name segments, including concatenated
+  and plural forms (`GITHUBTOKEN`, `DBPASSWORD`, `CREDENTIALS`), so
+  `API_TOKEN`, `AUTH_TOKEN`, `ACCESS_TOKEN`, `GITHUB_TOKEN` and `SECRET_KEY`
+  are still flagged. The quantity-knob exemption is an explicit allowlist of
+  exact names (`MAX_TOKENS`, `MAX_NEW_TOKENS`, `TOKEN_BUDGET`,
+  `TOKENIZERS_PARALLELISM` and similar knobs) plus a tight vendor prefix set
+  (`OPENAI_MAX_TOKENS`), so `SLACK_TOKENS`, `GITHUB_TOKENS`, `API_TOKENS`,
+  `TOKENIZER_KEY`, `PROMPT_TOKENS` and `FOO_TOKENS_PER_BAR` still match.
+  Non-secret names such as `AUTHOR`, `TOKENIZER_CACHE`,
+  `POSTGRES_HOST_AUTH_METHOD`, `TOKEN_TTL` and `ACCESS_TOKEN_EXPIRE_MINUTES`
+  are not flagged. Dockerfile scoring inspects every `key=value` pair on an
+  `ENV` instruction, including multi-key and backslash-continued lines, so
+  `ENV A=1 DB_PASSWORD=z` is detected. Redaction stays fail-closed on the
+  original substring regex (no `*_FILE` / `*_PATH` exemption, and `MAX_TOKENS`
+  values are still masked before they reach a model). `score_version` is now
+  14. (#427)
+
 - **Exploit chains now catch sensitive ports inside a published range.** Chain
   detection missed a sensitive port written as a range, in both short and long
   syntax, because the range could not be parsed. A range bound to loopback is

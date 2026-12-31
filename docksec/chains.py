@@ -23,7 +23,15 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from docksec.enums import Severity
-from docksec.redact import starts_with_variable, url_password_hosts
+# PASSWORD_SWITCHES (MYSQL_RANDOM_ROOT_PASSWORD, ...) is re-exported so the
+# compose scanner keeps the import path from #611. Detection lives in
+# is_secret_env_key.
+from docksec.redact import (
+    PASSWORD_SWITCHES as PASSWORD_SWITCHES,
+    is_secret_env_key,
+    starts_with_variable,
+    url_password_hosts,
+)
 
 # Sensitive host paths that expose host credentials, configuration, or kernel
 # interfaces when bind-mounted into a container. "/" matches only the root mount
@@ -55,15 +63,6 @@ SENSITIVE_SERVICE_PORTS = {
 # third-party API key (OPENAI_API_KEY, HF_TOKEN), not a credential for the
 # service, so these ports are left out of the credential-based chains.
 UNAUTHENTICATED_SERVICE_PORTS = {6006, 7860, 8265, 8888, 11434}
-
-# Environment keys that name a credential rather than a path to one.
-CREDENTIAL_KEY_HINTS = ("password", "passwd", "secret", "token", "api_key",
-                        "apikey", "access_key", "private_key", "auth")
-
-# Switches of the official MySQL and MariaDB images. Their value is "yes" or "1":
-# it asks for a generated or expiring root password and is not one itself.
-PASSWORD_SWITCHES = {"mysql_random_root_password", "mariadb_random_root_password",
-                     "mysql_onetime_password"}
 
 LOCAL_ADDRESSES = {"127.0.0.1", "localhost", "::1"}
 
@@ -148,10 +147,7 @@ def _environment_pairs(config: Dict) -> List[Tuple[str, str]]:
 
 def _is_credential_key(key: str) -> bool:
     """A key that names a credential, and not the path to one."""
-    lowered = key.lower()
-    if lowered.endswith(("_file", "_path", "_filepath")) or lowered in PASSWORD_SWITCHES:
-        return False
-    return any(hint in lowered for hint in CREDENTIAL_KEY_HINTS)
+    return is_secret_env_key(key)
 
 
 def _plaintext_credentials(config: Dict) -> List[str]:

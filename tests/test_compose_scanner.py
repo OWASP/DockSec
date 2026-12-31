@@ -1313,6 +1313,19 @@ def test_password_switches_are_not_secrets(tmp_path, entry, is_secret):
     ("DB_PASSWD_FILE", "/run/secrets/db_passwd", False),
     ("DB_PASSWD_PATH", "/run/secrets/db_passwd", False),
     ("DB_PASSWD", "${DB_PASSWD}", False),
+    ("MAX_TOKENS", "4096", False),
+    ("TOKENIZERS_PARALLELISM", "false", False),
+    ("AUTHOR", "docksec", False),
+    ("AUTHORS", "docksec", False),
+    ("TOKENIZER_CACHE", "/tmp/tok", False),
+    ("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256", False),
+    ("TOKEN_TTL", "3600", False),
+    ("ACCESS_TOKEN_EXPIRE_MINUTES", "30", False),
+    ("PROMPT_TOKENS", "abc", True),
+    ("FOO_TOKENS_PER_BAR", "abc", True),
+    ("API_TOKEN", "abc", True),
+    ("SLACK_TOKENS", "abc", True),
+    ("TOKENIZER_KEY", "abc", True),
 ])
 def test_plaintext_secret_env_key_hints(tmp_path, env_format, key, value, flagged):
     env_block = env_format.format(key=key, value=value)
