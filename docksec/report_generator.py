@@ -185,6 +185,8 @@ class ReportGenerator:
             rule_id = str(vuln.get("VulnerabilityID") or "UNKNOWN")
             if rule_id not in rules:
                 rules[rule_id] = self._sarif_rule(rule_id, vuln)
+            else:
+                self._sarif_merge_rule(rules[rule_id], vuln)
             sarif_results.append(self._sarif_result(rule_id, vuln, artifact_uri))
 
         sarif_doc = {
@@ -375,22 +377,37 @@ class ReportGenerator:
     @staticmethod
     def _sarif_rule(rule_id: str, vuln: Dict) -> Dict:
         """Build the SARIF rule (reportingDescriptor) for one finding type."""
-        # Left out when there is none, because GitHub expects a number here.
-        score = ReportGenerator._sarif_security_severity(vuln)
         rule = {
             "id": rule_id,
             "name": rule_id,
             "shortDescription": {"text": vuln.get("Title") or rule_id},
             "fullDescription": {"text": vuln.get("Description") or vuln.get("Title") or rule_id},
-            "defaultConfiguration": {"level": ReportGenerator._sarif_level(vuln.get("Severity"))},
-            "properties": {"security-severity": score} if score else {},
         }
+        ReportGenerator._sarif_merge_rule(rule, vuln)
         primary_url = vuln.get("PrimaryURL")
         if primary_url:
             rule["helpUri"] = primary_url
-        if vuln.get("KEV"):
-            rule["properties"]["tags"] = ["kev", "known-exploited"]
         return rule
+
+    @staticmethod
+    def _sarif_merge_rule(rule: Dict, vuln: Dict) -> None:
+        """Keep the highest score and its level, and collect KEV tags."""
+        score = ReportGenerator._sarif_security_severity(vuln)
+        current_score = rule.get("properties", {}).get("security-severity")
+        if "defaultConfiguration" not in rule or (
+            score and (current_score is None or float(score) > float(current_score))
+        ):
+            rule["defaultConfiguration"] = {
+                "level": ReportGenerator._sarif_level(vuln.get("Severity")),
+            }
+            if score:
+                rule.setdefault("properties", {})["security-severity"] = score
+        if vuln.get("KEV"):
+            rule.setdefault("properties", {}).setdefault(
+                "tags", ["kev", "known-exploited"]
+            )
+        # Rules without a score or KEV tag still carry an empty properties object.
+        rule.setdefault("properties", {})
 
     @staticmethod
     def _sarif_result(rule_id: str, vuln: Dict, artifact_uri: str) -> Dict:
@@ -504,7 +521,7 @@ class ReportGenerator:
                 "KEVDueDate": "KEV Due Date",
             }
 
-            with open(output_file, "w", newline="") as csvfile:
+            with open(output_file, "w", newline="", encoding="utf-8") as csvfile:
                 writer = csv.DictWriter(
                     csvfile, fieldnames=list(header_mapping.values())
                 )

@@ -33,6 +33,8 @@ applied:
 - Adding a user to a `scratch` or distroless image - creating one needs a shell,
   which these images do not have. A numeric user such as `USER 65532:65532` works
   without that step, if it has access to the files the service needs
+- Switching to an `appuser` your Dockerfile already creates, as a user or a group -
+  check the account, then add `USER appuser` if the service does not need root to start
 - Choosing a base image version - a version bump can break a build
 - Converting an `ADD` that fetches a URL or unpacks an archive, or whose source
   contains a variable such as `${APP_URL}`, because the variable can hold either one
@@ -46,7 +48,8 @@ breaks a build gets switched off, and then it fixes nothing at all.
 
 ## Safety
 
-- The original is kept as `.bak`
+- The original is kept as `.bak`. If that file exists, the next free name is
+  used (`.bak.1`, `.bak.2`), so no earlier backup is overwritten
 - `--dry-run` prints a unified diff and writes nothing
 - A file with uncommitted changes is refused unless `--force` is passed, so
   git can always undo the result

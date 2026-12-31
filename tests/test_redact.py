@@ -192,3 +192,222 @@ def test_redacts_hash_that_does_not_start_a_comment(line, expected):
 )
 def test_leaves_compose_lines_without_a_literal_secret_alone(line):
     assert redact_content(f"{line}\n") == (f"{line}\n", 0)
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("RUN tool --password hunter2 --verbose", f"RUN tool --password {REDACTED} --verbose"),
+        ('RUN tool --db-password "hunter 2" x', f"RUN tool --db-password {REDACTED} x"),
+        ("RUN tool --token pre'hunter 2'post x", f"RUN tool --token {REDACTED} x"),
+        ("RUN keytool -storepass hunter2 -noprompt", f"RUN keytool -storepass {REDACTED} -noprompt"),
+        ("RUN tool --password $(echo hunter2) x", f"RUN tool --password {REDACTED} x"),
+        # Single quotes stop the shell from expanding a variable
+        ("RUN tool --password '$hunter2'", f"RUN tool --password {REDACTED}"),
+        # A quote that is not closed
+        ('RUN tool --password "hunter 2', f"RUN tool --password {REDACTED}"),
+        # Exec form, and a shell command inside it
+        ('CMD ["app", "--password", "hunter2", "-v"]', f'CMD ["app", "--password", "{REDACTED}", "-v"]'),
+        ("command: ['app', '--password', 'hunter2']", f"command: ['app', '--password', '{REDACTED}']"),
+        ('CMD ["sh", "-c", "app --password hunter2"]', f'CMD ["sh", "-c", "app --password {REDACTED}"]'),
+        (r'CMD ["sh", "-c", "app --password \"hunter 2\" x"]', f'CMD ["sh", "-c", "app --password {REDACTED} x"]'),
+        # docker login
+        ("RUN docker login -u ci -p hunter2 reg.io", f"RUN docker login -u ci -p {REDACTED} reg.io"),
+        # curl -u and --user: the user name stays visible
+        ("RUN curl -u ci:hunter2 https://a.io", f"RUN curl -u ci:{REDACTED} https://a.io"),
+        ("RUN curl -fsSLu 'ci:hunter 2' https://a.io", f"RUN curl -fsSLu 'ci:{REDACTED}' https://a.io"),
+        ('RUN curl -H "A: b;c" --user "ci:hunter2" https://a.io', f'RUN curl -H "A: b;c" --user "ci:{REDACTED}" https://a.io'),
+        # Headers: the name and the scheme stay visible
+        ('RUN curl -H "Authorization: Bearer hunter2" https://a.io', f'RUN curl -H "Authorization: Bearer {REDACTED}" https://a.io'),
+        ("RUN curl -H 'PRIVATE-TOKEN: hunter2' https://a.io", f"RUN curl -H 'PRIVATE-TOKEN: {REDACTED}' https://a.io"),
+        ('RUN wget --header="X-Api-Key: hunter2" https://a.io', f'RUN wget --header="X-Api-Key: {REDACTED}" https://a.io'),
+        # Continued on the next line
+        ("ENV DB_PASSWORD \\\n    hunter2", f"ENV DB_PASSWORD \\\n    {REDACTED}"),
+        ("RUN tool --password \\\n    hunter2", f"RUN tool --password \\\n    {REDACTED}"),
+        ("RUN docker login -u ci \\\n    -p hunter2 reg.io", f"RUN docker login -u ci \\\n    -p {REDACTED} reg.io"),
+        ("RUN curl -fsSL \\\n    -u ci:hunter2 https://a.io", f"RUN curl -fsSL \\\n    -u ci:{REDACTED} https://a.io"),
+        # A known token shape is counted once
+        (f"RUN tool --token ghp_{'a' * 36}", f"RUN tool --token {REDACTED}"),
+    ],
+)
+def test_redacts_secrets_in_command_arguments(line, expected):
+    """These were sent to the LLM provider unmasked."""
+    assert redact_content(f"{line}\nUSER app\n") == (f"{expected}\nUSER app\n", 1)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # References, not literals
+        "RUN tool --password $DB_PASSWORD",
+        'RUN tool --password "${DB_PASSWORD}"',
+        'RUN --mount=type=secret,id=pw tool --password "$(cat /run/secrets/pw)"',
+        'RUN curl -u "$USER:$PASSWORD" https://a.io',
+        'RUN curl -H "Authorization: Bearer $TOKEN" https://a.io',
+        # Flags that take no secret
+        "RUN docker login -u ci --password-stdin reg.io < /run/secrets/pw",
+        "RUN adduser --disabled-password appuser",
+        "RUN wget --ask-password https://a.io",
+        "RUN tool --token-file /run/secrets/token",
+        "# docker build --secret id=pip_index,src=./pip-index.txt .",
+        "RUN mongod --auth --bind_ip_all && echo done",
+        "RUN mongod --auth && echo done",
+        'CMD ["mongod", "--auth", "--bind_ip_all"]',
+        # -p and -u mean something else in other commands
+        "RUN mkdir -p /app/data",
+        "RUN docker run -u 1000:1000 -p 8080:80 app",
+        "RUN docker login reg.io && mkdir -p /app",
+        "RUN curl -fsSL https://a.io | install -u app:app",
+        'RUN curl -H "Accept: application/json" https://a.io',
+    ],
+)
+def test_leaves_command_arguments_without_a_literal_secret_alone(line):
+    assert redact_content(f"{line}\nUSER app\n") == (f"{line}\nUSER app\n", 0)
+
+
+@pytest.mark.parametrize(
+    "line, expected, expected_count",
+    [
+        # YAML mapping values containing inner key=val must redact the whole value.
+        ('      api_key: "REAL_SECRET_VALUE token=v2"', f"      api_key: {REDACTED}", 1),
+        ('      password: "s3cr3t;pwd=dummy"', f"      password: {REDACTED}", 1),
+        (
+            '      token: "https://example.com/?auth=1&sig=REAL_SECRET"',
+            f"      token: {REDACTED}",
+            1,
+        ),
+        ("      password: ${X} TOKEN=literal", f"      password: {REDACTED}", 1),
+        ("      password: ${X} KEY=val", f"      password: {REDACTED}", 1),
+        ("      password: 'it''s secret token=v2'", f"      password: {REDACTED}", 1),
+        # Escaped quotes and trailing backslashes inside quoted KEY=value pairs.
+        (r'ENV API_KEY="foo \"REAL_SECRET_TAIL\""', f"ENV API_KEY={REDACTED}", 1),
+        (
+            r'ENV API_KEY="a \\" OTHER_SECRET=hunter2',
+            f"ENV API_KEY={REDACTED} OTHER_SECRET={REDACTED}",
+            2,
+        ),
+        # Secrets inside trailing YAML comments on redacted list/mapping lines.
+        (
+            "      - DB_PASSWORD=first # backup_password=second",
+            f"      - DB_PASSWORD={REDACTED} # backup_password={REDACTED}",
+            2,
+        ),
+        (
+            '      - "DB_PASSWORD=first" # backup_password=second',
+            f'      - "DB_PASSWORD={REDACTED}" # backup_password={REDACTED}',
+            2,
+        ),
+        (
+            '      api_key: "secret token=v2" # backup_token=other',
+            f"      api_key: {REDACTED} # backup_token={REDACTED}",
+            2,
+        ),
+        (
+            r'      password: "foo" # backup_password="bar \"baz\""',
+            f"      password: {REDACTED} # backup_password={REDACTED}",
+            2,
+        ),
+        # Placeholder values followed by a secret in a trailing comment.
+        (
+            "      password: ${X} # old_password=hunter2",
+            f"      password: ${{X}} # old_password={REDACTED}",
+            1,
+        ),
+        (
+            "      - API_TOKEN=${API_TOKEN} # old_password=hunter2",
+            f"      - API_TOKEN=${{API_TOKEN}} # old_password={REDACTED}",
+            1,
+        ),
+        (
+            "      - API_TOKEN=${X} other_password=hunter2",
+            f"      - API_TOKEN={REDACTED}",
+            1,
+        ),
+        (
+            '      - "API_TOKEN=${X}" # other_password=hunter2',
+            f'      - "API_TOKEN=${{X}}" # other_password={REDACTED}',
+            1,
+        ),
+        (
+            '      - "API_TOKEN=${X}" other_password=hunter2',
+            f'      - "API_TOKEN=${{X}}" other_password={REDACTED}',
+            1,
+        ),
+        (
+            "      - DB_HOST=x # backup_password=hunter2",
+            f"      - DB_HOST=x # backup_password={REDACTED}",
+            1,
+        ),
+        # Quoted value followed by a plain comment stays count=1.
+        (
+            '      api_key: "secret token=v2" # dev only',
+            f"      api_key: {REDACTED} # dev only",
+            1,
+        ),
+    ],
+)
+def test_redacts_yaml_key_val_escaped_quotes_and_comment_secrets(
+    line, expected, expected_count
+):
+    assert redact_content(f"{line}\n") == (f"{expected}\n", expected_count)
+
+
+@pytest.mark.parametrize(
+    "block, expected",
+    [
+        (
+            "command:\n  - redis-server\n  - --requirepass\n  - hunter2\n",
+            f"command:\n  - redis-server\n  - --requirepass\n  - {REDACTED}\n",
+        ),
+        (
+            'command:\n  - app\n  - "--password"\n  - "hunter 2" # dev\n',
+            f'command:\n  - app\n  - "--password"\n  - {REDACTED} # dev\n',
+        ),
+        (
+            "command:\n  - app\n  - '--api-key'\n  - 'secret-value'\n",
+            f"command:\n  - app\n  - '--api-key'\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - app\n  - --token # auth flag\n  - s3cr3t\n",
+            f"command:\n  - app\n  - --token # auth flag\n  - {REDACTED}\n",
+        ),
+        (
+            'command:\n  - app\n  - --password\n  - "hunter 2\n',
+            f"command:\n  - app\n  - --password\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - app\n  - --password\n  - 'a' b\n",
+            f"command:\n  - app\n  - --password\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - app\n  - --requirepass\n  - -hunter2\n",
+            f"command:\n  - app\n  - --requirepass\n  - {REDACTED}\n",
+        ),
+        (
+            'command:\n  - app\n  - --requirepass\n  - "-hunter2"\n',
+            f"command:\n  - app\n  - --requirepass\n  - {REDACTED}\n",
+        ),
+        (
+            "command:\n  - redis-server\n  - --requirepass hunter2\n",
+            f"command:\n  - redis-server\n  - --requirepass {REDACTED}\n",
+        ),
+    ],
+)
+def test_redacts_yaml_command_list_split_option_and_value(block, expected):
+    assert redact_content(block) == (expected, 1)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "command:\n  - redis-server\n  - --requirepass\n  - ${DB_PASSWORD}\n",
+        'command:\n  - redis-server\n  - --requirepass\n  - "${DB_PASSWORD}"\n',
+        "command:\n  - redis-server\n  - --requirepass\n  - $DB_PASSWORD\n",
+        "command:\n  - app\n  - --token-file\n  - /run/secrets/token\n",
+        "command:\n  - mongod\n  - --auth\n  - --bind_ip_all\n",
+        'command:\n  - mongod\n  - --auth\n  - "--bind_ip_all"\n',
+        "command:\n  - app\n  - --password\n- unrelated_item\n",
+    ],
+)
+def test_leaves_yaml_command_list_non_secret_next_item_alone(block):
+    assert redact_content(block) == (block, 0)

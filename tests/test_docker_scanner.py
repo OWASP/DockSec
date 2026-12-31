@@ -390,6 +390,62 @@ class TestDockerSecurityScanner(unittest.TestCase):
             self.assertEqual(cache.cache, {})
         finally:
             shutil.rmtree(temp_dir)
+
+    def test_scan_results_cache_ignores_valid_json_that_is_not_an_object(self):
+        """A cache file holding non-object JSON is treated as empty."""
+        from docksec.docker_scanner import ScanResultsCache
+
+        for content in ("[]", "null", "123", '"text"'):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as temp_dir:
+                cache_file = os.path.join(temp_dir, ".docksec_cache.json")
+                with open(cache_file, 'w', encoding='utf-8') as f:
+                    f.write(content)
+
+                cache = ScanResultsCache(temp_dir)
+                self.assertEqual(cache.cache, {})
+                self.assertIsNone(cache.get("test:latest"))
+                cache.set("test:latest", {"ok": True})
+
+                reloaded = ScanResultsCache(temp_dir)
+                self.assertEqual(reloaded.get("test:latest")["results"], {"ok": True})
+
+    def test_scan_results_cache_drops_non_object_entries(self):
+        """Only dict cache entries are kept when loading a cache file."""
+        from docksec.docker_scanner import ScanResultsCache
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            key = ScanResultsCache(temp_dir).get_key("img:1", "HIGH")
+            payload = {
+                key: {
+                    "image": "img:1",
+                    "severity": "HIGH",
+                    "timestamp": datetime.now().isoformat(),
+                    "results": {"ok": True},
+                },
+                "list-entry": [],
+                "string-entry": "not a cache record",
+            }
+            with open(os.path.join(temp_dir, ".docksec_cache.json"), "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+
+            cache = ScanResultsCache(temp_dir)
+            self.assertEqual(list(cache.cache), [key])
+            self.assertEqual(cache.get("img:1", "HIGH")["results"], {"ok": True})
+            cache.clear_old(days=-1)
+            self.assertEqual(cache.cache, {})
+
+    def test_scan_results_cache_get_ignores_non_object_entry(self):
+        """A malformed in-memory cache entry is treated as a miss and cleared."""
+        from docksec.docker_scanner import ScanResultsCache
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache = ScanResultsCache(temp_dir)
+            key = cache.get_key("img:1", "HIGH")
+            cache.cache[key] = ["not", "a", "dict"]
+            self.assertIsNone(cache.get("img:1", "HIGH"))
+            cache.clear_old()
+            self.assertEqual(cache.cache, {})
     
     def test_scan_results_cache_clear_old(self):
         """Test clearing old cache entries."""
@@ -624,6 +680,113 @@ class TestDockerSecurityScanner(unittest.TestCase):
         ids = [v["VulnerabilityID"] for v in results["json_data"]]
         self.assertIn("DS002", ids)
         self.assertFalse(results['dockerfile_scan']['success'])
+
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_run_image_only_scan_records_os_package_inventory(self, mock_run):
+        """The inventory flag from the Trivy report must land in
+        results['image_scan'] on the image-only path."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        distroless = {
+            "Metadata": {},
+            "Results": [{"Target": "app/binary", "Class": "lang-pkgs"}],
+        }
+        mock_run.side_effect = [
+            Mock(returncode=0, stdout="Trivy output", stderr=""),  # scan_image
+            Mock(returncode=0, stdout=json.dumps(distroless), stderr=""),
+        ]
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = False
+
+        results = scanner.run_image_only_scan()
+        self.assertIs(results['image_scan']['os_package_inventory'], False)
+
+    @patch('docksec.findings.scan_dockerfile_findings')
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_run_full_scan_records_os_package_inventory(
+        self, mock_run, mock_image, mock_findings
+    ):
+        """The inventory flag must land in results['image_scan'] on the
+        full-scan path too (scan_image_json itself is not mocked here)."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_findings.return_value = ([], [])
+        mock_image.return_value = (True, "output")
+        slim = {
+            "Metadata": {"OS": {"Family": "debian"}},
+            "Results": [{"Target": "test (debian)", "Class": "os-pkgs"}],
+        }
+        mock_run.return_value = Mock(
+            returncode=0, stdout=json.dumps(slim), stderr=""
+        )
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = "Dockerfile"
+        scanner.use_cache = False
+
+        results = scanner.run_full_scan()
+        self.assertIs(results['image_scan']['os_package_inventory'], True)
+
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_empty_stdout_is_unknown_and_never_leaks_stale_flag(self, mock_run):
+        """Empty Trivy stdout is explicitly unknown (None), does not
+        mark a clean scan incomplete, and must not inherit a previous
+        scan's flag."""
+        from docksec import completeness as completeness_mod
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_run.side_effect = [
+            Mock(returncode=0, stdout="Trivy output", stderr=""),  # scan_image
+            Mock(returncode=0, stdout="", stderr=""),  # scan_image_json
+        ]
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = False
+        scanner._os_package_inventory = True  # stale value from a prior scan
+
+        results = scanner.run_image_only_scan()
+        self.assertIn('os_package_inventory', results['image_scan'])
+        self.assertIsNone(results['image_scan']['os_package_inventory'])
+
+        record = completeness_mod.build(results)
+        self.assertNotIn(
+            "NO_OS_PACKAGE_INVENTORY",
+            [gap["code"] for gap in record.gaps],
+        )
+        self.assertTrue(record.is_complete)
+
+    @patch(
+        'docksec.docker_scanner.DockerSecurityScanner.scan_image_json'
+    )
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
+    def test_image_only_scan_keeps_flag_when_json_pass_fails(
+        self, mock_image, mock_json
+    ):
+        """A confirmed inventory flag must survive a JSON pass that
+        fails after parsing the report, on the image-only path."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_image.return_value = (True, "output")
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = False
+
+        def failing_json(severity="CRITICAL,HIGH"):
+            scanner._os_package_inventory = False
+            return False, None
+
+        mock_json.side_effect = failing_json
+        results = scanner.run_image_only_scan()
+        self.assertIs(results['image_scan']['os_package_inventory'], False)
 
     @patch('docksec.docker_scanner.subprocess.run')
     def test_advanced_scan_success(self, mock_run):

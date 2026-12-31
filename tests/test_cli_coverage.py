@@ -237,6 +237,31 @@ def test_uncaught_failure_exits_3_and_records_3(tmp_path, monkeypatch):
     assert records[0]["error"] == "RuntimeError: run failed"
 
 
+@pytest.mark.parametrize("json_mode", [False, True], ids=["text", "json"])
+def test_uncaught_failure_prints_the_reason(
+    tmp_path, monkeypatch, capsys, json_mode
+):
+    # Exit code 3 alone does not say what to fix. The terminal shows the
+    # reason (on stderr with --json); the audit record keeps the type only.
+    audit_path = tmp_path / "audit.ndjson"
+
+    def broken_config_load(args, output_module):
+        raise ValueError("Invalid llm_provider: gemini")
+
+    monkeypatch.setattr(cli, "_load_project_config", broken_config_load)
+    argv = _image_argv(audit_path) + (["--json"] if json_mode else [])
+    with pytest.raises(SystemExit) as raised:
+        _run(tmp_path, monkeypatch, argv, _scanner(_results()))
+    assert raised.value.code == 3
+    captured = capsys.readouterr()
+    shown, other = captured.out, captured.err
+    if json_mode:
+        shown, other = other, shown
+    assert "ValueError: Invalid llm_provider: gemini" in shown
+    assert other == ""
+    assert "gemini" not in audit_path.read_text(encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # Config-file and argument-combination usage errors
 # ---------------------------------------------------------------------------

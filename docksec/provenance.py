@@ -142,8 +142,8 @@ class ImageCheck:
 # Finding the base images
 # ---------------------------------------------------------------------------
 
-_HEREDOC = re.compile(r"\d*<<(-?)([\"']?)([^\s<\"']+)\2")
 _HEREDOC_INSTRUCTIONS = ("RUN", "COPY", "ADD")
+_SHELL_METACHARS = frozenset("|&;()<>")
 _VARIABLE = re.compile(
     r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::([-+])([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))"
 )
@@ -178,20 +178,243 @@ def _words(text: str) -> List[str]:
     return words + [current] if current else words
 
 
+def _parse_heredoc_delimiter(
+    text: str, start: int, stop_chars: frozenset[str]
+) -> Optional[Tuple[str, int]]:
+    """Parse and unquote a heredoc delimiter starting at ``start``.
+
+    Supports single quotes, double quotes, partial quoting, and backslash
+    escapes (such as ``<<\\EOF`` or ``<<E'O'F``). Returns ``(terminator, end)``
+    or ``None`` when no valid delimiter begins at ``start``.
+    """
+    length = len(text)
+    if start >= length:
+        return None
+    first = text[start]
+    if first.isspace() or first == "<" or first in stop_chars:
+        return None
+
+    out: List[str] = []
+    quote = ""
+    index = start
+    while index < length:
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            else:
+                out.append(char)
+            index += 1
+        elif quote == '"':
+            if char == '"':
+                quote = ""
+                index += 1
+            elif (
+                char == "\\"
+                and index + 1 < length
+                and text[index + 1] in ('"', "\\", "$", "`")
+            ):
+                out.append(text[index + 1])
+                index += 2
+            else:
+                out.append(char)
+                index += 1
+        else:
+            if char.isspace() or char in stop_chars:
+                break
+            if char in ("'", '"'):
+                quote = char
+                index += 1
+            elif char == "\\":
+                if index + 1 >= length:
+                    return None
+                out.append(text[index + 1])
+                index += 2
+            else:
+                out.append(char)
+                index += 1
+
+    if quote or not out:
+        return None
+    return "".join(out), index
+
+
+def _copy_heredocs(body: str) -> List[Tuple[bool, str]]:
+    """Heredoc markers in a COPY or ADD argument list."""
+    found: List[Tuple[bool, str]] = []
+    for word in _words(body):
+        if not word.startswith("<<") or word.startswith("<<<"):
+            continue
+        pos = 2
+        strip_tabs = word[pos : pos + 1] == "-"
+        if strip_tabs:
+            pos += 1
+        parsed = _parse_heredoc_delimiter(word, pos, frozenset())
+        if parsed and parsed[1] == len(word):
+            found.append((strip_tabs, parsed[0]))
+    return found
+
+
+def _run_heredocs(body: str) -> List[Tuple[bool, str]]:
+    """Heredoc markers in a RUN shell command.
+
+    Tracks quotes, escapes, nested ``$(( ... ))`` arithmetic expansions, shell
+    word boundaries (including redirection/operator metacharacters), and inline
+    ``#`` comments at word start.
+    """
+    found: List[Tuple[bool, str]] = []
+    length = len(body)
+    index = 0
+    quote = ""
+    escaped = False
+    at_word_start = True
+    fd_only = True
+    arith_parens: List[int] = []
+
+    while index < length:
+        char = body[index]
+
+        if escaped:
+            escaped = False
+            at_word_start = False
+            fd_only = False
+            index += 1
+            continue
+
+        if quote:
+            if char == "\\" and quote == '"':
+                escaped = True
+            elif char == quote:
+                quote = ""
+            at_word_start = False
+            fd_only = False
+            index += 1
+            continue
+
+        if arith_parens:
+            if char == "\\":
+                escaped = True
+                index += 1
+            elif char in ("'", '"'):
+                quote = char
+                index += 1
+            elif body[index : index + 3] == "$((":
+                arith_parens.append(0)
+                index += 3
+            elif char == "(":
+                arith_parens[-1] += 1
+                index += 1
+            elif char == ")":
+                if arith_parens[-1] > 0:
+                    arith_parens[-1] -= 1
+                    index += 1
+                elif body[index : index + 2] == "))":
+                    arith_parens.pop()
+                    at_word_start = False
+                    fd_only = False
+                    index += 2
+                else:
+                    index += 1
+            else:
+                index += 1
+            continue
+
+        if char.isspace():
+            at_word_start = True
+            fd_only = True
+            index += 1
+            continue
+
+        if char == "#" and at_word_start:
+            break
+
+        if char == "\\":
+            escaped = True
+            at_word_start = False
+            fd_only = False
+            index += 1
+            continue
+
+        if char in ("'", '"'):
+            quote = char
+            at_word_start = False
+            fd_only = False
+            index += 1
+            continue
+
+        if body[index : index + 3] == "$((":
+            arith_parens.append(0)
+            at_word_start = False
+            fd_only = False
+            index += 3
+            continue
+
+        if body[index : index + 2] == "<<":
+            if body[index + 2 : index + 3] == "<":
+                # Here-string (<<<): skip all consecutive '<' characters.
+                while index < length and body[index] == "<":
+                    index += 1
+                at_word_start = True
+                fd_only = True
+                continue
+            if fd_only:
+                pos = index + 2
+                strip_tabs = body[pos : pos + 1] == "-"
+                if strip_tabs:
+                    pos += 1
+                parsed = _parse_heredoc_delimiter(body, pos, _SHELL_METACHARS)
+                if parsed:
+                    found.append((strip_tabs, parsed[0]))
+                    index = parsed[1]
+                    at_word_start = False
+                    fd_only = False
+                    continue
+            index += 2
+            at_word_start = True
+            fd_only = True
+            continue
+
+        if char in _SHELL_METACHARS:
+            at_word_start = True
+            fd_only = True
+            index += 1
+            continue
+
+        if at_word_start:
+            at_word_start = False
+            fd_only = char.isdigit()
+        elif fd_only and not char.isdigit():
+            fd_only = False
+        index += 1
+
+    return found
+
+
 def _heredocs(instruction: str) -> List[Tuple[bool, str]]:
     """The heredocs an instruction opens, as ``(strip_tabs, terminator)``.
 
-    Follows BuildKit: only RUN, COPY and ADD take heredocs (also behind ONBUILD),
-    and the marker is a word of its own. ``"<<EOF"`` in quotes or ``1 << 2`` is
-    not a heredoc, and treating it as one would hide the rest of the file.
+    Follows BuildKit: only RUN, COPY and ADD take heredocs (also behind ONBUILD).
+    Quoted ``"<<EOF"``, arithmetic shifts like ``$(( 1<<8 ))``, and inline shell
+    comments like ``# <<EOF`` are not heredocs, and treating them as one would
+    hide the rest of the file or fail parsing.
     """
-    words = _words(instruction)
-    if words and words[0].upper() == "ONBUILD":
-        words = words[1:]
-    if not words or words[0].upper() not in _HEREDOC_INSTRUCTIONS:
+    text = instruction.lstrip()
+    parts = text.split(None, 1)
+    if not parts:
         return []
-    matches = (_HEREDOC.fullmatch(word) for word in words[1:])
-    return [(bool(match.group(1)), match.group(3)) for match in matches if match]
+    keyword = parts[0].upper()
+    rest = parts[1] if len(parts) > 1 else ""
+    if keyword == "ONBUILD":
+        parts = rest.split(None, 1)
+        if not parts:
+            return []
+        keyword = parts[0].upper()
+        rest = parts[1] if len(parts) > 1 else ""
+    if keyword not in _HEREDOC_INSTRUCTIONS or not rest:
+        return []
+    if keyword == "RUN":
+        return _run_heredocs(rest)
+    return _copy_heredocs(rest)
 
 
 def _instruction_records(content: str) -> List[Tuple[int, str, List[int]]]:

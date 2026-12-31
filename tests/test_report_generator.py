@@ -753,6 +753,67 @@ def test_sarif_report_dedupes_rules_by_vulnerability_id(tmp_path, sample_scan_in
     assert len(run["results"]) == 2
 
 
+def test_sarif_report_uses_final_stage_severity_for_eol_rule(tmp_path):
+    vulns = [
+        {"VulnerabilityID": "DOCKSEC-EOL-BASE", "Severity": "LOW", "Line": 1},
+        {"VulnerabilityID": "DL3008", "Severity": "LOW", "Line": 2},
+        {"VulnerabilityID": "DOCKSEC-EOL-BASE", "Severity": "HIGH", "Line": 3},
+    ]
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    output_path = rg.generate_sarif_report(make_results(vulns))
+    with open(output_path) as f:
+        run = json.load(f)["runs"][0]
+
+    rules = run["tool"]["driver"]["rules"]
+    assert [rule["id"] for rule in rules] == ["DOCKSEC-EOL-BASE", "DL3008"]
+    assert rules[0]["defaultConfiguration"]["level"] == "error"
+    assert rules[0]["properties"]["security-severity"] == "7.0"
+    assert [result["level"] for result in run["results"]] == ["note", "note", "error"]
+
+
+@pytest.mark.parametrize("higher_first", [False, True])
+def test_sarif_report_uses_highest_numeric_cvss_for_duplicate_cve(tmp_path, higher_first):
+    vulns = [
+        {"VulnerabilityID": "CVE-2023-0001", "Severity": "MEDIUM", "CVSS": 4.2},
+        {"VulnerabilityID": "CVE-2023-0001", "Severity": "CRITICAL", "CVSS": "10.0"},
+    ]
+    expected_levels = ["warning", "error"]
+    if higher_first:
+        vulns.reverse()
+        expected_levels.reverse()
+
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    output_path = rg.generate_sarif_report(make_results(vulns))
+    with open(output_path) as f:
+        run = json.load(f)["runs"][0]
+
+    (rule,) = run["tool"]["driver"]["rules"]
+    assert rule["defaultConfiguration"]["level"] == "error"
+    assert rule["properties"]["security-severity"] == "10.0"
+    assert [result["level"] for result in run["results"]] == expected_levels
+
+
+@pytest.mark.parametrize("severity, score", [("HIGH", "7.0"), ("UNKNOWN", None)])
+def test_sarif_report_merges_kev_from_later_duplicate(tmp_path, severity, score):
+    vulns = [
+        {"VulnerabilityID": "CVE-2023-0001", "Severity": severity, "KEV": False},
+        {"VulnerabilityID": "CVE-2023-0001", "Severity": "UNKNOWN", "KEV": True},
+    ]
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    output_path = rg.generate_sarif_report(make_results(vulns))
+    with open(output_path) as f:
+        run = json.load(f)["runs"][0]
+
+    (rule,) = run["tool"]["driver"]["rules"]
+    tags = ["kev", "known-exploited"]
+    assert rule["properties"]["tags"] == tags
+    assert rule["properties"].get("security-severity") == score
+    first_result, second_result = run["results"]
+    assert first_result["properties"] == {"kev": False}
+    assert second_result["properties"]["kev"] is True
+    assert second_result["properties"]["tags"] == tags
+
+
 def test_sarif_report_empty_vulnerabilities_no_crash(tmp_path, sample_scan_info):
     rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
     results = make_results([], sample_scan_info)

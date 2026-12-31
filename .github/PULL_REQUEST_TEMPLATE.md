@@ -43,6 +43,10 @@ Describe the tests run to verify the changes:
 - [ ] Dependent changes have been merged and published
 - [ ] Spelling checked
 
+## Optional support
+
+- [ ] I've [starred DockSec on GitHub](https://github.com/OWASP/DockSec).
+
 ## Screenshots (if applicable)
 
 ## Related Issues / PRs
