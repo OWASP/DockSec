@@ -12,6 +12,28 @@ def test_redacts_dockerfile_env_equals():
     assert "APP_NAME=myapp" in redacted
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "ENV DB_PASS=hunter2\n",
+        "ENV PASS hunter2\n",
+        "ARG SSH_KEY_PASSPHRASE=hunter2\n",
+        "    environment:\n      SMTP_PASS: hunter2\n",
+        "    environment:\n      - MYSQL_PASS=hunter2\n",
+        "    environment:\n      db.passcode: hunter2\n",
+    ],
+)
+def test_redacts_keys_named_pass(content):
+    redacted, count = redact_content(content)
+    assert count == 1
+    assert "hunter2" not in redacted
+
+
+def test_keeps_keys_that_only_contain_pass():
+    content = "ENV BYPASS=1 COMPASS=2 PASSENGER_APP_ENV=production PASSIVE_PORTS=30000\n"
+    assert redact_content(content) == (content, 0)
+
+
 def test_redacts_dockerfile_env_space_form():
     content = "ENV API_KEY abc123secretvalue\n"
     redacted, count = redact_content(content)
