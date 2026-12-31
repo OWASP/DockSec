@@ -510,6 +510,12 @@ class DockerSecurityScanner:
         except OSError:
             return f"unreadable:{self.dockerfile_path}"
 
+    def _cache_extra(self, extra: str = "") -> str:
+        """Add the scan mode to a cache key. An --offline scan can use an old
+        Trivy database, so an online scan must not reuse its results."""
+        mode = "offline" if getattr(self, 'offline', False) else "online"
+        return f"{extra}|{mode}"
+
     def run_image_only_scan(self, severity: str = "CRITICAL,HIGH") -> Dict:
         """
         Run image-only security scan without Dockerfile analysis.
@@ -525,8 +531,9 @@ class DockerSecurityScanner:
 
         # Check cache first (keyed by image digest so rebuilt tags miss)
         cache_id = self._cache_image_id() if self.use_cache else None
+        cache_extra = self._cache_extra()
         if self.use_cache:
-            cached = self.cache.get(cache_id, severity)
+            cached = self.cache.get(cache_id, severity, extra=cache_extra)
             if cached:
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
                 ui.detail("Tip: use --no-cache (or DOCKSEC_USE_CACHE=false) to bypass the cache")
@@ -571,7 +578,7 @@ class DockerSecurityScanner:
 
         # Cache results, but never a failed scan: the next run has to try again.
         if self.use_cache and results['image_scan']['success']:
-            self.cache.set(cache_id, results, severity)
+            self.cache.set(cache_id, results, severity, extra=cache_extra)
 
         # Print final summary
         if not results['image_scan']['success']:
@@ -992,6 +999,7 @@ class DockerSecurityScanner:
             dockerfile_fp = self._dockerfile_fingerprint()
             if ignored_dockerfile_ids:
                 dockerfile_fp = f"{dockerfile_fp or ''}:ignored={','.join(sorted(ignored_dockerfile_ids))}"
+            dockerfile_fp = self._cache_extra(dockerfile_fp)
             cached = self.cache.get(cache_id, severity, extra=dockerfile_fp)
             if cached:
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")

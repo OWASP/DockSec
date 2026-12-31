@@ -648,6 +648,56 @@ class TestDockerSecurityScanner(unittest.TestCase):
         self.assertEqual(cached["json_data"], [finding])
         self.assertEqual(mock_findings.call_count, 2)
 
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image', return_value=(True, "ok"))
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json')
+    def test_online_scan_does_not_reuse_an_offline_result(self, mock_json, _image):
+        """An --offline scan can use an old Trivy database, so it can miss findings."""
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        finding = {"VulnerabilityID": "CVE-2026-0001", "Severity": "CRITICAL"}
+        for method in ("run_image_only_scan", "run_full_scan"):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+                scanner.image_name = "test:latest"
+                scanner.dockerfile_path = None
+                scanner.use_cache = True
+                scanner.cache = ScanResultsCache(folder)
+                scanner._cache_image_id = Mock(return_value="sha256:abc")
+                mock_json.reset_mock()
+                mock_json.side_effect = [(True, []), (True, [finding])]
+
+                found = []
+                for offline in (True, False, True, False):
+                    scanner.offline = offline
+                    found.append(getattr(scanner, method)()["json_data"])
+
+                self.assertEqual(found, [[], [finding], [], [finding]])
+                # Each mode still reuses its own result.
+                self.assertEqual(mock_json.call_count, 2)
+
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image', return_value=(True, "ok"))
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json')
+    def test_result_cached_without_a_scan_mode_is_not_reused(self, mock_json, _image):
+        """Such an entry may come from an --offline scan run before the upgrade."""
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        finding = {"VulnerabilityID": "CVE-2026-0001", "Severity": "CRITICAL"}
+        mock_json.return_value = (True, [finding])
+        old_keys = {"run_image_only_scan": "", "run_full_scan": "no-dockerfile"}
+        for method, old_extra in old_keys.items():
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+                scanner.image_name = "test:latest"
+                scanner.dockerfile_path = None
+                scanner.use_cache = True
+                scanner.cache = ScanResultsCache(folder)
+                scanner._cache_image_id = Mock(return_value="sha256:abc")
+                scanner.cache.set("sha256:abc", {"json_data": []}, "CRITICAL,HIGH", extra=old_extra)
+
+                results = getattr(scanner, method)()
+
+                self.assertEqual(results["json_data"], [finding])
+
     @patch('docksec.findings.scan_dockerfile_findings')
     @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
     @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json')
