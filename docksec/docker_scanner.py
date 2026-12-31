@@ -2,6 +2,7 @@ import os
 import json
 import subprocess
 import hashlib
+import math
 from copy import deepcopy
 from typing import List, Tuple, Dict, Optional
 from datetime import datetime
@@ -48,6 +49,8 @@ class ScanResultsCache:
         self.cache = self._load_cache()
         try:
             self.ttl_hours = float(os.getenv("DOCKSEC_CACHE_TTL_HOURS", self.DEFAULT_TTL_HOURS))
+            if not math.isfinite(self.ttl_hours):
+                self.ttl_hours = self.DEFAULT_TTL_HOURS
         except ValueError:
             self.ttl_hours = self.DEFAULT_TTL_HOURS
 
