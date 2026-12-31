@@ -54,7 +54,7 @@ logger = get_custom_logger(__name__)
 #      including quoted keys and whitespace around '='
 #  15: the HEALTHCHECK check reads the final image's instruction, so
 #      HEALTHCHECK NONE, a comment, or a check only in a build stage now
-#      deducts
+#      deducts. Compose YAML is not judged by this Dockerfile check.
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -503,6 +503,24 @@ class SecurityScoreCalculator:
             return False
 
     @staticmethod
+    def _is_dockerfile_content(content: str) -> bool:
+        """Whether content is a Dockerfile rather than Compose YAML.
+
+        Compose scans currently pass the Compose file as dockerfile_path
+        (issue #550). That YAML has no FROM instruction, so Dockerfile-only
+        checks such as HEALTHCHECK must not run on it.
+        """
+        try:
+            instructions = _instructions(content)
+        except DockerfileError:
+            return True
+        for _, instruction in instructions:
+            words = instruction.split()
+            if words and words[0].upper() == "FROM":
+                return True
+        return False
+
+    @staticmethod
     def _base_image_penalty(dockerfile_content: str) -> int:
         """Points for a base image that can change: 15 for :latest, 10 for no tag.
 
@@ -649,7 +667,11 @@ class SecurityScoreCalculator:
         # Without a HEALTHCHECK, orchestrators cannot detect unhealthy
         # containers and restart them automatically.
         # ------------------------------------------------------------------
-        if dockerfile_content and not self._has_healthcheck(dockerfile_content):
+        if (
+            dockerfile_content
+            and self._is_dockerfile_content(dockerfile_content)
+            and not self._has_healthcheck(dockerfile_content)
+        ):
             logger.debug("Config score: HEALTHCHECK missing (-10)")
             score -= 10
 

@@ -419,6 +419,24 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         )["configuration"]
         self.assertEqual(one, five)
 
+    def test_compose_healthcheck_key_does_not_deduct_dockerfile_healthcheck(self):
+        """A Compose healthcheck: key is not a Dockerfile HEALTHCHECK.
+
+        Compose scans currently pass the YAML as dockerfile_path (issue #550).
+        The instruction parser finds no HEALTHCHECK there, so without a
+        Dockerfile-only gate every stack with healthcheck: would lose 10.
+        YAML still loses 25 for missing USER until #552 lands.
+        """
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    image: nginx:1.31.6-alpine\n"
+            "    healthcheck:\n"
+            '      test: ["CMD", "true"]\n'
+        )
+        score = self.calc._calculate_config_score(_results(), content)
+        self.assertEqual(score, 75.0)
+
 
 class TestDockerfileConfigurationAxis(unittest.TestCase):
     """The root, HEALTHCHECK and base image checks must read the Dockerfile as Docker does."""
@@ -609,16 +627,11 @@ class TestBundledExamples(unittest.TestCase):
         self.assertTrue(findings)
 
     def test_secure_example_scores_well(self):
-        # Secure Compose example is currently scored as a Dockerfile (issue
-        # #550, PR #552), losing 25 for missing USER and 10 for missing
-        # HEALTHCHECK instruction; before #683 the YAML healthcheck: key
-        # falsely counted via substring match, giving 75. Pin 65 until #552
-        # lands, then this should rise.
         score, _ = self._score_compose(
             "examples/compose/docker-compose-secure.yml"
         )
-        self.assertEqual(
-            score, 65.0,
+        self.assertGreater(
+            score, 70.0,
             f"the hardened example scored {score}; a secure stack must not be "
             f"penalized or the score carries no signal",
         )
