@@ -12,8 +12,9 @@ the ones that combine, and saying what to run.
 ## The problem with a severity list
 
 Scan `node:18` with a conventional scanner and you get thousands of findings:
-3,218 on 2026-12-29, 233 of them CRITICAL. That output cannot be acted on. A team
-either ignores it or spends a sprint on it, and both are the wrong call.
+3,218 rated CRITICAL or HIGH on 2026-12-29, 233 of them CRITICAL. That output
+cannot be acted on. A team either ignores it or spends a sprint on it, and both are
+the wrong call.
 
 The reason is that severity measures *impact if exploited*, not *likelihood of
 being exploited*. Both measures help determine which findings deserve attention.

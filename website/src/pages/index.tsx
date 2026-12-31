@@ -37,7 +37,7 @@ export default function Home(): React.ReactElement {
         caption={`${CAPTURE}.`}
         terminalTitle="docksec -i node:18"
         stats={[
-          {value: '3,218', label: 'findings reported'},
+          {value: '3,218', label: 'CRITICAL and HIGH findings'},
           {value: '38', label: 'findings in Fix Now'},
           {value: '2,662', label: 'resolved by the printed commands'},
         ]}

@@ -35,7 +35,7 @@ export default function Hero(): React.ReactElement {
         <span className={styles.badge}>An OWASP Foundation Project</span>
 
         <h1 className={styles.title}>
-          3,218 findings.
+          3,218 critical and high findings.
           <br />
           <span className={styles.accent}>38 in Fix Now.</span>
         </h1>

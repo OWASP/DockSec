@@ -12,6 +12,8 @@ what to run, and what could not be checked.
 
 The severity table and the score. The samples on this page that quote totals are
 from `docksec -i node:18 --image-only`, run with DockSec 2026.12.29.1 on 2026-12-29.
+The totals count CRITICAL and HIGH findings, the default `--severity`. The 586
+[unrated findings](#unrated-findings) are counted separately.
 
 ```text
 Results

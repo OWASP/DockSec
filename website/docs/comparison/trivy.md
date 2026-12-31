@@ -49,8 +49,8 @@ Be clear about this, because it is often the right answer:
 | Usage data | Anonymous, on by default; `--disable-telemetry` turns it off | DockSec collects none, but the Trivy it runs still sends its own unless `TRIVY_DISABLE_TELEMETRY=true` |
 
 The `node:18` row is the crux. It was measured on 2026-12-29 with DockSec
-2026.12.29.1 and Trivy 0.74.0. Both tools find the same 3,218 findings - DockSec
-found them *using* Trivy. The difference is that one output can be
+2026.12.29.1 and Trivy 0.74.0. Both tools find the same 3,218 CRITICAL and
+HIGH findings - DockSec found them *using* Trivy. The difference is that one output can be
 acted on this week and the other cannot.
 
 ## On EPSS

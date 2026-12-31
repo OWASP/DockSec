@@ -29,7 +29,7 @@ declares and Dependabot never sees.
 ## Concretely
 
 Scanning `node:18` with DockSec 2026.12.29.1 on 2026-12-29 reported 3,218
-findings, almost all in Debian packages:
+CRITICAL and HIGH findings, almost all in Debian packages:
 `linux-libc-dev`, `libssl`, `perl`, `libsqlite3`. Your `package.json` declares
 none of them. Dependabot's only available move is to suggest a different base
 image tag; it cannot tell you which of those 3,218 matter, and it has no

@@ -15,7 +15,12 @@ import type {TerminalLine} from './Terminal';
 /** The release and the date (UTC) behind every transcript in this file. */
 export const CAPTURED = {version: '2026.12.29.1', date: '2026-12-29'};
 
-/** docksec -i node:18 --image-only */
+/**
+ * docksec -i node:18 --image-only
+ *
+ * The 3,218 total counts CRITICAL and HIGH findings, the default --severity.
+ * The 586 unrated findings are counted separately.
+ */
 export const TRIAGE_TRANSCRIPT: TerminalLine[] = [
   {text: 'docksec -i node:18 --image-only', tone: 'command'},
   {text: '[... 1 line not shown ...]', tone: 'dim'},
