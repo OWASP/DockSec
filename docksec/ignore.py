@@ -66,10 +66,10 @@ def load_ignore_file(path: str, strict: bool = False) -> Tuple[List[Dict], List[
 
     active: List[Dict] = []
     for i, entry in enumerate(data['ignores'], start=1):
-        if not isinstance(entry, dict) or not entry.get('id'):
+        entry_id = str(entry.get('id') or '').strip() if isinstance(entry, dict) else ''
+        if not entry_id:
             warnings.append(f"Ignore entry {i} has no 'id'; skipped")
             continue
-        entry_id = str(entry['id']).strip()
         if not entry.get('reason'):
             warnings.append(f"Ignore entry '{entry_id}' has no 'reason'; add one for auditability")
 
@@ -113,11 +113,17 @@ def apply_ignores(
     """
     if not entries:
         return findings, 0, []
-    ignored_ids = {e['id'].upper() for e in entries}
+    ignored_ids = {
+        entry_id
+        for e in entries
+        if (entry_id := str(e.get('id') or '').strip().upper())
+    }
+    if not ignored_ids:
+        return findings, 0, []
     kept = []
     removed = []
     for finding in findings:
-        if str(finding.get('VulnerabilityID', '')).upper() in ignored_ids:
+        if str(finding.get('VulnerabilityID') or '').strip().upper() in ignored_ids:
             removed.append(finding)
         else:
             kept.append(finding)

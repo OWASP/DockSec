@@ -108,3 +108,34 @@ def test_timestamp_expiry_skips_only_invalid_entry(tmp_path, expires):
     assert len(warnings) == 1
     assert "INVALID" in warnings[0]
     assert "invalid 'expires'" in warnings[0]
+
+
+@pytest.mark.parametrize("raw_id", ['"   "', '"\\t\\n"', '""', "null"])
+def test_whitespace_or_empty_id_is_skipped_with_warning(tmp_path, raw_id):
+    path = _write(
+        tmp_path,
+        "ignores:\n"
+        f"  - id: {raw_id}\n"
+        "    reason: accidental blank id\n"
+        "  - id: CVE-2024-1111\n"
+        "    reason: valid waiver\n",
+    )
+
+    entries, warnings = load_ignore_file(path)
+
+    assert [entry["id"] for entry in entries] == ["CVE-2024-1111"]
+    assert warnings == ["Ignore entry 1 has no 'id'; skipped"]
+
+
+def test_apply_ignores_never_matches_empty_id_or_missing_vuln_id():
+    findings = [
+        {"Severity": "CRITICAL"},
+        {"VulnerabilityID": "", "Severity": "HIGH"},
+        {"VulnerabilityID": "CVE-2024-1111", "Severity": "LOW"},
+    ]
+    kept, suppressed, removed = apply_ignores(
+        findings, [{"id": "   "}, {"id": ""}]
+    )
+    assert kept == findings
+    assert suppressed == 0
+    assert removed == []
