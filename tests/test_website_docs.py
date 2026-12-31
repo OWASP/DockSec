@@ -23,7 +23,7 @@ WEBSITE_DOCS = WEBSITE / "docs"
 class TestWebsiteStructure(unittest.TestCase):
     def test_every_sidebar_entry_resolves_to_a_file(self):
         """A sidebar id with no file breaks the build; catch it here first."""
-        sidebar = (WEBSITE / "sidebars.ts").read_text()
+        sidebar = (WEBSITE / "sidebars.ts").read_text(encoding="utf-8")
         ids = re.findall(r"'([a-z0-9][a-z0-9/-]*)'", sidebar)
         # Filter out config keys and type names, keeping doc ids.
         candidates = [i for i in ids if not i.startswith(("doc", "category"))]
@@ -48,7 +48,7 @@ class TestWebsiteStructure(unittest.TestCase):
         offenders = []
 
         for path in paths:
-            text = re.sub(r"\\\r?\n[ \t]*", " ", path.read_text())
+            text = re.sub(r"\\\r?\n[ \t]*", " ", path.read_text(encoding="utf-8"))
 
             for number, line in enumerate(text.splitlines(), start=1):
                 if "--image-only" in line and "--scan-only" in line:
@@ -63,7 +63,7 @@ class TestWebsiteStructure(unittest.TestCase):
     def test_every_doc_has_front_matter(self):
         """Without a title, Docusaurus infers one from the filename."""
         for path in WEBSITE_DOCS.rglob("*.md"):
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             self.assertTrue(
                 text.startswith("---\n"),
                 f"{path.relative_to(ROOT)} is missing front matter",
@@ -78,7 +78,7 @@ class TestWebsiteStructure(unittest.TestCase):
         """Relative Markdown links must resolve inside the website."""
         offenders = []
         for path in WEBSITE_DOCS.rglob("*.md"):
-            for _, link in re.findall(r"\[([^\]]*)\]\(([^)]+)\)", path.read_text()):
+            for _, link in re.findall(r"\[([^\]]*)\]\(([^)]+)\)", path.read_text(encoding="utf-8")):
                 parsed = urlsplit(link)
                 if parsed.scheme or parsed.netloc or not parsed.path:
                     continue
@@ -102,7 +102,7 @@ class TestWebsiteIsolation(unittest.TestCase):
     """The scanner must never gain a frontend dependency."""
 
     def test_website_deps_are_not_in_the_package(self):
-        pyproject = (ROOT / "pyproject.toml").read_text()
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         for marker in ("docusaurus", "react", "node_modules"):
             self.assertNotIn(
                 marker,
@@ -111,7 +111,7 @@ class TestWebsiteIsolation(unittest.TestCase):
             )
 
     def test_website_build_output_is_ignored(self):
-        gitignore = (WEBSITE / ".gitignore").read_text()
+        gitignore = (WEBSITE / ".gitignore").read_text(encoding="utf-8")
         for path in ("/build", "/.docusaurus", "/node_modules"):
             self.assertIn(path, gitignore, f"{path} is not gitignored")
 
@@ -127,7 +127,7 @@ class TestComposeRulesStayInSync(unittest.TestCase):
         from docksec.enums import Severity
 
         scanner = ROOT / "docksec" / "compose_scanner.py"
-        tree = ast.parse(scanner.read_text())
+        tree = ast.parse(scanner.read_text(encoding="utf-8"))
         rules = {}
         unparsed_calls = []
         conflicting_rules = []
@@ -178,7 +178,7 @@ class TestComposeRulesStayInSync(unittest.TestCase):
         return rules
 
     def get_index_rules(self):
-        index = (self.RULES_DIR / "index.md").read_text()
+        index = (self.RULES_DIR / "index.md").read_text(encoding="utf-8")
         pattern = (
             r"^\|\s*\[(compose-[a-z0-9-]+)\]\([^)]+\)"
             r"\s*\|\s*(CRITICAL|HIGH|MEDIUM|LOW|UNKNOWN)\s*\|"
@@ -227,7 +227,7 @@ class TestComposeRulesStayInSync(unittest.TestCase):
 
             match = re.search(
                 r"^\*\*Severity:\*\*\s*" r"(CRITICAL|HIGH|MEDIUM|LOW|UNKNOWN)\b",
-                page.read_text(),
+                page.read_text(encoding="utf-8"),
                 re.MULTILINE,
             )
 
@@ -276,8 +276,8 @@ class TestComposeRulesStayInSync(unittest.TestCase):
 
             self.assertTrue(website_page.exists(), f"Missing {website_page}")
 
-            original = source.read_text()
-            published = website_page.read_text()
+            original = source.read_text(encoding="utf-8")
+            published = website_page.read_text(encoding="utf-8")
 
             published = re.sub(
                 r"\A---\n.*?\n---\n\n",
@@ -301,8 +301,8 @@ class TestComposeRulesStayInSync(unittest.TestCase):
             "image-unexpected-signer": "HIGH",
             "image-unsigned": "MEDIUM",
         }
-        index = (self.RULES_DIR / "index.md").read_text()
-        sidebar = (WEBSITE / "sidebars.ts").read_text()
+        index = (self.RULES_DIR / "index.md").read_text(encoding="utf-8")
+        sidebar = (WEBSITE / "sidebars.ts").read_text(encoding="utf-8")
 
         for rule_id, severity in expected_rules.items():
             with self.subTest(rule=rule_id):
@@ -328,11 +328,11 @@ class TestComposeRulesStayInSync(unittest.TestCase):
                     f"{rule_id} is missing from the website sidebar",
                 )
 
-                source_text = source.read_text()
+                source_text = source.read_text(encoding="utf-8")
                 published_text = re.sub(
                     r"\A---\n.*?\n---\n\n",
                     "",
-                    published.read_text(),
+                    published.read_text(encoding="utf-8"),
                     count=1,
                     flags=re.DOTALL,
                 )

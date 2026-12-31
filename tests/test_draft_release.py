@@ -96,7 +96,7 @@ class FileReleaseTests(unittest.TestCase):
         self.assertNotIn("## 2026.12.28", filed)
 
     def test_real_changelog_section_survives_a_round_trip(self):
-        text = (Path(__file__).parent.parent / "CHANGELOG.md").read_text()
+        text = (Path(__file__).parent.parent / "CHANGELOG.md").read_text(encoding="utf-8")
         body = _section(text, "2026.9.21").strip("\n")
         self.assertEqual(draft_release.render(draft_release.parse(body)), body)
 
