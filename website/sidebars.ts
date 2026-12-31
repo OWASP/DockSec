@@ -26,6 +26,9 @@ const sidebars: SidebarsConfig = {
         'case-studies/node-18',
         'case-studies/python-slim',
         'case-studies/nginx-alpine',
+        'case-studies/fastapi-template',
+        'case-studies/umami',
+        'case-studies/gitea',
       ],
     },
     {
