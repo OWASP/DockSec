@@ -1807,11 +1807,11 @@ def _load_compose_topology(compose_path):
     the analysis degrades to per-service reasoning.
     """
     try:
-        from docksec.compose_scanner import expand_compose_defaults
+        from docksec.compose_scanner import expand_compose_defaults_in_data
 
         with open(compose_path, "r", encoding="utf-8") as handle:
             text = handle.read()
-        return _compose_yaml().load(expand_compose_defaults(text))
+        return expand_compose_defaults_in_data(_compose_yaml().load(text))
     except Exception as exc:  # noqa: BLE001 - topology is optional context
         from docksec.utils import get_custom_logger
         get_custom_logger(__name__).debug(f"Could not parse compose topology: {exc}")

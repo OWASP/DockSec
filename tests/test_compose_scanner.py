@@ -1255,6 +1255,36 @@ def test_expand_compose_defaults_variants():
     assert expand_compose_defaults("$${VAR:-default}") == "$${VAR:-default}"
 
 
+@pytest.mark.parametrize(
+    "default_value",
+    ["@dmin123", "#admin123", "!secret", "&anchor", "*alias", "|pipe", ">gt", "[arr", "%pct", "`tick"],
+)
+def test_variable_defaults_with_yaml_indicator_chars_are_parsed_and_flagged(tmp_path, default_value):
+    """Issue #685: YAML indicator chars in defaults must not break parsing or drop secrets."""
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    image: python:3.12-slim\n"
+        "    privileged: true\n"
+        "    environment:\n"
+        f"      DB_PASSWORD: ${{DB_PASSWORD:-{default_value}}}\n",
+        encoding="utf-8",
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    assert scanner.data["services"]["app"]["environment"]["DB_PASSWORD"] == default_value
+
+    findings = scanner.scan()
+    ids = {f["VulnerabilityID"] for f in findings}
+    assert "compose-privileged" in ids
+    assert "compose-plaintext-secret-env" in ids
+    assert default_value not in str(findings)
+
+    topology = cli._load_compose_topology(str(compose))
+    assert topology["services"]["app"]["environment"]["DB_PASSWORD"] == default_value
+
+
 def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
     """Issue #421: a default written in the file is the value Compose uses."""
     literal = (
