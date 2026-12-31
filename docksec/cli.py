@@ -1982,7 +1982,10 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
 
     output.section("Results")
     output.severity_table({**counts, "UNKNOWN": counts.get("UNKNOWN", 0) + unlisted})
-    output.score(getattr(scanner, "analysis_score", None))
+    output.score(
+        getattr(scanner, "analysis_score", None),
+        incomplete=bool((results.get("completeness") or {}).get("has_detection_gap")),
+    )
     output.priority_summary(
         epss_mod.counts_by_priority(vulnerabilities),
         kev_count=sum(1 for v in vulnerabilities if v.get("KEV")),

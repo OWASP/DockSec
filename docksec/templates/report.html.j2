@@ -277,6 +277,15 @@
             border-radius: 10px;
         }
 
+        .scan-gaps {
+            padding: 16px 20px;
+            background: rgba(217, 119, 6, 0.14);
+            border: 1px solid var(--medium);
+            border-radius: 10px;
+        }
+
+        .scan-gaps ul { margin: 8px 0 0 20px; }
+
         .no-issues::before {
             content: "No issues";
             display: block;
@@ -394,6 +403,20 @@
         </div>
 
         <div class="content">
+            {% if gaps %}
+            <div class="section">
+                <h2>Incomplete Scan</h2>
+                <div class="scan-gaps">
+                    <strong>Findings may be missing from this report.</strong>
+                    <ul>
+                        {% for gap in gaps %}
+                        <li>{{ gap.message }}</li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            </div>
+            {% endif %}
+
             <!-- Scan Information Section -->
             <div class="section">
                 <h2>Scan Information</h2>
@@ -426,10 +449,12 @@
                 <h2>Security Score</h2>
                 <div class="score-container">
                     <div class="score-label">Overall Security Score</div>
-                    <div class="score-value">{{ analysis_score if analysis_score is not none else 'N/A' }}/100</div>
+                    <div class="score-value">{{ '%s/100' % analysis_score if analysis_score is not none else 'N/A' }}</div>
                     {% if analysis_score is not none %}
                     {% set score = analysis_score | float %}
-                    {% if score >= 90 %}
+                    {% if gaps and score >= 50 %}
+                    <div class="score-rating rating-fair">Incomplete</div>
+                    {% elif score >= 90 %}
                     <div class="score-rating rating-excellent">Excellent</div>
                     {% elif score >= 70 %}
                     <div class="score-rating rating-good">Good</div>
@@ -537,7 +562,9 @@
             {% if dockerfile_scan and not dockerfile_scan.get('skipped', False) %}
             <div class="section">
                 <h2>Dockerfile Scan Results</h2>
-                {% if dockerfile_scan.get('success') %}
+                {% if dockerfile_scan.get('success') and dockerfile_unchecked %}
+                <p>The Dockerfile was not fully checked.</p>
+                {% elif dockerfile_scan.get('success') %}
                 <div class="no-issues">No Dockerfile linting issues found</div>
                 {% else %}
                 {% set df_output = dockerfile_scan.get('output', '') %}
@@ -556,7 +583,9 @@
                 <p><strong>Unrated:</strong> {{ unrated_note }}</p>
                 {% endif %}
                 {% if not vulnerabilities %}
-                {% if not unrated_note %}
+                {% if gaps %}
+                <p>No vulnerabilities listed, but the scan is incomplete.</p>
+                {% elif not unrated_note %}
                 <div class="no-issues">No vulnerabilities found</div>
                 {% endif %}
                 {% if suppressed_count %}

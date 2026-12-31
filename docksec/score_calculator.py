@@ -7,7 +7,7 @@ compliance report both depend on that number.
 """
 
 import re
-from typing import Dict
+from typing import Dict, Optional
 from docksec.dockerfile import final_user
 from docksec.enums import Severity
 from docksec.provenance import DockerfileError, find_base_images
@@ -43,6 +43,8 @@ logger = get_custom_logger(__name__)
 #      like all others, and a clean Dockerfile in a compose scan costs nothing
 #  11: the Dockerfile of a compose service with `build:` and `image:` is scored
 #      also when the image cannot be scanned
+#  12: a failed scan is not a measured axis, and there is no score when nothing
+#      was checked, so a failed image scan no longer scores 100
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -50,7 +52,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 11
+SCORE_VERSION = 12
 
 
 class SecurityScoreCalculator:
@@ -72,12 +74,12 @@ class SecurityScoreCalculator:
         """
         logger.debug("Initializing SecurityScoreCalculator (deterministic)")
 
-    def calculate_score(self, results: Dict) -> float:
-        """Return the overall score for a scan result."""
+    def calculate_score(self, results: Dict) -> Optional[float]:
+        """Return the overall score, or None when nothing was checked."""
         return self.get_score_breakdown(results)['overall']
 
     
-    def get_score_breakdown(self, results: Dict) -> Dict[str, float]:
+    def get_score_breakdown(self, results: Dict) -> Dict:
         """
         Get a detailed breakdown of the security score by category.
         
@@ -89,7 +91,8 @@ class SecurityScoreCalculator:
                 - 'dockerfile': Score for Dockerfile quality (0-100)
                 - 'vulnerabilities': Score for vulnerability severity (0-100)
                 - 'configuration': Score for security configuration (0-100)
-                - 'overall': Overall security score (0-100)
+                - 'overall': Overall security score (0-100), or None when a
+                  scan failed and nothing else was checked
         """
         logger.info("Calculating detailed score breakdown")
 
@@ -102,7 +105,11 @@ class SecurityScoreCalculator:
 
         dockerfile_content = self._read_dockerfile(results.get('dockerfile_path', ''))
         vulnerabilities = results.get('json_data', [])
-        image_scan_skipped = results.get('image_scan', {}).get('skipped', False)
+        image_scan = results.get('image_scan', {})
+        image_scan_failed = (
+            not image_scan.get('skipped') and image_scan.get('success') is False
+        )
+        image_not_scanned = image_scan.get('skipped') or image_scan_failed
         dockerfile_measured = self._dockerfile_was_scanned(results)
 
         # Dockerfile lint axis. Only scored when a Dockerfile was actually
@@ -117,7 +124,7 @@ class SecurityScoreCalculator:
         # scan ran and legitimately found nothing.
         if vulnerabilities:
             breakdown['vulnerabilities'] = self._calculate_vulnerability_score(vulnerabilities)
-        elif image_scan_skipped:
+        elif image_not_scanned:
             breakdown['vulnerabilities'] = None
         else:
             breakdown['vulnerabilities'] = 100.0
@@ -126,6 +133,17 @@ class SecurityScoreCalculator:
         # misconfiguration findings, so a compose-only scan is still scored on
         # its configuration rather than defaulting to a clean 100.
         breakdown['configuration'] = self._calculate_config_score(results, dockerfile_content)
+
+        # A failed scan with no Dockerfile or compose file to read has checked
+        # nothing at all. The configuration axis would still be a full 100.
+        if (
+            (image_scan_failed or results.get('dockerfile_scan_errors'))
+            and breakdown['dockerfile'] is None
+            and breakdown['vulnerabilities'] is None
+            and not dockerfile_content
+            and results.get('scan_mode') != 'compose'
+        ):
+            breakdown['configuration'] = None
 
         # Weighted average over the axes that were actually measured. Weights
         # are renormalized across the measured set so an unmeasured axis is
@@ -139,14 +157,14 @@ class SecurityScoreCalculator:
                 value * weights[key] for key, value in measured.items()
             ) / total_weight
         else:
-            breakdown['overall'] = 0.0
+            breakdown['overall'] = None
 
         # Severity ceilings. A weighted average can rate a stack "fair" while it
         # ships an unambiguous compromise - a mounted Docker socket, a
         # privileged container, a plaintext password. These cap the overall
         # score so the headline number cannot contradict the findings list.
         ceiling = self._severity_ceiling(vulnerabilities, dockerfile_content)
-        if ceiling is not None:
+        if ceiling is not None and breakdown['overall'] is not None:
             breakdown['overall'] = min(breakdown['overall'], ceiling)
 
         # Unmeasured axes are reported as 0.0 rather than None so the payload
@@ -157,7 +175,8 @@ class SecurityScoreCalculator:
             if breakdown[key] is None:
                 breakdown[key] = 0.0
 
-        breakdown['overall'] = round(breakdown['overall'], 1)
+        if breakdown['overall'] is not None:
+            breakdown['overall'] = round(breakdown['overall'], 1)
         logger.info(f"Score breakdown: {breakdown}")
         return breakdown
 
@@ -169,7 +188,8 @@ class SecurityScoreCalculator:
         accumulated, so a compose run with no buildable services reports
         skipped=True. A missing dockerfile_path means there was nothing to lint.
         An empty/comment-only Dockerfile (DOCKERFILE_EMPTY) short-circuits
-        before Hadolint/Trivy run, so it was not linted either.
+        before Hadolint/Trivy run, so it was not linted either. Nor was one
+        whose scanner failed without any finding: its silence proves nothing.
         """
         scan = results.get('dockerfile_scan', {})
         if scan.get('skipped'):
@@ -179,6 +199,10 @@ class SecurityScoreCalculator:
             return False
         if 'linted' in scan:
             return bool(scan['linted'])
+        if results.get('dockerfile_scan_errors') and not any(
+            f.get('PkgName') == 'dockerfile' for f in results.get('json_data') or []
+        ):
+            return False
         return not any(
             f.get('VulnerabilityID') == 'DOCKERFILE_EMPTY'
             for key in ('dockerfile_findings', 'json_data')

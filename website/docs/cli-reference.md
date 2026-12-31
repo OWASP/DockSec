@@ -221,7 +221,10 @@ Every scan writes four report files by default; `--format` picks a subset:
   `--json`, but leaves out some blocks, such as priority counts and exploit
   chains.
 - **csv**: one row per finding. With zero findings DockSec still writes a
-  header-only file, so automation never breaks on a missing file.
+  header-only file, so automation never breaks on a missing file. It has no
+  place for the scan status, so a header-only file can also mean that the scan
+  failed. Check the exit code with `--incomplete-policy fail`, or
+  `completeness` in the JSON report.
 - **markdown**: opt-in. A severity summary and finding table that renders in
   pull request comments and CI job summaries.
 

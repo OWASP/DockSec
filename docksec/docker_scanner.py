@@ -1108,7 +1108,7 @@ class DockerSecurityScanner:
 
         return report_paths
     
-    def _calculate_local_score(self, results: Dict) -> float:
+    def _calculate_local_score(self, results: Dict) -> Optional[float]:
         """
         Calculate a security score locally without any LLM call.
         Used when scan_only=True. Mirrors the weighted logic in SecurityScoreCalculator.
@@ -1122,7 +1122,7 @@ class DockerSecurityScanner:
         # (docksec.output.score); this method only computes the value.
         return breakdown['overall']
 
-    def get_security_score(self, results: Dict) -> float:
+    def get_security_score(self, results: Dict) -> Optional[float]:
         """
         Calculate the security score from scan results.
 
@@ -1134,6 +1134,6 @@ class DockerSecurityScanner:
             results: The scan results to calculate the score from
 
         Returns:
-            The calculated security score
+            The calculated security score, or None when nothing was checked
         """
         return self._calculate_local_score(results)
