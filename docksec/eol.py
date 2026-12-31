@@ -221,8 +221,9 @@ def parse_base_images(text: str) -> Tuple[List[BaseImage], int]:
         keyword = words[0].upper()
         if keyword == "ARG" and not stages:
             for declaration in words[1:]:
-                name, _, default = declaration.partition("=")
-                args[name] = _substitute(default.strip("\"'"), args) or ""
+                name, separator, default = declaration.partition("=")
+                if separator:
+                    args[name] = _substitute(default.strip("\"'"), args) or ""
             continue
         if keyword != "FROM":
             continue
