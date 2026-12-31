@@ -383,6 +383,17 @@ class TestDockerfileParsing(unittest.TestCase):
         self.assertEqual(images, [])
         self.assertEqual(unresolved, 1)
 
+    def test_bare_arg_redeclaration_preserves_previous_default(self):
+        images, unresolved = eol.parse_base_images(
+            "ARG PY_VER=3.9\nARG PY_VER\nFROM python:${PY_VER}\n"
+        )
+
+        self.assertEqual(
+            [(image.reference, image.line, image.final) for image in images],
+            [("python:3.9", 3, True)],
+        )
+        self.assertEqual(unresolved, 0)
+
 
 class TestOfflineAndFailures(_DockerfileTestCase):
     def test_disabled_makes_no_request_and_no_finding(self):
