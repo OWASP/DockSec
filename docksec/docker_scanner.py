@@ -22,19 +22,25 @@ class ScanResultsCache:
     """Isolate raw scans from per-run filtering, EPSS and service tags."""
     
     def _load_cache(self) -> Dict:
-        """Load cache from disk."""
-        if os.path.exists(self.cache_file):
-            try:
-                with open(self.cache_file, 'r') as f:
-                    return json.load(f)
-            except (json.JSONDecodeError, IOError):
-                return {}
-        return {}
+        """Load cache from disk, discarding anything that is not a cache record."""
+        if not os.path.exists(self.cache_file):
+            return {}
+        try:
+            with open(self.cache_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {
+            key: entry for key, entry in data.items()
+            if isinstance(entry, dict)
+        }
     
     def _save_cache(self) -> None:
         """Save cache to disk."""
         try:
-            with open(self.cache_file, 'w') as f:
+            with open(self.cache_file, 'w', encoding='utf-8') as f:
                 json.dump(self.cache, f, indent=2)
         except IOError as e:
             logger.warning(f"Failed to save cache: {e}")
@@ -77,7 +83,7 @@ class ScanResultsCache:
         """
         key = self.get_key(image_id, severity, extra)
         entry = self.cache.get(key)
-        if entry is None:
+        if not isinstance(entry, dict):
             return None
         if self._is_expired(entry):
             del self.cache[key]
@@ -103,6 +109,9 @@ class ScanResultsCache:
         keys_to_delete = []
         
         for key, entry in self.cache.items():
+            if not isinstance(entry, dict):
+                keys_to_delete.append(key)
+                continue
             try:
                 entry_time = datetime.fromisoformat(entry.get("timestamp", ""))
                 if entry_time < cutoff:
