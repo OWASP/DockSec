@@ -347,6 +347,29 @@ class TestDockerSecurityScanner(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir)
 
+    def test_scan_results_cache_non_finite_ttl_uses_default(self):
+        """Non-finite TTL values must not crash cache lookups."""
+        from docksec.docker_scanner import ScanResultsCache
+        import tempfile
+        import os
+
+        original = os.environ.get("DOCKSEC_CACHE_TTL_HOURS")
+        try:
+            for value in ("nan", "inf", "-inf"):
+                with self.subTest(ttl=value), tempfile.TemporaryDirectory() as folder:
+                    os.environ["DOCKSEC_CACHE_TTL_HOURS"] = value
+                    cache = ScanResultsCache(folder)
+
+                    self.assertEqual(cache.ttl_hours, cache.DEFAULT_TTL_HOURS)
+
+                    cache.set("sha256:test", {"json_data": []})
+                    self.assertIsNotNone(cache.get("sha256:test"))
+        finally:
+            if original is None:
+                os.environ.pop("DOCKSEC_CACHE_TTL_HOURS", None)
+            else:
+                os.environ["DOCKSEC_CACHE_TTL_HOURS"] = original
+
     def test_scan_results_cache_persistence(self):
         """Test ScanResultsCache persistence to disk."""
         from docksec.docker_scanner import ScanResultsCache
