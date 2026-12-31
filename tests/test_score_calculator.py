@@ -421,7 +421,7 @@ class TestComposeConfigurationAxis(unittest.TestCase):
 
 
 class TestDockerfileConfigurationAxis(unittest.TestCase):
-    """The root and base image checks must read the Dockerfile as Docker does."""
+    """The root, HEALTHCHECK and base image checks must read the Dockerfile as Docker does."""
 
     def _configuration(self, *lines):
         content = "\n".join((*lines, "HEALTHCHECK CMD true", ""))
@@ -454,11 +454,15 @@ class TestDockerfileConfigurationAxis(unittest.TestCase):
                 self.assertEqual(self._configuration(lines), expected)
 
     def test_a_dockerfile_that_cannot_be_split_counts_as_root(self):
-        """Docker cannot build it either. Its base images are not judged."""
+        """Docker cannot build it either. Its base images are not judged.
+
+        The HEALTHCHECK after the unclosed heredoc is not an instruction, so
+        the missing-HEALTHCHECK deduction applies as well.
+        """
         for image in ("alpine:3.20", "alpine", "alpine:latest"):
             with self.subTest(image=image):
                 self.assertEqual(
-                    self._configuration(f"FROM {image}", "USER app", "RUN <<EOF"), 75.0
+                    self._configuration(f"FROM {image}", "USER app", "RUN <<EOF"), 65.0
                 )
 
     def test_base_images_that_can_change(self):
@@ -482,6 +486,95 @@ class TestDockerfileConfigurationAxis(unittest.TestCase):
         for lines, expected in cases.items():
             with self.subTest(lines=lines):
                 self.assertEqual(self._configuration(lines, "USER app"), expected)
+
+    def _healthcheck_score(self, *lines):
+        content = "\n".join((*lines, ""))
+        calc = SecurityScoreCalculator(skip_llm=True)
+        return calc._calculate_config_score(_results(), content)
+
+    def test_healthcheck_none_deducts(self):
+        """HEALTHCHECK NONE disables the check, so it is not a HEALTHCHECK."""
+        self.assertEqual(
+            self._healthcheck_score("FROM python:3.12", "USER app", "HEALTHCHECK NONE"),
+            90.0,
+        )
+
+    def test_comment_only_healthcheck_mention_deducts(self):
+        """A comment that names HEALTHCHECK is not an instruction."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12", "USER app", "# HEALTHCHECK CMD true"
+            ),
+            90.0,
+        )
+
+    def test_builder_stage_only_healthcheck_deducts(self):
+        """A HEALTHCHECK in a stage that is only used to build does not ship."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12 AS build",
+                "HEALTHCHECK CMD true",
+                "FROM python:3.12",
+                "USER app",
+            ),
+            90.0,
+        )
+
+    def test_healthcheck_with_interval_option_does_not_deduct(self):
+        """Option tokens sit before CMD and must not hide the instruction."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12",
+                "USER app",
+                "HEALTHCHECK --interval=30s CMD true",
+            ),
+            100.0,
+        )
+
+    def test_healthcheck_inherited_from_base_stage_does_not_deduct(self):
+        """The final stage keeps the HEALTHCHECK of the stage it builds on."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12 AS base",
+                "HEALTHCHECK CMD true",
+                "FROM base",
+                "USER app",
+            ),
+            100.0,
+        )
+
+    def test_later_healthcheck_none_overriding_earlier_cmd_deducts(self):
+        """Only the last HEALTHCHECK in the final image counts."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12",
+                "USER app",
+                "HEALTHCHECK CMD true",
+                "HEALTHCHECK NONE",
+            ),
+            90.0,
+        )
+
+    def test_lowercase_healthcheck_cmd_does_not_deduct(self):
+        """Dockerfile instructions are case-insensitive."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12", "USER app", "healthcheck cmd true"
+            ),
+            100.0,
+        )
+
+    def test_healthcheck_line_continuation_does_not_deduct(self):
+        """CMD on the next line of a continued HEALTHCHECK still counts."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12",
+                "USER app",
+                "HEALTHCHECK --interval=30s \\",
+                "CMD true",
+            ),
+            100.0,
+        )
 
 
 class TestBundledExamples(unittest.TestCase):

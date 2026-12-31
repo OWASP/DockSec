@@ -40,6 +40,14 @@ All notable changes to DockSec are documented in this file.
   values are still masked before they reach a model). `score_version` is now
   14. (#427)
 
+- **The configuration score now reads the final image's `HEALTHCHECK`.** A
+  substring match treated `HEALTHCHECK NONE`, a comment that named the
+  instruction, or a check only in a build stage as a present HEALTHCHECK, so
+  those Dockerfiles kept 10 configuration points. The score now follows the
+  last HEALTHCHECK of the final image, including one inherited from the stage
+  it builds on, and option tokens such as `--interval=30s` do not hide `CMD`.
+  Scores can change, so `score_version` is now 15.
+
 - **Exploit chains now catch sensitive ports inside a published range.** Chain
   detection missed a sensitive port written as a range, in both short and long
   syntax, because the range could not be parsed. A range bound to loopback is

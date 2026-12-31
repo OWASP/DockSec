@@ -8,7 +8,7 @@ compliance report both depend on that number.
 
 import re
 from typing import Dict, Optional
-from docksec.dockerfile import final_user
+from docksec.dockerfile import final_healthcheck, final_user
 from docksec.enums import Severity
 from docksec.provenance import DockerfileError, _instructions, find_base_images
 from docksec.redact import is_secret_env_key
@@ -52,6 +52,9 @@ logger = get_custom_logger(__name__)
 #      secret); concatenated and plural credential names still match; every
 #      key=value pair on a multi-key or continued ENV line is inspected,
 #      including quoted keys and whitespace around '='
+#  15: the HEALTHCHECK check reads the final image's instruction, so
+#      HEALTHCHECK NONE, a comment, or a check only in a build stage now
+#      deducts
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -59,7 +62,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 14
+SCORE_VERSION = 15
 
 
 class SecurityScoreCalculator:
@@ -487,6 +490,19 @@ class SecurityScoreCalculator:
         return user is None or user[1].split(':')[0].lower() in ('root', '0')
 
     @staticmethod
+    def _has_healthcheck(dockerfile_content: str) -> bool:
+        """Whether the final image has an active HEALTHCHECK.
+
+        HEALTHCHECK NONE, a comment, or a check only in a build stage does not
+        count. A stage without its own HEALTHCHECK keeps the one it inherits.
+        """
+        try:
+            return final_healthcheck(dockerfile_content.splitlines(keepends=True))
+        except DockerfileError as e:
+            logger.debug("Could not read the final HEALTHCHECK, assuming missing: %s", e)
+            return False
+
+    @staticmethod
     def _base_image_penalty(dockerfile_content: str) -> int:
         """Points for a base image that can change: 15 for :latest, 10 for no tag.
 
@@ -633,7 +649,7 @@ class SecurityScoreCalculator:
         # Without a HEALTHCHECK, orchestrators cannot detect unhealthy
         # containers and restart them automatically.
         # ------------------------------------------------------------------
-        if dockerfile_content and 'healthcheck' not in content_lower:
+        if dockerfile_content and not self._has_healthcheck(dockerfile_content):
             logger.debug("Config score: HEALTHCHECK missing (-10)")
             score -= 10
 
