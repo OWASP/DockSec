@@ -38,7 +38,7 @@ along with the single change that breaks it. No open-source competitor does
 this - see [exploit chains](./exploit-chains).
 
 **Copy-and-run fixes.** `upgrade openssl` is not a fix. `apt-get install
---only-upgrade -y openssl=3.5.7-1~deb13u2` is. Output ends with a completion
+--only-upgrade -y openssl=3.0.22-1~deb12u2` is. Output ends with a completion
 claim - *"applying all of the above resolves 2,662 of 3,218"* - so you know
 when you are done and what is left.
 

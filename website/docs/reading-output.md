@@ -114,8 +114,8 @@ them there.
 
 ```text
 Fix commands
-  > apt-get install --only-upgrade -y openssl=3.5.7-1~deb13u2
-      Fix Now  CRITICAL - 3.5.1 -> 3.5.7  (CVE-2025-15467, +6)
+  > apt-get install --only-upgrade -y openssl=3.0.22-1~deb12u2
+      Fix Now  CRITICAL - 3.0.16-1~deb12u1 -> 3.0.22-1~deb12u2  (CVE-2026-31789, CVE-2025-15467, CVE-2025-69421 +6)
 ```
 
 In a `--compose` run each command names the image it is for, because two
