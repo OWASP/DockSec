@@ -5,7 +5,9 @@ files that people pass on said "No vulnerabilities found" with a score of 100.
 """
 
 import csv
+import io
 import json
+from pathlib import Path
 
 import pytest
 
@@ -74,7 +76,7 @@ def write_reports(tmp_path, monkeypatch):
         )
         paths["sarif"] = generator.generate_sarif_report(results)
         return {
-            name: open(path, encoding="latin-1" if name == "pdf" else "utf-8").read()
+            name: Path(path).read_text(encoding="latin-1" if name == "pdf" else "utf-8")
             for name, path in paths.items()
         }
 
@@ -123,23 +125,31 @@ def test_an_unreadable_dockerfile_has_no_score(tmp_path):
 # ---------- terminal ----------
 
 
-def _terminal_score(value, capsys, **kwargs):
-    output.configure(quiet=False, no_color=True)
-    output.score(value, **kwargs)
-    return capsys.readouterr().out
+@pytest.fixture
+def terminal(monkeypatch):
+    """What DockSec prints. The shared console is put back afterwards."""
+    stream = io.StringIO()
+    monkeypatch.setitem(output._state, "quiet", False)
+    monkeypatch.setattr(
+        output, "_console",
+        output.DockSecConsole(file=stream, no_color=True, highlight=False, width=100),
+    )
+    return stream
 
 
 @pytest.mark.parametrize("value", [100, 75, 55])
-def test_terminal_does_not_praise_an_incomplete_scan(value, capsys):
-    text = _terminal_score(value, capsys, incomplete=True)
+def test_terminal_does_not_praise_an_incomplete_scan(value, terminal):
+    output.score(value, incomplete=True)
+    text = terminal.getvalue()
     assert f"{value} / 100" in text
     assert "INCOMPLETE" in text
     assert not any(word in text for word in ("EXCELLENT", "GOOD", "FAIR"))
 
 
-def test_terminal_keeps_poor_for_an_incomplete_scan(capsys):
+def test_terminal_keeps_poor_for_an_incomplete_scan(terminal):
     # Missing findings can only make a poor result worse.
-    assert "POOR" in _terminal_score(10, capsys, incomplete=True)
+    output.score(10, incomplete=True)
+    assert "POOR" in terminal.getvalue()
 
 
 # ---------- reports ----------
@@ -219,7 +229,7 @@ def test_gap_text_is_escaped_in_html(write_reports, clean_dockerfile):
 
 
 @pytest.mark.parametrize("image, rating", [("failed", "INCOMPLETE"), ("skipped", "EXCELLENT")])
-def test_cli_passes_the_gap_to_the_score(image, rating, clean_dockerfile, capsys):
+def test_cli_passes_the_gap_to_the_score(image, rating, clean_dockerfile, terminal):
     from argparse import Namespace
     from types import SimpleNamespace
 
@@ -229,9 +239,8 @@ def test_cli_passes_the_gap_to_the_score(image, rating, clean_dockerfile, capsys
     results["tool_versions"] = {}
     scanner = SimpleNamespace(image_name="app:1", analysis_score=100.0)
     args = Namespace(dockerfile=str(clean_dockerfile), image="app:1", compose=None, image_only=False)
-    output.configure(quiet=False, no_color=True)
     cli._render_scan_summary(output, args, scanner, results, {}, False, False)
     score_line = next(
-        line for line in capsys.readouterr().out.splitlines() if "Security Score" in line
+        line for line in terminal.getvalue().splitlines() if "Security Score" in line
     )
     assert rating in score_line
