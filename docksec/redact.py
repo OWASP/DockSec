@@ -19,7 +19,9 @@ REDACTED = "[REDACTED-BY-DOCKSEC]"
 # Key names that suggest the assigned value is a secret.
 _SECRET_KEY = re.compile(
     r"(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
-    r"private[_-]?key|credential|auth)",
+    r"private[_-]?key|credential|auth|"
+    # DB_PASS and KEY_PASSPHRASE, but not BYPASS, COMPASS or PASSENGER_APP_ENV.
+    r"(?<![a-z])pass(?:phrase|code)?(?![a-z]))",
     re.IGNORECASE,
 )
 
