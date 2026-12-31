@@ -229,9 +229,16 @@ def _apt_no_recommends(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     """Add --no-install-recommends to apt-get install invocations in RUN instructions.
 
     Works on whole instructions so comments, ENV/LABEL strings, and heredoc bodies
-    are left alone, and a flag placed on a continuation line is not duplicated.
+    are left alone. Each apt-get install is checked on its own, so a flag on one
+    install does not stop the others in the same RUN, and a flag placed on a
+    continuation line is not duplicated.
     """
-    pattern = re.compile(r"(apt-get\s+(?:-[\w-]+\s+)*install)(?!\s+[^\n]*--no-install-recommends)")
+    install = re.compile(r"apt-get\s+(?:-[\w-]+\s+)*install")
+    # The flag belongs to an install only if it comes before the end of that
+    # shell command: &&, ||, ;, |, or a newline that is not a line continuation.
+    flag_in_same_command = re.compile(
+        r"(?:(?!&&|\|\||;|\||(?<!\\)\n)[\s\S])*?--no-install-recommends"
+    )
     new_lines, touched = list(lines), []
     for _, instruction, indices in _instruction_records("".join(lines)):
         words = instruction.split()
@@ -239,16 +246,31 @@ def _apt_no_recommends(lines: List[str]) -> Tuple[List[str], Optional[str]]:
             continue
         if "apt-get" not in instruction or "install" not in instruction:
             continue
-        if "--no-install-recommends" in instruction:
+        text = "".join(lines[index] for index in indices)
+        # Positions in text just after "install" for each install without the flag.
+        # apt-get accepts options before "install" too, so the flag may sit in the match.
+        positions = [
+            match.end()
+            for match in install.finditer(text)
+            if "--no-install-recommends" not in match.group(0)
+            and not flag_in_same_command.match(text, match.end())
+        ]
+        if not positions:
             continue
+        start = 0
         for line_index in indices:
-            line = new_lines[line_index]
-            if "apt-get" in line and "install" in line:
-                replaced = pattern.sub(r"\1 --no-install-recommends", line, count=1)
-                if replaced != line:
-                    new_lines[line_index] = replaced
-                    touched.append(line_index + 1)
-                    break
+            line = lines[line_index]
+            end = start + len(line)
+            columns = [pos - start for pos in positions if start < pos <= end]
+            start = end
+            if not columns:
+                continue
+            edited = line
+            for column in sorted(columns, reverse=True):
+                edited = edited[:column] + " --no-install-recommends" + edited[column:]
+            new_lines[line_index] = edited
+            if line_index + 1 not in touched:
+                touched.append(line_index + 1)
 
     if not touched:
         return lines, None

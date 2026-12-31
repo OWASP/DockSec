@@ -450,6 +450,27 @@ class TestAptNoRecommends(unittest.TestCase):
         self.assertIsNone(description)
         self.assertEqual(result[0].count("--no-install-recommends"), 1)
 
+    def test_flag_is_added_to_every_install_in_one_run(self):
+        lines = ["RUN apt-get install -y curl && apt-get install -y git\n"]
+        result, description = autofix._apt_no_recommends(lines)
+        self.assertEqual(
+            result[0],
+            "RUN apt-get install --no-install-recommends -y curl"
+            " && apt-get install --no-install-recommends -y git\n",
+        )
+        self.assertIsNotNone(description)
+
+    def test_flag_before_install_subcommand_is_not_duplicated(self):
+        lines = ["RUN apt-get --no-install-recommends install -y curl && apt-get install -y git\n"]
+        result, description = autofix._apt_no_recommends(lines)
+        self.assertEqual(
+            result[0],
+            "RUN apt-get --no-install-recommends install -y curl"
+            " && apt-get install --no-install-recommends -y git\n",
+        )
+        self.assertEqual(result[0].count("--no-install-recommends"), 2)
+        self.assertIsNotNone(description)
+
     def test_non_run_lines_and_heredocs_are_left_alone(self):
         cases = {
             "comment": "FROM debian:12\n# apt-get install -y curl\n",
