@@ -16,10 +16,11 @@ import csv
 import json
 import math
 import os
+import posixpath
 import re
 import warnings
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from docksec import completeness, output
 from docksec.config import RESULTS_DIR, TEMPLATES_DIR
@@ -178,6 +179,7 @@ class ReportGenerator:
 
         vulnerabilities = results.get("json_data", [])
         artifact_uri = self._sarif_artifact_uri(results)
+        base_dir, compose_prefix = self._sarif_compose_context(results)
 
         rules: Dict[str, Dict] = {}
         sarif_results = []
@@ -187,7 +189,15 @@ class ReportGenerator:
                 rules[rule_id] = self._sarif_rule(rule_id, vuln)
             else:
                 self._sarif_merge_rule(rules[rule_id], vuln)
-            sarif_results.append(self._sarif_result(rule_id, vuln, artifact_uri))
+            sarif_results.append(
+                self._sarif_result(
+                    rule_id,
+                    vuln,
+                    artifact_uri,
+                    base_dir=base_dir,
+                    compose_prefix=compose_prefix,
+                )
+            )
 
         sarif_doc = {
             "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
@@ -338,6 +348,39 @@ class ReportGenerator:
             output.error(f"Failed to save SBOM: {e}")
             return ""
 
+    @staticmethod
+    def _relpath_posix(target_path: str, base_dir: str) -> Optional[str]:
+        """Return ``target_path`` relative to ``base_dir`` in POSIX form, or None."""
+        try:
+            rel = os.path.relpath(os.path.abspath(target_path), os.path.abspath(base_dir))
+        except ValueError:
+            return None
+        return posixpath.normpath(rel.replace("\\", "/"))
+
+    @staticmethod
+    def _sarif_compose_context(results: Dict) -> Tuple[Optional[str], str]:
+        """Return ``(base_dir, compose_prefix)`` derived deterministically from ``dockerfile_path``.
+
+        ``base_dir`` is the absolute directory of the scanned file (used to turn
+        absolute service Dockerfile paths into relative ones). ``compose_prefix``
+        is the normalized relative POSIX directory of ``dockerfile_path`` when it
+        was given as a relative subdirectory path (for example ``deploy`` for
+        ``deploy/docker-compose.yml``), or ``""`` otherwise.
+        """
+        dockerfile_path = results.get("dockerfile_path")
+        if not dockerfile_path or str(dockerfile_path).startswith("N/A"):
+            return None, ""
+        raw = str(dockerfile_path).strip()
+        base_dir = os.path.dirname(os.path.abspath(raw))
+        is_windows_abs = bool(re.match(r"^[A-Za-z]:[/\\]", raw)) or raw.startswith("\\\\")
+        if is_windows_abs or raw.startswith("/") or os.path.isabs(raw):
+            return base_dir, ""
+        norm = posixpath.normpath(raw.replace("\\", "/"))
+        prefix = posixpath.dirname(norm)
+        if not prefix or prefix in (".", "..") or prefix.startswith("../") or ":" in prefix:
+            return base_dir, ""
+        return base_dir, prefix
+
     def _sarif_artifact_uri(self, results: Dict) -> str:
         """Resolve the file SARIF results should point at.
 
@@ -425,7 +468,13 @@ class ReportGenerator:
         rule.setdefault("properties", {})
 
     @staticmethod
-    def _sarif_result(rule_id: str, vuln: Dict, artifact_uri: str) -> Dict:
+    def _sarif_result(
+        rule_id: str,
+        vuln: Dict,
+        artifact_uri: str,
+        base_dir: Optional[str] = None,
+        compose_prefix: str = "",
+    ) -> Dict:
         """Build one SARIF result for a finding."""
         pkg = vuln.get("PkgName")
         version = vuln.get("InstalledVersion")
@@ -433,10 +482,12 @@ class ReportGenerator:
         if pkg:
             message = f"{message} ({pkg}{'@' + version if version else ''})"
 
-        region = ReportGenerator._sarif_region(vuln.get("Target"), vuln.get("Line"))
+        resolved_uri, region = ReportGenerator._sarif_location(
+            vuln, artifact_uri, base_dir=base_dir, compose_prefix=compose_prefix
+        )
         location = {
             "physicalLocation": {
-                "artifactLocation": {"uri": artifact_uri},
+                "artifactLocation": {"uri": resolved_uri},
             }
         }
         if region:
@@ -479,6 +530,101 @@ class ReportGenerator:
         return result
 
     @staticmethod
+    def _is_valid_line(line) -> bool:
+        """Return True when ``line`` is a positive integer (excluding booleans)."""
+        return isinstance(line, int) and not isinstance(line, bool) and line > 0
+
+    @staticmethod
+    def _extract_service_target_path(target) -> Optional[str]:
+        """Extract the inner path from a compose per-service target ``service (path)``."""
+        if not target:
+            return None
+        text = str(target)
+        service, sep, rest = text.partition(" (")
+        if not service or not sep or not rest.endswith(")"):
+            return None
+        if any(ch.isspace() for ch in service):
+            return None
+        inner = rest[:-1].strip()
+        return inner or None
+
+    @staticmethod
+    def _normalize_sarif_uri(
+        path_str: str,
+        base_dir: Optional[str] = None,
+        compose_prefix: str = "",
+    ) -> Optional[str]:
+        """Normalize a Dockerfile path to a safe repo-relative POSIX SARIF URI.
+
+        Returns None when the path cannot be resolved safely inside ``base_dir``
+        (for example, parent traversal, an absolute path outside the workspace,
+        or a non-path target such as an image reference with a colon).
+        """
+        raw = path_str.strip()
+        if not raw or "://" in raw:
+            return None
+
+        is_windows_abs = bool(re.match(r"^[A-Za-z]:[/\\]", raw)) or raw.startswith("\\\\")
+        is_posix_abs = raw.startswith("/")
+
+        if is_windows_abs or is_posix_abs or os.path.isabs(raw):
+            if not base_dir or (is_windows_abs and os.name != "nt"):
+                return None
+            posix_rel = ReportGenerator._relpath_posix(raw, base_dir)
+            if posix_rel is None:
+                return None
+            if compose_prefix:
+                posix_rel = posixpath.normpath(f"{compose_prefix}/{posix_rel}")
+        else:
+            posix_rel = posixpath.normpath(raw.replace("\\", "/"))
+            if compose_prefix and not posix_rel.startswith(f"{compose_prefix}/"):
+                posix_rel = posixpath.normpath(f"{compose_prefix}/{posix_rel}")
+
+        if (
+            posix_rel in ("", ".", "..")
+            or posix_rel.startswith("../")
+            or posix_rel.startswith("/")
+            or ":" in posix_rel
+        ):
+            return None
+        return posix_rel
+
+    @staticmethod
+    def _sarif_location(
+        vuln: Dict,
+        artifact_uri: str,
+        base_dir: Optional[str] = None,
+        compose_prefix: str = "",
+    ) -> Tuple[str, Optional[Dict]]:
+        """Resolve the SARIF artifact URI and optional region for one finding.
+
+        Compose per-service Dockerfile findings rewrite ``Target`` to
+        ``<service> (<dockerfile_path>)`` while retaining the Dockerfile's line
+        number. Anchor those findings to the normalized repo-relative Dockerfile
+        URI rather than the compose file, or omit the mismatched region if the
+        path cannot be safely resolved relative to the workspace.
+        """
+        target = vuln.get("Target")
+        line = vuln.get("Line")
+
+        if vuln.get("PkgName") == "dockerfile":
+            inner_path = ReportGenerator._extract_service_target_path(target)
+            if inner_path is not None:
+                resolved_uri = ReportGenerator._normalize_sarif_uri(
+                    inner_path, base_dir=base_dir, compose_prefix=compose_prefix
+                )
+                if resolved_uri is not None:
+                    region = (
+                        {"startLine": line}
+                        if ReportGenerator._is_valid_line(line)
+                        else None
+                    )
+                    return resolved_uri, region
+                return artifact_uri, None
+
+        return artifact_uri, ReportGenerator._sarif_region(target, line)
+
+    @staticmethod
     def _sarif_region(target, line=None) -> Optional[Dict]:
         """Build a SARIF region for a finding, when its position is known.
 
@@ -489,17 +635,27 @@ class ReportGenerator:
           cannot annotate the pull request line that caused it.
         - a compose ``Target`` of the form ``file:service:line``.
 
-        Trivy image-vulnerability targets carry a package path rather than a
-        line number, so those correctly produce no region.
+        Image references with numeric tags (e.g. ``postgres:16`` or
+        ``localhost:5000/app:16``) and Trivy package targets produce no region.
         """
-        if isinstance(line, int) and line > 0:
+        if ReportGenerator._is_valid_line(line):
             return {"startLine": line}
         if not target:
             return None
-        parts = str(target).rsplit(":", 1)
-        if len(parts) == 2 and parts[1].isdigit():
-            return {"startLine": max(1, int(parts[1]))}
-        return None
+        parts = str(target).split(":")
+        if len(parts) != 3:
+            return None
+        filename, service, line_str = parts
+        if not filename or not service or not line_str.isdigit():
+            return None
+        if any(ch in service for ch in ("/", "\\", "@")) or any(
+            ch.isspace() for ch in service
+        ):
+            return None
+        line_num = int(line_str)
+        if line_num <= 0:
+            return None
+        return {"startLine": line_num}
 
     def generate_csv_report(self, results: Dict) -> str:
         """
