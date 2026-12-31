@@ -51,12 +51,12 @@ docker run --rm -v "$PWD":/work -w /work ghcr.io/owasp/docksec:latest Dockerfile
 The image is multi-arch (amd64, arm64), also published as `owasp/docksec`, and
 carries a build provenance attestation
 (`gh attestation verify oci://ghcr.io/owasp/docksec:latest --repo OWASP/DockSec`).
-Pin a version such as `ghcr.io/owasp/docksec:2026.12.29` in CI.
+Pin a version such as `ghcr.io/owasp/docksec:2026.12.30` in CI.
 
 Or add the GitHub Action:
 
 ```yaml
-- uses: OWASP/DockSec@v2026.12.29
+- uses: OWASP/DockSec@v2026.12.30
   with:
     dockerfile: Dockerfile
     scan_only: 'true'
