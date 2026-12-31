@@ -1285,6 +1285,35 @@ def test_variable_defaults_with_yaml_indicator_chars_are_parsed_and_flagged(tmp_
     assert topology["services"]["app"]["environment"]["DB_PASSWORD"] == default_value
 
 
+def test_variable_defaults_preserve_plain_scalar_types_and_expand_keys(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    image: python:3.12-slim\n"
+        "    privileged: ${PRIVILEGED:-true}\n"
+        "    read_only: ${RO:-false}\n"
+        "    environment:\n"
+        "      DB_PORT: ${DB_PORT:-5432}\n"
+        '      QUOTED_PORT: "${DB_PORT:-5432}"\n'
+        "      RATIO: ${RATIO:-1.5}\n"
+        "      EMPTY_OPT: ${EMPTY_OPT:-null}\n"
+        "      ${ENV_KEY:-CUSTOM_FLAG}: yes\n",
+        encoding="utf-8",
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    app = scanner.data["services"]["app"]
+    assert app["privileged"] is True
+    assert app["read_only"] is False
+    env = app["environment"]
+    assert env["DB_PORT"] == 5432 and isinstance(env["DB_PORT"], int)
+    assert env["QUOTED_PORT"] == "5432" and isinstance(env["QUOTED_PORT"], str)
+    assert env["RATIO"] == 1.5
+    assert env["EMPTY_OPT"] is None
+    assert env["CUSTOM_FLAG"] is True
+
+
 def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
     """Issue #421: a default written in the file is the value Compose uses."""
     literal = (

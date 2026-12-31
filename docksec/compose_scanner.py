@@ -120,6 +120,36 @@ def expand_compose_defaults(text: str) -> str:
     return _expand_defaults(text)
 
 
+def _resolve_plain_scalar(value: str):
+    """Resolve YAML scalar types for an expanded plain (unquoted) string.
+
+    Preserves strings that start with YAML indicator characters (e.g. ``@``,
+    ``#``, ``!``, ``&``) instead of letting YAML treat them as syntax/comments.
+    """
+    lowered = value.lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    if lowered in ("null", "~"):
+        return None
+    if re.fullmatch(r"[+-]?[0-9]+", value):
+        return int(value)
+    if re.fullmatch(r"[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value):
+        return float(value)
+    return value
+
+
+def _is_quoted_scalar(value: str) -> bool:
+    """Return True when ``value`` is a quoted ``ruamel.yaml`` scalar string."""
+    return type(value).__name__ in (
+        "SingleQuotedScalarString",
+        "DoubleQuotedScalarString",
+        "LiteralScalarString",
+        "FoldedScalarString",
+    )
+
+
 def expand_compose_defaults_in_data(value):
     """Expand Compose variable defaults in already-parsed YAML values.
 
@@ -128,14 +158,37 @@ def expand_compose_defaults_in_data(value):
     ``|``, ``>``, ``[``, ``%``, or a backtick) are preserved as literal strings
     instead of breaking YAML parsing or being dropped as comments.
 
+    Plain (unquoted) scalars whose value changed after expansion are re-typed
+    for ``bool``, ``int``, ``float``, and ``null`` so ``${RO:-true}`` becomes
+    ``True`` and ``${DB_PORT:-5432}`` becomes ``5432``.
+
     Mutates mappings and sequences in place so ``ruamel.yaml`` round-trip line
     number metadata (``.lc``) is preserved.
     """
     if isinstance(value, str):
-        return _expand_defaults(value)
+        expanded = _expand_defaults(value)
+        if expanded != value and not _is_quoted_scalar(value):
+            return _resolve_plain_scalar(expanded)
+        return expanded
     if isinstance(value, dict):
-        for key in list(value.keys()):
-            value[key] = expand_compose_defaults_in_data(value[key])
+        keys = list(value.keys())
+        has_changed_key = any(
+            isinstance(k, str) and _expand_defaults(k) != k for k in keys
+        )
+        if has_changed_key:
+            items = [
+                (
+                    _expand_defaults(k) if isinstance(k, str) else k,
+                    expand_compose_defaults_in_data(value[k]),
+                )
+                for k in keys
+            ]
+            value.clear()
+            for new_key, new_val in items:
+                value[new_key] = new_val
+        else:
+            for key in keys:
+                value[key] = expand_compose_defaults_in_data(value[key])
         return value
     if isinstance(value, list):
         for index, item in enumerate(value):
