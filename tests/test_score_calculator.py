@@ -493,6 +493,66 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         score = self.calc._calculate_config_score(_results(), content)
         self.assertEqual(score, 65.0)
 
+    _HC = '    healthcheck:\n      test: ["CMD", "true"]\n'
+
+    def _compose_score(self, content):
+        return self.calc._calculate_config_score(_results(), content)
+
+    def test_compose_include_only_does_not_deduct_healthcheck(self):
+        """Included files are not read, so their healthchecks are unknown."""
+        for content in (
+            "include:\n  - other.yaml\n",
+            "include:\n  - other.yaml\nservices: {}\n",
+        ):
+            with self.subTest(content=content):
+                self.assertEqual(self._compose_score(content), 75.0)
+
+    def test_compose_mixed_stack_deducts(self):
+        """One healthy service does not cover another without a healthcheck."""
+        content = (
+            "services:\n  web:\n    image: nginx:1.31\n" + self._HC
+            + "  db:\n    image: postgres:18\n"
+        )
+        self.assertEqual(self._compose_score(content), 65.0)
+        self.assertEqual(self._compose_score(content + self._HC), 75.0)
+
+    def test_compose_inherited_healthcheck(self):
+        """extends and merge keys carry a healthcheck; overrides can drop it."""
+        base = "services:\n  base:\n" + self._HC
+        anchor = (
+            'x-hc: &hc\n  healthcheck:\n    test: ["CMD", "true"]\n'
+            "services:\n  web:\n    <<: *hc\n"
+        )
+        cases = {
+            base + "  web:\n    extends: base\n": 75.0,
+            base + "  web:\n    extends:\n      service: base\n"
+                   "    healthcheck:\n      interval: 5s\n": 75.0,
+            base + "  web:\n    extends: base\n"
+                   "    healthcheck:\n      disable: true\n": 65.0,
+            "services:\n  web:\n    extends:\n"
+            "      file: common.yaml\n      service: base\n": 75.0,
+            "services:\n  web:\n    extends:\n"
+            "      file: common.yaml\n      service: base\n"
+            "    healthcheck:\n      disable: true\n": 65.0,
+            "services:\n  a:\n    extends: b\n  b:\n    extends: a\n": 65.0,
+            anchor: 75.0,
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                self.assertEqual(self._compose_score(content), expected)
+
+    def test_compose_is_read_as_the_scanner_reads_it(self):
+        """Defaults, duplicate keys and merge tags must not change the verdict."""
+        web = "services:\n  web:\n" + self._HC
+        cases = {
+            web + "      disable: ${OFF:-true}\n": 65.0,
+            web + "    image: a:1\n    image: a:2\n": 75.0,
+            web + "    ports: !reset []\n": 75.0,
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                self.assertEqual(self._compose_score(content), expected)
+
 
 class TestDockerfileConfigurationAxis(unittest.TestCase):
     """The root, HEALTHCHECK and base image checks must read the Dockerfile as Docker does."""

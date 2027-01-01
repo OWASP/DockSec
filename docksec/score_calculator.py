@@ -55,8 +55,9 @@ logger = get_custom_logger(__name__)
 #      including quoted keys and whitespace around '='
 #  15: the HEALTHCHECK check reads the final image's instruction, so
 #      HEALTHCHECK NONE, a comment, or a check only in a build stage now
-#      deducts. Compose YAML uses each service's healthcheck block, and
-#      disable: true or test: NONE counts as missing.
+#      deducts. Compose YAML needs an active healthcheck on every local
+#      service (same-file extends followed); disable: true or test: NONE
+#      counts as missing. Unread include / extends.file is not deducted.
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -513,8 +514,13 @@ class SecurityScoreCalculator:
         Dockerfile is still a Dockerfile and must still lose points for a
         missing HEALTHCHECK.
         """
+        from docksec.compose_scanner import expand_compose_defaults
+
         try:
-            data = YAML(typ="safe").load(content)
+            # Load as ComposeScanner does, so both read the same values.
+            yaml = YAML()
+            yaml.allow_duplicate_keys = True
+            data = yaml.load(expand_compose_defaults(content))
         except Exception:
             # Untrusted Dockerfile or Compose text can raise more than YAMLError.
             # Fall back to the Dockerfile HEALTHCHECK path rather than crash.
@@ -523,22 +529,58 @@ class SecurityScoreCalculator:
             return data
         return None
 
-    @staticmethod
-    def _compose_yaml_has_healthcheck(data: dict) -> bool:
-        """Whether any Compose service defines an active healthcheck.
+    @classmethod
+    def _compose_yaml_has_healthcheck(cls, data: dict) -> bool:
+        """Whether no local Compose service is known to lack a healthcheck.
 
-        ``disable: true`` and ``test: NONE`` are not an active check, matching
-        the Compose scanner.
+        Every service in this file needs an active one. Included files and
+        ``extends.file`` are not read, so what only they could define is
+        unknown and is not deducted.
         """
-        from docksec.compose_scanner import _service_defines_healthcheck
-
-        services = data.get("services") or {}
+        services = data.get("services")
+        if not services:
+            return "include" in data
         if not isinstance(services, dict):
             return False
-        return any(
-            isinstance(service, dict) and _service_defines_healthcheck(service)
-            for service in services.values()
-        )
+        return all(cls._compose_service_healthy(services, name) for name in services)
+
+    @staticmethod
+    def _compose_service_healthy(services: dict, name) -> bool:
+        """Judge one service's healthcheck after following ``extends``."""
+        from docksec.compose_scanner import _is_true, _service_defines_healthcheck
+
+        chain = []
+        seen = set()
+        external = False
+        while isinstance(name, (str, int)) and name not in seen:
+            seen.add(name)
+            service = services.get(name)
+            if not isinstance(service, dict):
+                break
+            chain.append(service)
+            extends = service.get("extends")
+            if isinstance(extends, dict):
+                if extends.get("file"):
+                    external = True
+                    break
+                name = extends.get("service")
+            else:
+                name = extends
+        if not chain:
+            return False
+
+        # Base first, so the extending service overrides key by key.
+        merged: dict = {}
+        for service in reversed(chain):
+            healthcheck = service.get("healthcheck")
+            if isinstance(healthcheck, dict):
+                merged.update(healthcheck)
+            elif healthcheck is not None:
+                merged = {"disable": True}
+
+        if _service_defines_healthcheck({"healthcheck": merged}):
+            return True
+        return external and "test" not in merged and not _is_true(merged.get("disable"))
 
     @staticmethod
     def _base_image_penalty(dockerfile_content: str) -> int:
