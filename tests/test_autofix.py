@@ -690,6 +690,77 @@ class TestApplyToDockerfile(unittest.TestCase):
             self.assertEqual(Path(f"{path}.bak").read_text(), "my own copy\n")
             self.assertEqual(Path(result.backup_path).read_text(), self.CONTENT)
 
+    def test_line_endings_are_kept(self):
+        """Only the edited lines may change on disk (#606)."""
+        user_block = (
+            "# Added by docksec --fix: run as a non-root user\n"
+            "RUN id -u appuser >/dev/null 2>&1 || "
+            "useradd --create-home --shell /bin/false appuser || "
+            "adduser -D -s /bin/false appuser\n"
+            "USER appuser\n"
+        )
+        cases = {
+            "user before CMD": (
+                "FROM ubuntu:22.04\n"
+                "RUN apt-get update && \\\n"
+                "    apt-get install -y curl\n"
+                "ADD ./app /opt/app\n"
+                "CMD [\"/opt/app/start\"]\n",
+                "FROM ubuntu:22.04\n"
+                "RUN apt-get update && \\\n"
+                "    apt-get install --no-install-recommends -y curl\n"
+                "COPY ./app /opt/app\n"
+                f"{user_block}"
+                "CMD [\"/opt/app/start\"]\n",
+            ),
+            "user at the end, no final newline": (
+                "FROM ubuntu:22.04\nADD ./app /opt/app",
+                f"FROM ubuntu:22.04\nCOPY ./app /opt/app\n{user_block}",
+            ),
+            "flag on a continuation line": (
+                "FROM ubuntu:22.04\n"
+                "RUN apt-get install -y \\\n"
+                "    --no-install-recommends curl\n"
+                "ADD ./app /opt/app\n"
+                "USER 1000\n",
+                "FROM ubuntu:22.04\n"
+                "RUN apt-get install -y \\\n"
+                "    --no-install-recommends curl\n"
+                "COPY ./app /opt/app\n"
+                "USER 1000\n",
+            ),
+        }
+        for name, (content, expected) in cases.items():
+            for newline in ("\n", "\r\n"):
+                with self.subTest(name, newline=newline), tempfile.TemporaryDirectory() as tmp:
+                    original = content.replace("\n", newline).encode()
+                    path = Path(tmp) / "Dockerfile"
+                    path.write_bytes(original)
+
+                    result = autofix.apply_to_dockerfile(
+                        str(path), _plan(["DS002", "DS029", "DL3020"])
+                    )
+
+                    self.assertEqual(path.read_bytes(), expected.replace("\n", newline).encode())
+                    self.assertEqual(Path(result.backup_path).read_bytes(), original)
+
+    def test_an_empty_file_does_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_bytes(b"")
+            autofix.apply_to_dockerfile(str(path), _plan(["DS002"]))
+            self.assertTrue(path.read_bytes().endswith(b"USER appuser\n"))
+
+    def test_each_line_of_a_mixed_file_keeps_its_ending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_bytes(b"FROM alpine:3.22\r\nWORKDIR /app\nADD a /app/\r\nADD b /app/\n")
+            autofix.apply_to_dockerfile(str(path), _plan(["DL3020"]))
+            self.assertEqual(
+                path.read_bytes(),
+                b"FROM alpine:3.22\r\nWORKDIR /app\nCOPY a /app/\r\nCOPY b /app/\n",
+            )
+
     def test_applying_twice_is_a_no_op(self):
         """Re-running must not stack duplicate USER lines."""
         with tempfile.TemporaryDirectory() as tmp:
