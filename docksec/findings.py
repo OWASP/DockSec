@@ -217,13 +217,12 @@ def parse_hadolint_json(raw: str, target: str) -> List[Dict]:
 
 
 def parse_trivy_config_json(
-    raw: str, target: str, target_basename: Optional[str] = None
+    raw: str, target: str, trivy_target: Optional[str] = None
 ) -> List[Dict]:
     """Convert ``trivy config -f json`` output into structured findings.
 
-    ``target_basename`` limits the results to the file actually being scanned.
-    Trivy names each file by its path from the scanned folder, so a Dockerfile of
-    the same name in a subfolder is a different target.
+    ``trivy_target`` is Trivy's name for the file being scanned, and limits the
+    results to it. A Dockerfile of the same name in a subfolder has another one.
     """
     if not raw or not raw.strip():
         return []
@@ -236,9 +235,8 @@ def parse_trivy_config_json(
 
     findings = []
     for result in (payload or {}).get("Results") or []:
-        if target_basename:
-            if result.get("Target") != target_basename:
-                continue
+        if trivy_target and result.get("Target") != trivy_target:
+            continue
         for misconfig in result.get("Misconfigurations") or []:
             rule_id = normalize_rule_id(
                 misconfig.get("ID") or misconfig.get("AVDID") or ""
@@ -380,12 +378,12 @@ def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool,
         return False, [], "Trivy config scan returned incomplete or unexpected output (not valid JSON)"
 
     # Trivy lists a file it has read even without findings, and leaves out one it
-    # cannot parse.
-    results = json.loads(stdout).get("Results") or []
-    if not any(result.get("Target") == basename for result in results):
-        return False, [], f"Trivy did not read {basename}, so its rules were not checked"
-
-    return True, parse_trivy_config_json(stdout, dockerfile_path, basename), None
+    # cannot parse. It names a single file by its base name. The path is accepted
+    # too, because only this file was given to it.
+    for result in json.loads(stdout).get("Results") or []:
+        if result.get("Target") in (basename, path):
+            return True, parse_trivy_config_json(stdout, dockerfile_path, result["Target"]), None
+    return False, [], f"Trivy did not read {basename}, so its rules were not checked"
 
 
 # Static AI model serving Dockerfile checks.

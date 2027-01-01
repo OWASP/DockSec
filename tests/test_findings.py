@@ -6,6 +6,7 @@ secret-carrying Dockerfile.
 """
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -111,7 +112,7 @@ class TestTrivyConfigParsing(unittest.TestCase):
             {"Target": "other.yaml", "Misconfigurations": [_misconfig("DS999")]},
             {"Target": "services/api/Dockerfile", "Misconfigurations": [_misconfig("DS031")]},
         ]})
-        findings = parse_trivy_config_json(payload, "Dockerfile", target_basename="Dockerfile")
+        findings = parse_trivy_config_json(payload, "Dockerfile", trivy_target="Dockerfile")
         self.assertEqual([f["VulnerabilityID"] for f in findings], ["DS002"])
 
     def test_malformed_input_is_survivable(self):
@@ -191,6 +192,17 @@ class TestTrivyConfigCommand(unittest.TestCase):
             dockerfile = Path(folder).resolve() / "Dockerfile"
             dockerfile.write_text("FROM scratch\n", encoding="utf-8")
             self.assertEqual(self._command(dockerfile, "Dockerfile")[-1], str(dockerfile))
+
+    def test_target_can_be_the_path(self):
+        """Trivy uses the base name today. With a single file, its path means the
+        same file."""
+        path = os.path.realpath("/repo/Dockerfile")
+        result = subprocess.CompletedProcess(
+            [], 0, stdout=_trivy_result([_misconfig("DS002")], target=path), stderr="")
+        with patch("docksec.findings.subprocess.run", return_value=result):
+            ok, findings, error = run_trivy_config("/repo/Dockerfile")
+        self.assertTrue(ok, error)
+        self.assertEqual([f["VulnerabilityID"] for f in findings], ["DS002"])
 
     def test_name_is_not_used_as_a_pattern(self):
         """The pattern is a regular expression, which "+" and "(" change."""
