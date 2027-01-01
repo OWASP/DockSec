@@ -57,6 +57,14 @@ reported.
 `MYSQL_RANDOM_ROOT_PASSWORD`, `MARIADB_RANDOM_ROOT_PASSWORD` and `MYSQL_ONETIME_PASSWORD` are not
 reported. They are switches of the official images, and their value (`yes` or `1`) is not a password.
 
+Credential names match as whole segments, including concatenated and plural forms
+(`GITHUBTOKEN`, `CREDENTIALS`). Quantity knobs such as `MAX_TOKENS` and
+`TOKENIZERS_PARALLELISM` are not reported, and a documented vendor prefix on an
+allowlisted knob (`OPENAI_MAX_TOKENS`) is also skipped. Generic prefixes do not
+exempt a name: `APP_TOKENS_PER_MINUTE`, `MODEL_MAX_TOKENS` and `LLM_API_TOKEN`
+are still flagged. Values of those knobs are still redacted before they reach a
+model.
+
 ## When you might keep it
 
 A throwaway value in a local development stack that is never deployed and never reachable

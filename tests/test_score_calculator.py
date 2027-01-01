@@ -725,6 +725,10 @@ class TestNonSecretTokenEnv(unittest.TestCase):
             "PROMPT_TOKENS",
             "FOO_TOKENS_PER_BAR",
             "FOO_MAX_TOKENS",
+            "APP_TOKENS_PER_MINUTE",
+            "MODEL_MAX_TOKENS",
+            "LLM_API_TOKEN",
+            "LLM_MAX_TOKENS",
         ):
             with self.subTest(key=key):
                 self.assertTrue(self.scanner._is_secret_key(key))

@@ -441,6 +441,26 @@ def test_leaves_yaml_command_list_non_secret_next_item_alone(block):
     assert redact_content(block) == (block, 0)
 
 
+def test_redacts_allowlisted_knob_on_compose_and_yaml_paths():
+    """MAX_TOKENS is not a finding, but every assignment path still masks it."""
+    assert is_redactable_env_key("MAX_TOKENS")
+    assert not is_secret_env_key("MAX_TOKENS")
+    cases = (
+        ("ENV MAX_TOKENS=4096\n", f"ENV MAX_TOKENS={REDACTED}\n"),
+        ("ENV MAX_TOKENS 4096\n", f"ENV MAX_TOKENS {REDACTED}\n"),
+        ("      - MAX_TOKENS=4096\n", f"      - MAX_TOKENS={REDACTED}\n"),
+        ('      - "MAX_TOKENS=4096"\n', f'      - "MAX_TOKENS={REDACTED}"\n'),
+        ("      MAX_TOKENS: 4096\n", f"      MAX_TOKENS: {REDACTED}\n"),
+        ('      "MAX_TOKENS": "4096"\n', f'      "MAX_TOKENS": {REDACTED}\n'),
+        ("      MAX_TOKENS: 4096 # cap\n", f"      MAX_TOKENS: {REDACTED} # cap\n"),
+    )
+    for content, expected in cases:
+        redacted, count = redact_content(content)
+        assert count == 1, content
+        assert "4096" not in redacted, content
+        assert redacted == expected, content
+
+
 def test_redacts_token_quantity_knobs_fail_closed():
     """Redaction keeps the original substring regex; knobs are still masked."""
     content = (
@@ -589,10 +609,23 @@ def test_detection_skips_quantity_token_knobs():
         "TOKENS_PER_SECOND",
         "TOKENS_PER_MINUTE",
         "MAX_TOKENS_PER_REQUEST",
-        "APP_TOKENS_PER_MINUTE",
         "OPENAI_MAX_TOKENS",
     ):
         assert not is_secret_env_key(key), key
+        assert is_redactable_env_key(key), key
+
+
+def test_detection_flags_generic_prefixed_token_names():
+    """app/model/llm prefixes must not hide a real credential (#430 review)."""
+    for key in (
+        "APP_TOKENS_PER_MINUTE",
+        "MODEL_MAX_TOKENS",
+        "LLM_API_TOKEN",
+        "LLM_MAX_TOKENS",
+        "APP_MAX_TOKENS",
+        "MODEL_TOKENS_PER_MINUTE",
+    ):
+        assert is_secret_env_key(key), key
         assert is_redactable_env_key(key), key
 
 

@@ -26,8 +26,10 @@ All notable changes to DockSec are documented in this file.
   are still flagged. The quantity-knob exemption is an explicit allowlist of
   exact names (`MAX_TOKENS`, `MAX_NEW_TOKENS`, `TOKEN_BUDGET`,
   `TOKENIZERS_PARALLELISM` and similar knobs) plus a tight vendor prefix set
-  (`OPENAI_MAX_TOKENS`), so `SLACK_TOKENS`, `GITHUB_TOKENS`, `API_TOKENS`,
-  `TOKENIZER_KEY`, `PROMPT_TOKENS` and `FOO_TOKENS_PER_BAR` still match.
+  (`OPENAI_MAX_TOKENS`). Generic prefixes such as `APP_`, `MODEL_` and `LLM_`
+  do not exempt a name, so `APP_TOKENS_PER_MINUTE`, `MODEL_MAX_TOKENS` and
+  `LLM_API_TOKEN` still match, as do `SLACK_TOKENS`, `GITHUB_TOKENS`,
+  `API_TOKENS`, `TOKENIZER_KEY`, `PROMPT_TOKENS` and `FOO_TOKENS_PER_BAR`.
   Non-secret names such as `AUTHOR`, `TOKENIZER_CACHE`,
   `POSTGRES_HOST_AUTH_METHOD`, `TOKEN_TTL` and `ACCESS_TOKEN_EXPIRE_MINUTES`
   are not flagged. Dockerfile scoring inspects every `key=value` pair on an

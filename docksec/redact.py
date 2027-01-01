@@ -17,8 +17,9 @@ from typing import List, Tuple
 REDACTED = "[REDACTED-BY-DOCKSEC]"
 
 # Key names that suggest the assigned value is a secret. Used fail-closed by
-# redaction (substring match). Detection uses is_secret_env_key, which matches
-# whole segments so quantity knobs such as MAX_TOKENS are not credentials.
+# redaction through is_redactable_env_key (substring match). Detection uses
+# is_secret_env_key, which matches whole segments so quantity knobs such as
+# MAX_TOKENS are not credentials.
 _SECRET_KEY = re.compile(
     r"(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
     r"private[_-]?key|credential|auth|"
@@ -65,8 +66,10 @@ _SECRET_CONCAT_PAIRS = frozenset({
 _AUTHOR_WORDS = frozenset({"author", "authors"})
 
 # Exact names that are quantity knobs, TTL settings, or other known
-# non-credentials. Arbitrary prefixes are not accepted; only the vendor
-# prefixes in _NONSECRET_PREFIXES may be prepended.
+# non-credentials. Arbitrary prefixes are not accepted; only the documented
+# vendor prefixes in _NONSECRET_PREFIXES may be prepended. Generic prefixes
+# such as app, model, and llm are excluded so APP_TOKENS_PER_MINUTE,
+# MODEL_MAX_TOKENS and LLM_API_TOKEN still match as secrets.
 _NONSECRET_EXACT = frozenset({
     "max_tokens", "min_tokens", "num_tokens", "n_tokens",
     "token_limit", "token_count", "token_budget",
@@ -88,7 +91,7 @@ _NONSECRET_EXACT = frozenset({
 
 _NONSECRET_PREFIXES = frozenset({
     "openai", "anthropic", "azure", "huggingface", "hf",
-    "llm", "model", "gpt", "claude", "gemini", "app",
+    "gpt", "claude", "gemini",
 })
 
 # Suffixes marking a variable that holds a path to a secret rather than the
@@ -179,7 +182,8 @@ def _matches_token_knob_name(key_norm: str) -> bool:
     Exact names and ``*_HOST_AUTH_METHOD`` match on their own. A prefix is
     accepted only when it is in ``_NONSECRET_PREFIXES`` and the remainder is
     an exact allowlisted name, so ``OPENAI_MAX_TOKENS`` is a knob while
-    ``FOO_TOKENS_PER_BAR`` and ``PROMPT_TOKENS`` are not.
+    ``APP_TOKENS_PER_MINUTE``, ``MODEL_MAX_TOKENS``, ``FOO_TOKENS_PER_BAR``
+    and ``PROMPT_TOKENS`` are not.
     """
     if key_norm in _NONSECRET_EXACT:
         return True
@@ -248,7 +252,9 @@ def is_redactable_env_key(key: str) -> bool:
     Broader than :func:`is_secret_env_key`: substring matching (the original
     redaction regex) and no ``_FILE`` / ``_PATH`` exemption. Token-quantity
     knobs such as ``MAX_TOKENS`` are still masked; they are excluded only
-    from scoring and finding detection.
+    from scoring and finding detection. :func:`redact_content` uses this
+    check on every assignment path (Dockerfile ``ENV``/``ARG``, Compose
+    list items, and YAML mappings).
     """
     return _SECRET_KEY.search(str(key)) is not None
 
@@ -431,7 +437,7 @@ def _redact_arguments(content: str) -> Tuple[str, int]:
 
     def _sub_header(match: re.Match) -> str:
         header = _HEADER_VALUE.fullmatch(match.group("val"))
-        if not header or not _SECRET_KEY.search(header.group("key")):
+        if not header or not is_redactable_env_key(header.group("key")):
             return match.group(0)
         return match.group("lead") + _mask(header, header.group("end"))
 
@@ -498,14 +504,14 @@ def redact_content(content: str) -> Tuple[str, int]:
     def _sub_eq(match: re.Match) -> str:
         nonlocal count
         key, val = match.group("key"), match.group("val")
-        if _SECRET_KEY.search(key) and not _is_placeholder(val):
+        if is_redactable_env_key(key) and not _is_placeholder(val):
             count += 1
             return f"{key}={REDACTED}"
         return match.group(0)
 
     def _sub_env_space(match: re.Match) -> str:
         nonlocal count
-        if _SECRET_KEY.search(match.group("key")) and not _is_placeholder(match.group("val")):
+        if is_redactable_env_key(match.group("key")) and not _is_placeholder(match.group("val")):
             count += 1
             return f"{match.group('lead')}{REDACTED}"
         return match.group(0)
@@ -518,7 +524,7 @@ def redact_content(content: str) -> Tuple[str, int]:
         cm = _ASSIGN_COLON.match(line) if not m else None
         if (
             m
-            and _SECRET_KEY.search(m.group("key"))
+            and is_redactable_env_key(m.group("key"))
             and not _is_placeholder(m.group("item").split("=", 1)[1])
         ):
             count += 1
@@ -527,7 +533,7 @@ def redact_content(content: str) -> Tuple[str, int]:
             line = f"{m.group('lead')}{quote}{m.group('key')}={REDACTED}{quote}{comment}"
         elif (
             cm
-            and _SECRET_KEY.search(cm.group("key"))
+            and is_redactable_env_key(cm.group("key"))
             and not _is_placeholder(cm.group("val") or cm.group("rest"))
         ):
             count += 1
