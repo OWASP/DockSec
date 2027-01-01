@@ -1032,5 +1032,104 @@ class TestAddInstructionConfigScore(unittest.TestCase):
         self.assertGreaterEqual(SCORE_VERSION, 13)
 
 
+class TestHeredocAndBomInstructionParsing(unittest.TestCase):
+    """EXPOSE and ENV inside a heredoc are not Dockerfile instructions.
+
+    A leading UTF-8 BOM must not hide a real instruction.
+    """
+
+    BASE = (
+        "FROM python:3.12-slim\n"
+        "USER app\n"
+        "HEALTHCHECK CMD true\n"
+    )
+
+    def setUp(self):
+        self.calc = SecurityScoreCalculator(skip_llm=True)
+
+    def test_expose_inside_heredoc_is_not_an_exposed_port(self):
+        content = self.BASE + "RUN <<EOF\nEXPOSE 5432\nEOF\n"
+        self.assertNotIn("5432", self.calc._exposed_ports(content))
+        self.assertEqual(
+            self.calc._calculate_config_score({}, dockerfile_content=content),
+            100.0,
+        )
+
+    def test_env_inside_heredoc_is_not_an_exposed_credential(self):
+        content = self.BASE + "RUN <<EOF\nENV PASSWORD=example\nEOF\n"
+        self.assertFalse(self.calc._has_exposed_credentials(content))
+        self.assertIsNone(self.calc._severity_ceiling([], content))
+        self.assertEqual(
+            self.calc._calculate_config_score({}, dockerfile_content=content),
+            100.0,
+        )
+
+    def test_leading_bom_does_not_hide_expose(self):
+        self.assertEqual(self.calc._exposed_ports("\ufeffEXPOSE 5432"), {"5432"})
+
+    def test_leading_bom_does_not_hide_env_credentials(self):
+        self.assertTrue(
+            self.calc._has_exposed_credentials("\ufeffENV PASSWORD=example")
+        )
+
+    def test_unclosed_heredoc_still_penalizes_expose_and_env_before_it(self):
+        """An unclosed heredoc must not hide EXPOSE or ENV that appear before it.
+
+        Returning no instructions on DockerfileError would skip those checks
+        and give a malformed Dockerfile a better configuration score.
+        """
+        broken = self.BASE + "RUN <<EOF\necho still open\n"
+        with_issues = (
+            self.BASE
+            + "EXPOSE 5432\n"
+            + "ENV PASSWORD=example\n"
+            + "RUN <<EOF\necho still open\n"
+        )
+        self.assertIn("5432", self.calc._exposed_ports(with_issues))
+        self.assertTrue(self.calc._has_exposed_credentials(with_issues))
+        self.assertEqual(self.calc._severity_ceiling([], with_issues), 20.0)
+        self.assertLess(
+            self.calc._calculate_config_score({}, dockerfile_content=with_issues),
+            self.calc._calculate_config_score({}, dockerfile_content=broken),
+        )
+
+
+class TestScoreCalculatorProvenanceImports(unittest.TestCase):
+    """score_calculator imports provenance symbols explicitly, with no cycle."""
+
+    def test_instructions_and_dockerfile_error_are_imported_from_provenance(self):
+        import docksec.score_calculator as score_calculator
+        from docksec.provenance import DockerfileError, _instructions
+
+        self.assertIs(score_calculator.DockerfileError, DockerfileError)
+        self.assertIs(score_calculator._instructions, _instructions)
+
+    def test_importing_both_modules_in_either_order_does_not_cycle(self):
+        import subprocess
+        import sys
+
+        for first, second in (
+            ("docksec.score_calculator", "docksec.provenance"),
+            ("docksec.provenance", "docksec.score_calculator"),
+        ):
+            with self.subTest(order=f"{first} then {second}"):
+                script = (
+                    f"import {first}\n"
+                    f"import {second}\n"
+                    "from docksec.provenance import DockerfileError, _instructions\n"
+                    "from docksec.score_calculator import SecurityScoreCalculator\n"
+                    "assert callable(_instructions)\n"
+                    "assert issubclass(DockerfileError, Exception)\n"
+                    "assert SecurityScoreCalculator is not None\n"
+                )
+                result = subprocess.run(
+                    [sys.executable, "-c", script],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

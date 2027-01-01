@@ -274,7 +274,10 @@ def install_trivy(target):
 def main():
     """Install both tools. Returns a non-zero exit code if either fails."""
     target = install_dir()
-    if str(target) not in os.environ.get("PATH", "").split(os.pathsep):
+    path = os.environ.get("PATH", "")
+    if str(target) not in path.split(os.pathsep):
+        # Only this process sees the change, so the hint below is still needed.
+        os.environ["PATH"] = f"{target}{os.pathsep}{path}" if path else str(target)
         print(f"{target} is not on PATH; add it with:")
         if get_os_type() == "windows":
             print(

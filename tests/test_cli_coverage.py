@@ -321,6 +321,10 @@ def test_bad_config_file_exits_2_and_records_usage_error(
             ["--image-only", "--scan-only", "-i", "test:latest"],
             "--image-only and --scan-only cannot be used together",
         ),
+        (
+            ["--ai-only", "--scan-only", "Dockerfile"],
+            "--ai-only and --scan-only cannot be used together",
+        ),
         (["MissingDockerfile"], "Dockerfile not found at MissingDockerfile"),
         (["--image-only"], "Image name is required for image-only scanning"),
         (
@@ -338,6 +342,7 @@ def test_bad_config_file_exits_2_and_records_usage_error(
         "dry-run-without-fix",
         "image-only-with-ai-only",
         "image-only-with-scan-only",
+        "ai-only-with-scan-only",
         "dockerfile-not-found",
         "image-only-without-image",
         "compose-auto-detect-fails",
