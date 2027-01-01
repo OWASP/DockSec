@@ -677,6 +677,8 @@ class ComposeOrchestrator:
         any_dockerfile_linted = False
         failed_services = []
         missing_dockerfiles: List[Dict[str, str]] = []
+        # Builds without a Dockerfile on this machine, which are never read.
+        unscanned_builds: List[Dict[str, str]] = []
         # Images scanned without an OS package list, so a clean result proves
         # nothing about their OS packages.
         no_os_inventory: List[Dict[str, str]] = []
@@ -700,6 +702,13 @@ class ComposeOrchestrator:
                     dockerfile_path = os.path.join(context, dockerfile)
                 if dockerfile_path:
                     dockerfile_path = os.path.expanduser(dockerfile_path)
+            elif build:
+                # Without the URL of a remote context, which can hold a token.
+                inline = isinstance(build, dict) and build.get('dockerfile_inline')
+                unscanned_builds.append({
+                    "service": service_name,
+                    "reason": "dockerfile_inline" if inline else "remote build context"
+                })
                     
             if dockerfile_path and not os.path.isfile(dockerfile_path):
                 # Try relative to compose file
@@ -861,5 +870,6 @@ class ComposeOrchestrator:
             'scan_mode': 'compose',
             'failed_services': failed_services,
             'total_services': len(services),
+            'unscanned_builds': unscanned_builds,
             'included_files': self.scanner.get_included_files()
         }
