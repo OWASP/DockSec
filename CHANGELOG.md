@@ -46,7 +46,9 @@ All notable changes to DockSec are documented in this file.
   those Dockerfiles kept 10 configuration points. The score now follows the
   last HEALTHCHECK of the final image, including one inherited from the stage
   it builds on, and option tokens such as `--interval=30s` do not hide `CMD`.
-  Scores can change, so `score_version` is now 15.
+  Compose YAML is scored from each service's `healthcheck:` block: `disable:
+  true` and `test: NONE` count as missing. Scores can change, so
+  `score_version` is now 15.
 
 - **Exploit chains now catch sensitive ports inside a published range.** Chain
   detection missed a sensitive port written as a range, in both short and long

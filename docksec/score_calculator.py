@@ -9,7 +9,6 @@ compliance report both depend on that number.
 import re
 from typing import Dict, Optional
 from ruamel.yaml import YAML
-from ruamel.yaml.error import YAMLError
 from docksec.dockerfile import final_healthcheck, final_user
 from docksec.enums import Severity
 from docksec.provenance import DockerfileError, _instructions, find_base_images
@@ -56,7 +55,8 @@ logger = get_custom_logger(__name__)
 #      including quoted keys and whitespace around '='
 #  15: the HEALTHCHECK check reads the final image's instruction, so
 #      HEALTHCHECK NONE, a comment, or a check only in a build stage now
-#      deducts. Compose YAML is not judged by this Dockerfile check.
+#      deducts. Compose YAML uses each service's healthcheck block, and
+#      disable: true or test: NONE counts as missing.
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -515,7 +515,9 @@ class SecurityScoreCalculator:
         """
         try:
             data = YAML(typ="safe").load(content)
-        except YAMLError:
+        except Exception:
+            # Untrusted Dockerfile or Compose text can raise more than YAMLError.
+            # Fall back to the Dockerfile HEALTHCHECK path rather than crash.
             return None
         if isinstance(data, dict) and ("services" in data or "include" in data):
             return data
@@ -523,12 +525,18 @@ class SecurityScoreCalculator:
 
     @staticmethod
     def _compose_yaml_has_healthcheck(data: dict) -> bool:
-        """Whether any Compose service defines a healthcheck: key."""
+        """Whether any Compose service defines an active healthcheck.
+
+        ``disable: true`` and ``test: NONE`` are not an active check, matching
+        the Compose scanner.
+        """
+        from docksec.compose_scanner import _service_defines_healthcheck
+
         services = data.get("services") or {}
         if not isinstance(services, dict):
             return False
         return any(
-            isinstance(service, dict) and "healthcheck" in service
+            isinstance(service, dict) and _service_defines_healthcheck(service)
             for service in services.values()
         )
 

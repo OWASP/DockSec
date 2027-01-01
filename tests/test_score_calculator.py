@@ -468,6 +468,31 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         score = self.calc._calculate_config_score(_results(), content)
         self.assertEqual(score, 65.0)
 
+    def test_compose_disabled_healthcheck_deducts(self):
+        """disable: true is not an active Compose healthcheck."""
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    image: nginx:1.31.6-alpine\n"
+            "    healthcheck:\n"
+            "      disable: true\n"
+            '      test: ["CMD", "true"]\n'
+        )
+        score = self.calc._calculate_config_score(_results(), content)
+        self.assertEqual(score, 65.0)
+
+    def test_compose_healthcheck_test_none_deducts(self):
+        """test: NONE disables the Compose healthcheck."""
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    image: nginx:1.31.6-alpine\n"
+            "    healthcheck:\n"
+            '      test: ["NONE"]\n'
+        )
+        score = self.calc._calculate_config_score(_results(), content)
+        self.assertEqual(score, 65.0)
+
 
 class TestDockerfileConfigurationAxis(unittest.TestCase):
     """The root, HEALTHCHECK and base image checks must read the Dockerfile as Docker does."""
@@ -647,6 +672,37 @@ class TestDockerfileConfigurationAxis(unittest.TestCase):
             ),
             90.0,
         )
+
+    def test_dockerfile_with_colons_tabs_and_anchors_is_still_judged(self):
+        """YAML parse failures must fall back to the Dockerfile HEALTHCHECK path."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12",
+                "USER app",
+                "LABEL org.example.note=\"a:b\"",
+                "RUN echo\t'&anchor *alias'",
+            ),
+            90.0,
+        )
+
+    def test_yaml_parser_exception_falls_back_to_dockerfile_path(self):
+        """A parse failure that is not YAMLError must not crash scoring."""
+        from unittest.mock import patch
+
+        with patch("docksec.score_calculator.YAML") as yaml_cls:
+            yaml_cls.return_value.load.side_effect = RuntimeError("parser boom")
+            self.assertEqual(
+                self._healthcheck_score(
+                    "FROM python:3.12",
+                    "USER app",
+                    "HEALTHCHECK CMD true",
+                ),
+                100.0,
+            )
+            self.assertEqual(
+                self._healthcheck_score("FROM python:3.12", "USER app"),
+                90.0,
+            )
 
 
 class TestBundledExamples(unittest.TestCase):
