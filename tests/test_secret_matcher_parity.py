@@ -72,6 +72,15 @@ SECRET_KEYS = (
     "TOKEN",
     "MYSQL_ROOT_PASSWORD",
     "MYSQL_ALLOW_EMPTY_PASSWORD",
+    "DB_PASS",
+    "SMTP_PASS",
+    "HTTP_PROXY_PASS",
+    "db-pass",
+    "DB_PASS2",
+    "DB_PASS_1",
+    "PASS",
+    "SSH_KEY_PASSPHRASE",
+    "GPG_PASSCODE",
 )
 
 # Quantity knobs, TTL settings, official image config, and path-to-secret names.
@@ -111,6 +120,15 @@ NONSECRET_KEYS = (
     "MYSQL_RANDOM_ROOT_PASSWORD",
     "MARIADB_RANDOM_ROOT_PASSWORD",
     "MYSQL_ONETIME_PASSWORD",
+    "DB_PASS_FILE",
+    "COMPASS",
+    "BYPASS",
+    "AUTO_BYPASS",
+    "PASS_THROUGH",
+    "PASS_MAX_DAYS",
+    "PASSENGER_APP_ENV",
+    "PROXY_PASS",
+    "FASTCGI_PASS",
 )
 
 
@@ -166,6 +184,17 @@ class TestExposedCredentialsEnvParsing(unittest.TestCase):
                     calc._has_exposed_credentials(f"FROM alpine\n{block}"),
                     block,
                 )
+
+    def test_short_password_names_are_detected(self):
+        calc = SecurityScoreCalculator(skip_llm=True)
+        self.assertTrue(
+            calc._has_exposed_credentials("FROM alpine\nENV DB_PASS=hunter2\n")
+        )
+        self.assertFalse(
+            calc._has_exposed_credentials(
+                "FROM alpine\nENV PROXY_PASS=http://app:8000\n"
+            )
+        )
 
     def test_file_indirection_alone_is_not_detected(self):
         calc = SecurityScoreCalculator(skip_llm=True)

@@ -1234,6 +1234,29 @@ def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
     assert "chain-exposed-host-mount" in defaults_chains
 
 
+def test_short_password_name_is_reported_and_completes_a_chain(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: example/postgres:16\n"
+        "    ports:\n"
+        '      - "5432:5432"\n'
+        "    environment:\n"
+        "      DB_PASS: hunter2\n"
+        "      SMTP_PASS: ${SMTP_PASS}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    secrets = [
+        f for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-plaintext-secret-env"
+    ]
+    assert [f["Subject"] for f in secrets] == ["DB_PASS"]
+    detected = chains.detect(cli._load_compose_topology(str(compose)))
+    assert [c["chain_id"] for c in detected] == ["chain-exposed-credentialed-datastore"]
+
+
 def test_variable_default_bound_to_localhost_is_not_flagged(tmp_path):
     compose = tmp_path / "docker-compose.yml"
     compose.write_text(
@@ -1697,6 +1720,13 @@ def _missing_image_stack(
     return str(compose)
 
 
+DOCKER_29_NOT_RUNNING = (
+    "failed to connect to the docker API at unix:///var/run/docker.sock; check if "
+    "the path is correct and if the daemon is running: dial unix "
+    "/var/run/docker.sock: connect: no such file or directory"
+)
+
+
 @pytest.mark.parametrize(
     "image, offline, docker_error, missing_tools, reason",
     [
@@ -1704,11 +1734,14 @@ def _missing_image_stack(
         ("example/app:1.0", False, None, (), "could not be pulled"),
         ("example/app:1.0", False, "Cannot connect to the Docker daemon", (),
          "Unable to access Docker"),
+        ("example/app:1.0", False, DOCKER_29_NOT_RUNNING, (), "Unable to access Docker"),
+        ("example/app:1.0", True, DOCKER_29_NOT_RUNNING, (), "Unable to access Docker"),
         ("${REGISTRY}/app:1.0", True, None, (), "Image name contains invalid characters"),
         ("example/app:1.0", True, None, ("docker",), "Missing required tools: docker"),
         ("example/app:1.0", True, "inspect timeout", (), "timed out"),
     ],
-    ids=["offline", "failed pull", "docker not running", "unresolved variable",
+    ids=["offline", "failed pull", "docker not running", "docker 29 not running",
+         "docker 29 not running, offline", "unresolved variable",
          "docker not installed", "inspect timeout"],
 )
 def test_a_missing_image_does_not_hide_the_dockerfile_findings(

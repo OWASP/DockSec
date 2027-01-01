@@ -144,7 +144,9 @@ def _apply_disabled_rules(results, disabled_rules, output, audit_state=None):
     output, and the --fail-on gate, so a disabled rule is invisible everywhere.
     Matching is case-insensitive on VulnerabilityID, consistent with waivers.
     """
-    if not disabled_rules or not results.get("json_data"):
+    if not disabled_rules or (
+        not results.get("json_data") and not results.get("dockerfile_findings")
+    ):
         if audit_state is not None:
             audit_state.update(disabled_rule_ids=[])
         return 0
@@ -153,13 +155,20 @@ def _apply_disabled_rules(results, disabled_rules, output, audit_state=None):
     kept = []
     removed = 0
     removed_ids = set()
-    for finding in results["json_data"]:
+    for finding in results.get("json_data") or []:
         rule_id = str(finding.get("VulnerabilityID", "")).lower()
         if rule_id in disabled:
             removed += 1
             removed_ids.add(str(finding.get("VulnerabilityID", "")))
         else:
             kept.append(finding)
+
+    if results.get("dockerfile_findings"):
+        results["dockerfile_findings"] = [
+            finding
+            for finding in results["dockerfile_findings"]
+            if str(finding.get("VulnerabilityID", "")).lower() not in disabled
+        ]
 
     # Recorded for the audit log even when nothing matched, so a run can
     # prove which rules were switched off and what they suppressed.
@@ -1301,6 +1310,10 @@ def _main_impl(audit_state: _AuditState) -> int:
                 })
                 if suppressed_count:
                     results["json_data"] = kept_findings
+                    if results.get("dockerfile_findings"):
+                        results["dockerfile_findings"], _, _ = apply_ignores(
+                            results["dockerfile_findings"], ignore_entries
+                        )
                     # Recorded so the reports and JSON payload can state that
                     # findings were waived rather than silently absent.
                     results["suppressed_count"] = suppressed_count
