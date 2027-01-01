@@ -1368,6 +1368,56 @@ def test_only_a_secret_written_in_the_file_is_reported(tmp_path, env_block, in_f
     assert ("chain-exposed-credentialed-datastore" in chain_ids) is in_file
 
 
+@pytest.mark.parametrize(("db_ports", "web_ports", "found"), [
+    ('["5432:5432"]', "!reset []", True),
+    ('["5432:5432"]', "!reset null", True),
+    ('!override ["5432:5432"]', "[]", True),
+    # docker compose config drops the value that follows !reset.
+    ('!reset ["5432:5432"]', "[]", False),
+    ('!override ["127.0.0.1:5432:5432"]', "[]", False),
+])
+def test_exploit_chains_with_compose_tags(tmp_path, db_ports, web_ports, found):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:16\n"
+        "    environment:\n"
+        "      POSTGRES_PASSWORD: example-only\n"
+        f"    ports: {db_ports}\n"
+        "  web:\n"
+        "    image: nginx:1.27\n"
+        f"    ports: {web_ports}\n"
+    )
+    chain_ids = {
+        c["chain_id"] for c in chains.detect(cli._load_compose_topology(str(compose)))
+    }
+    assert ("chain-exposed-credentialed-datastore" in chain_ids) is found
+
+
+def test_override_tag_keeps_value_types(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  web:\n"
+        "    x-number: !override 5\n"
+        "    x-text: !override '5'\n"
+        "    x-boolean: !override true\n"
+        "    x-list: !override [5, '5']\n"
+        "    x-map: !override {a: 5}\n"
+    )
+    topology = cli._load_compose_topology(str(compose))
+    assert topology == {"services": {"web": {
+        "x-number": 5,
+        "x-text": "5",
+        "x-boolean": True,
+        "x-list": [5, "5"],
+        "x-map": {"a": 5},
+    }}}
+    # 1 == True, so equality alone would accept a number here.
+    assert topology["services"]["web"]["x-boolean"] is True
+
+
 @pytest.mark.parametrize("entry, is_secret", [
     ('MYSQL_RANDOM_ROOT_PASSWORD: "yes"', False),
     ('MARIADB_RANDOM_ROOT_PASSWORD: "1"', False),
