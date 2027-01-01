@@ -1,5 +1,1 @@
-{
-  "examples/compose/docker-compose-insecure.yml": {
-    "-chain:'db' is internet-facing and can reach 'web' with a committed credential": "After #492, network_mode: host no longer puts web on the implicit Compose network shared by db."
-  }
-}
+{}
