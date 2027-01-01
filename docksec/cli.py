@@ -1135,6 +1135,7 @@ def _main_impl(audit_state: _AuditState) -> int:
     ai_ok = None  # None = AI not run, True = success, False = failed
     ai_file_content = None
     ai_file_type = None
+    ai_redaction_failed = False
     if run_ai:
         from pathlib import Path
 
@@ -1156,6 +1157,7 @@ def _main_impl(audit_state: _AuditState) -> int:
         redacted_count = 0
         if not args.no_redact:
             from docksec.redact import (
+                ComposeVolumeRedactionError,
                 redact_compose_volume_content,
                 redact_content,
             )
@@ -1163,14 +1165,23 @@ def _main_impl(audit_state: _AuditState) -> int:
             ai_file_content, redacted_count = redact_content(ai_file_content)
 
             if run_compose_analysis:
-                ai_file_content, volume_count = redact_compose_volume_content(
-                    ai_file_content
-                )
-                redacted_count += volume_count
+                try:
+                    ai_file_content, volume_count = redact_compose_volume_content(
+                        ai_file_content
+                    )
+                    redacted_count += volume_count
+                except ComposeVolumeRedactionError as exc:
+                    ai_redaction_failed = True
+                    ai_ok = False
+                    audit_state.set_error("AI analysis failed")
+                    output.warn(
+                        f"AI analysis skipped because Compose volume redaction "
+                        f"failed: {exc}"
+                    )
 
         if redacted_count:
             output.info(
-                f"Masked {redacted_count} sensitive value(s) before AI analysis "
+                f"Masked {redacted_count} secret-looking value(s) before AI analysis "
                 "(--no-redact to disable)"
             )
 
@@ -1398,20 +1409,42 @@ def _main_impl(audit_state: _AuditState) -> int:
                 if detected:
                     results["exploit_chains"] = chains_mod.to_ai_shape(detected)
 
+            # Keep scanner topology unchanged; only pass a sanitized copy to AI.
+            ai_compose_data = compose_data
+            if (
+                run_ai
+                and not args.no_redact
+                and not ai_redaction_failed
+                and compose_data is not None
+            ):
+                from docksec.redact import (
+                    ComposeVolumeRedactionError,
+                    redact_compose_topology,
+                )
+
+                try:
+                    ai_compose_data = redact_compose_topology(compose_data)
+                except ComposeVolumeRedactionError as exc:
+                    ai_redaction_failed = True
+                    ai_ok = False
+                    audit_state.set_error("AI analysis failed")
+                    output.warn(
+                        f"AI analysis skipped because Compose topology "
+                        f"redaction failed: {exc}"
+                    )
+
             # AI correlation pass. Runs here, after suppressions, disabled
             # rules, EPSS tiering and scoring, so the model reasons over exactly
             # the finding set the user will see - not a raw dump, and not
             # findings the team has already waived.
-            if run_ai and ai_file_content:
+            if run_ai and ai_file_content and not ai_redaction_failed:
                 output.section("AI correlation and triage")
                 ai_findings, ai_ok = _run_ai_correlation(
                     output,
                     ai_file_content,
                     ai_file_type,
                     results,
-                    compose_data,
-                    redact=not args.no_redact,
-                    file_content_redacted=not args.no_redact,
+                    ai_compose_data,
                 )
                 if ai_ok is False:
                     audit_state.set_error("AI analysis failed")
@@ -1833,8 +1866,6 @@ def _run_ai_correlation(
     file_type,
     results,
     compose_data=None,
-    redact=True,
-    file_content_redacted=False,
 ):
     """Run the AI correlation pass over the scan output.
 
@@ -1858,8 +1889,6 @@ def _run_ai_correlation(
             file_type,
             results=results,
             compose_data=compose_data,
-            redact=redact,
-            file_content_redacted=file_content_redacted,
         )
         messages = ai_analysis.build_messages(context)
 

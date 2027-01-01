@@ -731,7 +731,7 @@ def test_preserves_ordinary_compose_volume_sources():
     assert redacted == content
 
 
-def test_preserves_windows_compose_volume_path():
+def test_redacts_windows_compose_volume_path():
     content = (
         "services:\n"
         "  web:\n"
@@ -741,8 +741,8 @@ def test_preserves_windows_compose_volume_path():
 
     redacted, count = redact_compose_volume_content(content)
 
-    assert count == 0
-    assert redacted == content
+    assert count == 1
+    assert f"{REDACTED}:/app:ro" in redacted
 
 
 def test_redacts_non_string_volume_source_and_preserves_metadata():
@@ -804,8 +804,12 @@ def test_redacts_long_syntax_source_without_losing_metadata():
         "/home/alice/.ssh/id_ed25519",
         "/home/alice/secretkeys",
         "/home/alice/tls",
+        "/home/alice/prod",
+        "/srv/vault",
+        "/var/lib/postgresql/data",
         r"C:\\Users\\alice\\.ssh\\id_rsa",
         "C:/Users/alice/.aws",
+        "C:/data",
     ],
 )
 def test_redacts_sensitive_compose_volume_paths(source):
@@ -821,10 +825,8 @@ def test_redacts_sensitive_compose_volume_paths(source):
     "source",
     [
         "./data",
-        "/var/lib/postgresql/data",
+        "../data",
         "postgres_data",
-        "C:/data",
-        r"C:\\data",
     ],
 )
 def test_preserves_ordinary_compose_volume_paths(source):
@@ -857,10 +859,10 @@ def test_redacts_sensitive_windows_compose_volume_entries(entry):
         "C:/data:/app:ro",
     ],
 )
-def test_preserves_ordinary_windows_compose_volume_entries(entry):
+def test_redacts_absolute_windows_compose_volume_entries(entry):
     from docksec.redact import redact_compose_volume_entry
 
-    assert redact_compose_volume_entry(entry) == entry
+    assert redact_compose_volume_entry(entry) == f"{REDACTED}:/app:ro"
 
 
 def test_redacts_flow_style_service_volumes():
@@ -923,29 +925,27 @@ def test_compose_volume_redaction_fails_closed_on_invalid_yaml():
       - "/home/alice/.ssh/id_rsa:/run/keys:ro
 """
 
-    redacted, count = redact_compose_volume_content(content)
+    from docksec.redact import ComposeVolumeRedactionError
 
-    assert redacted == REDACTED
-    assert count == 1
-    assert "/home/alice/.ssh/id_rsa" not in redacted
+    with pytest.raises(ComposeVolumeRedactionError):
+        redact_compose_volume_content(content)
 
 
-def test_compose_volume_redaction_fails_closed_on_multiple_documents():
+def test_compose_volume_redaction_rejects_multiple_documents():
+    from docksec.redact import ComposeVolumeRedactionError
+
     content = """services:
   app:
     volumes:
-      - /home/alice/.ssh:/run/keys:ro
+      - /srv/vault:/data
 ---
 services:
   db:
     image: postgres
 """
 
-    redacted, count = redact_compose_volume_content(content)
-
-    assert redacted == REDACTED
-    assert count == 1
-    assert "/home/alice/.ssh" not in redacted
+    with pytest.raises(ComposeVolumeRedactionError):
+        redact_compose_volume_content(content)
 
 
 @pytest.mark.parametrize(
@@ -953,31 +953,47 @@ services:
     [
         "${HOME}/.ssh",
         "${HOME}/.aws/credentials",
-        "~/.ssh/id_rsa",
-        "secrets/prod",
-        "config/private/key.pem",
+        "${X:-/home/alice/.ssh}",
+        "${X-/srv/vault}",
+        "${X:-relative/secrets}",
     ],
 )
-def test_redacts_variable_prefixed_and_relative_sensitive_volume_sources(source):
+def test_redacts_interpolated_compose_volume_sources(source):
     from docksec.redact import redact_volume_source
 
     assert redact_volume_source(source) == (REDACTED, 1)
 
 
-@pytest.mark.parametrize(
-    "entry",
-    [
-        "${HOME}/.ssh:/run/keys:ro",
-        "${X:-/home/alice/.ssh}:/run/keys:ro",
-        "${X:-/a}:/data:ro",
-    ],
-)
-def test_compose_volume_entry_handles_variable_defaults(entry):
-    from docksec.redact import redact_compose_volume_entry
+def test_redacts_anchored_compose_volume_mapping():
+    content = """services:
+  app:
+    volumes:
+      - &private_mount
+        type: bind
+        source: /srv/vault
+        target: /data
+      - *private_mount
+"""
 
-    result = redact_compose_volume_entry(entry)
+    redacted, count = redact_compose_volume_content(content)
 
-    if ".ssh" in entry:
-        assert result == f"{REDACTED}:/run/keys:ro"
-    else:
-        assert result == entry
+    assert count == 1
+    assert "/srv/vault" not in redacted
+    assert f'source: "{REDACTED}"' in redacted
+    assert "target: /data" in redacted
+
+
+def test_redacts_compose_volume_in_merged_service_mapping():
+    content = """x-service: &service
+  volumes:
+    - /srv/vault:/data
+services:
+  app:
+    <<: *service
+"""
+
+    redacted, count = redact_compose_volume_content(content)
+
+    assert count == 1
+    assert "/srv/vault" not in redacted
+    assert f"{REDACTED}:/data" in redacted

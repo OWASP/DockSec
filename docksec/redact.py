@@ -12,6 +12,7 @@ values and full-fidelity analysis is preferred).
 """
 
 import re
+from copy import deepcopy
 from typing import List, Tuple
 
 REDACTED = "[REDACTED-BY-DOCKSEC]"
@@ -491,8 +492,29 @@ def has_url_password(value: str) -> bool:
 
 
 
+_SENSITIVE_WORDS = frozenset({
+    "secret", "secrets", "private", "credential", "credentials",
+    "password", "passwords", "passwd", "key", "keys", "cert", "certs",
+    "certificate", "certificates", "ssh", "aws", "kube", "gnupg", "tls",
+})
+_SENSITIVE_NAMES = frozenset({
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "secretkeys", "privatekeys",
+})
+
+
+class ComposeVolumeRedactionError(ValueError):
+    """Raised when Compose volume content cannot be safely redacted."""
+
+
+def _is_sensitive_segment(segment: str) -> bool:
+    name = segment.lower().lstrip(".")
+    return name in _SENSITIVE_NAMES or not _SENSITIVE_WORDS.isdisjoint(
+        re.split(r"[-_]", name)
+    )
+
+
 def redact_volume_source(source: str) -> Tuple[str, int]:
-    """Mask Compose volume sources that clearly identify sensitive paths."""
+    """Mask a volume source if it is a path that looks sensitive."""
     if not isinstance(source, str):
         return source, 0
 
@@ -500,250 +522,182 @@ def redact_volume_source(source: str) -> Tuple[str, int]:
     if not value or _is_placeholder(value) or REDACTED in value:
         return source, 0
 
-    normalized = value.replace("\\", "/")
-
-    def interpolation_path(match):
-        expression = match.group(1)
-        if ":-" in expression:
-            return expression.split(":-", 1)[1]
-        if "-" in expression:
-            return expression.split("-", 1)[1]
-        return ""
-
-    path_value = re.sub(r"\$\{([^}]*)\}", interpolation_path, normalized)
-
-    is_windows_path = bool(re.match(r"^[A-Za-z]:/", normalized))
-    is_path = (
-        path_value.startswith(("/", "./", "../", "~/", "//", "~"))
-        or is_windows_path
-        or "/" in path_value
+    # Judge ${VAR:-default} by its default value.
+    path = re.sub(
+        r"\$\{[^}:-]*(?::?-([^}]*))?[^}]*\}",
+        lambda match: match[1] or "",
+        value.replace("\\", "/"),
     )
-    if not is_path:
+
+    # Anything without a slash or "~" is a named volume.
+    if "/" not in path and not path.startswith("~"):
         return source, 0
 
-    sensitive_segments = {
-        "secret", "secrets", "private", "credential", "credentials",
-        "password", "passwords", "passwd", "key", "keys", "cert",
-        "certs", "certificate", "certificates", "ssh", "aws", "kube",
-        "gnupg", "tls",
-    }
-    sensitive_names = {
-        "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-        "secretkeys", "privatekeys",
-    }
-
-    segments = [
-        segment.lower().lstrip(".")
-        for segment in path_value.split("/")
-        if segment
-    ]
-
-    if any(
-        segment in sensitive_names
-        or any(
-            word in sensitive_segments
-            for word in re.split(r"[-_]", segment)
-            if word
-        )
-        for segment in segments
-    ):
+    # Absolute host paths reveal usernames and directory layout.
+    if path.startswith(("/", "~")) or re.match(r"[A-Za-z]:/", path):
         return REDACTED, 1
 
+    if any(_is_sensitive_segment(part) for part in path.split("/") if part):
+        return REDACTED, 1
     return source, 0
 
 
 def _split_compose_volume_entry(value: str):
-    """Split short volume syntax without splitting interpolation defaults."""
-    separators = []
-    index = 0
+    """Split "source:target[:mode]", ignoring colons in ${...} and C:\\ paths."""
+    match = re.match(
+        r"((?:[A-Za-z]:(?=[\\/]))?(?:\$\{[^}]*\}|[^:$]|\$(?!\{))+)(:.+)",
+        value,
+    )
+    return match.groups() if match else None
 
-    while index < len(value):
-        if value.startswith("${", index):
-            closing = value.find("}", index + 2)
-            if closing == -1:
-                return None
-            index = closing + 1
-            continue
 
-        if value[index] == ":":
-            if (
-                index == 1
-                and value[0].isalpha()
-                and index + 1 < len(value)
-                and value[index + 1] in ("/", "\\")
-            ):
-                index += 1
-                continue
-            separators.append(index)
+def _redact_short_entry(entry: str) -> str:
+    parts = _split_compose_volume_entry(entry)
+    if not parts:
+        return entry
 
-        index += 1
+    source, rest = parts
+    redacted, count = redact_volume_source(source)
+    return redacted + rest if count else entry
 
-    if not separators:
-        return None
 
-    first = separators[0]
-    second = separators[1] if len(separators) > 1 else None
-
-    source = value[:first]
-    target = value[first + 1:second] if second is not None else value[first + 1:]
-    mode = value[second + 1:] if second is not None else None
-
-    if not source or not target:
-        return None
-
-    return source, target, mode
+def _redact_path_field(mapping: dict, key: str) -> None:
+    if key in mapping:
+        value = mapping[key]
+        mapping[key] = (
+            redact_volume_source(value)[0] if isinstance(value, str) else REDACTED
+        )
 
 
 def redact_compose_volume_entry(entry):
     """Return a sanitized copy of a Compose volume entry."""
-    if isinstance(entry, dict):
-        sanitized = dict(entry)
+    if isinstance(entry, str):
+        return _redact_short_entry(entry)
+    if not isinstance(entry, dict):
+        raise ComposeVolumeRedactionError(
+            "Expected a Compose volume entry to be a string or mapping."
+        )
 
-        # These fields can contain host filesystem paths.
-        for field in ("source", "subpath"):
-            if field not in sanitized:
-                continue
+    sanitized = deepcopy(entry)
+    _redact_path_field(sanitized, "source")
+    _redact_path_field(sanitized, "subpath")
+    for parent, key in (("volume", "subpath"), ("driver_opts", "device")):
+        if parent not in sanitized:
+            continue
+        if not isinstance(sanitized[parent], dict):
+            raise ComposeVolumeRedactionError(
+                f"Expected Compose volume {parent} to be a mapping."
+            )
+        _redact_path_field(sanitized[parent], key)
+    return sanitized
 
-            value = sanitized[field]
-            if not isinstance(value, str):
-                sanitized[field] = REDACTED
-                continue
 
-            sanitized[field], _ = redact_volume_source(value)
+def redact_compose_topology(compose_data):
+    """Return a sanitized copy of the Compose topology for AI context."""
+    services = compose_data.get("services") if isinstance(compose_data, dict) else None
+    if not isinstance(services, dict):
+        raise ComposeVolumeRedactionError("Expected a Compose services mapping.")
 
-        driver_opts = sanitized.get("driver_opts")
-        if isinstance(driver_opts, dict) and "device" in driver_opts:
-            sanitized_opts = dict(driver_opts)
-            device = sanitized_opts["device"]
+    sanitized = deepcopy(compose_data)
+    for service in sanitized["services"].values():
+        if not isinstance(service, dict):
+            raise ComposeVolumeRedactionError("Expected each service to be a mapping.")
 
-            if not isinstance(device, str):
-                sanitized_opts["device"] = REDACTED
-            else:
-                sanitized_opts["device"], _ = redact_volume_source(device)
+        volumes = service.get("volumes")
+        if volumes is None:
+            continue
+        if not isinstance(volumes, list):
+            raise ComposeVolumeRedactionError("Expected service volumes to be a list.")
 
-            sanitized["driver_opts"] = sanitized_opts
-
-        return sanitized
-
-    if not isinstance(entry, str):
-        return entry
-
-    parts = _split_compose_volume_entry(entry)
-    if parts is None:
-        return entry
-
-    source, target, mode = parts
-    redacted_source, count = redact_volume_source(source)
-    if not count:
-        return entry
-
-    result = f"{redacted_source}:{target}"
-    if mode is not None:
-        result += f":{mode}"
-    return result
+        service["volumes"] = [redact_compose_volume_entry(v) for v in volumes]
+    return sanitized
 
 
 def redact_compose_volume_content(content: str) -> Tuple[str, int]:
-    """Redact Compose volume sources without rewriting the original YAML."""
+    """Mask sensitive volume paths in Compose text, leaving the rest untouched."""
     from ruamel.yaml import YAML
     from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
-    def mapping_value(node, key):
-        if not isinstance(node, MappingNode):
-            return None
-        for key_node, value_node in node.value:
-            if isinstance(key_node, ScalarNode) and key_node.value == key:
-                return value_node
+    try:
+        documents = list(YAML().compose_all(content))
+    except Exception as exc:
+        raise ComposeVolumeRedactionError("Could not parse Compose YAML.") from exc
+
+    if len(documents) != 1 or not isinstance(documents[0], MappingNode):
+        raise ComposeVolumeRedactionError("Expected a single Compose mapping.")
+
+    def child(node, name):
+        if isinstance(node, MappingNode):
+            for key, value in node.value:
+                if key.value == name:
+                    return value
         return None
 
-    def quoted_replacement(original, sanitized):
-        if original.startswith('"') and original.endswith('"'):
-            return '"' + sanitized + '"'
-        if original.startswith("'") and original.endswith("'"):
-            return "'" + sanitized.replace("'", "''") + "'"
-        return sanitized
+    # Keyed by position, so an anchored value is only replaced once.
+    replacements = {}
 
-    yaml = YAML()
+    def redact(node, sanitize):
+        if node is None:
+            return
+        if not isinstance(node, ScalarNode):
+            raise ComposeVolumeRedactionError("Expected a volume path to be a string.")
 
-    try:
-        documents = list(yaml.compose_all(content))
-    except Exception:
-        return REDACTED, 1
+        sanitized = sanitize(node.value)
+        if sanitized == node.value:
+            return
 
-    # Compose input must be one parseable YAML document.
-    if len(documents) != 1:
-        return REDACTED, 1
+        start = node.start_mark.index
+        raw = content[start:node.end_mark.index].rstrip()
+        quote = raw[0] if raw[0] in "\"'" else '"'
+        replacements[start] = (start + len(raw), f"{quote}{sanitized}{quote}")
 
-    document = documents[0]
-    services = mapping_value(document, "services")
+    def redact_path(value):
+        return redact_volume_source(value)[0]
 
-    if not isinstance(services, MappingNode):
-        return REDACTED, 1
+    def redact_volumes(volumes):
+        # A list is a service's volumes; a mapping defines named volumes.
+        if isinstance(volumes, SequenceNode):
+            for entry in volumes.value:
+                if isinstance(entry, MappingNode):
+                    redact(child(entry, "source"), redact_path)
+                    redact(child(child(entry, "volume"), "subpath"), redact_path)
+                else:
+                    redact(entry, _redact_short_entry)
+        elif isinstance(volumes, MappingNode):
+            for _, volume in volumes.value:
+                redact(child(child(volume, "driver_opts"), "device"), redact_path)
 
-    replacements = []
-    count = 0
-
-    for _, service in services.value:
-        volumes = mapping_value(service, "volumes")
-
-        if volumes is None:
+    # Visit every node so x- blocks, anchors and merge keys are covered.
+    seen = set()
+    pending = [documents[0]]
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
             continue
+        seen.add(id(node))
 
-        if not isinstance(volumes, SequenceNode):
-            return REDACTED, 1
+        if isinstance(node, MappingNode):
+            redact_volumes(child(node, "volumes"))
+            pending.extend(value for _, value in node.value)
+        elif isinstance(node, SequenceNode):
+            pending.extend(node.value)
 
-        for entry in volumes.value:
-            if isinstance(entry, ScalarNode):
-                sanitized = redact_compose_volume_entry(entry.value)
+    services = child(documents[0], "services")
+    if not isinstance(services, MappingNode):
+        raise ComposeVolumeRedactionError("Expected a Compose services mapping.")
+    for _, service in services.value:
+        volumes = child(service, "volumes")
+        if volumes is not None and not isinstance(volumes, SequenceNode):
+            raise ComposeVolumeRedactionError("Expected service volumes to be a list.")
 
-                if sanitized == entry.value:
-                    continue
+    # Replace from the end so earlier positions stay valid.
+    for start in sorted(replacements, reverse=True):
+        end, text = replacements[start]
+        content = content[:start] + text + content[end:]
 
-                raw = content[entry.start_mark.index:entry.end_mark.index]
-                replacement_text = quoted_replacement(raw, sanitized)
+    return content, len(replacements)
 
-                replacements.append((
-                    entry.start_mark.index,
-                    entry.end_mark.index,
-                    replacement_text,
-                ))
-                count += 1
 
-            elif isinstance(entry, MappingNode):
-                source = mapping_value(entry, "source")
-
-                if source is None:
-                    continue
-
-                if not isinstance(source, ScalarNode):
-                    return REDACTED, 1
-
-                if not isinstance(source.value, str):
-                    continue
-
-                sanitized, changed = redact_volume_source(source.value)
-
-                if changed:
-                    raw = content[source.start_mark.index:source.end_mark.index]
-                    replacement_text = quoted_replacement(raw, sanitized)
-
-                    replacements.append((
-                        source.start_mark.index,
-                        source.end_mark.index,
-                        replacement_text,
-                    ))
-                    count += changed
-
-    if not count:
-        return content, 0
-
-    # Apply replacements from right to left so earlier offsets remain valid.
-    for start, end, replacement_text in sorted(
-        replacements, reverse=True
-    ):
-        content = content[:start] + replacement_text + content[end:]
-
-    return content, count
 def redact_content(content: str) -> Tuple[str, int]:
     """Mask secret-looking values in content. Returns (redacted_text, count)."""
     count = 0

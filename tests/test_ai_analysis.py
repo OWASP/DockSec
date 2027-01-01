@@ -124,6 +124,14 @@ class TestContextAssembly(unittest.TestCase):
             }
         }
 
+        from docksec.redact import (
+            redact_compose_volume_content,
+            redact_compose_topology,
+        )
+
+        compose_content, _ = redact_compose_volume_content(compose_content)
+        compose_data = redact_compose_topology(compose_data)
+
         context = ai_analysis.build_context(
             compose_content,
             "docker-compose file",
@@ -180,6 +188,10 @@ class TestContextAssembly(unittest.TestCase):
             }
         }
 
+        from docksec.redact import redact_compose_topology
+
+        compose_data = redact_compose_topology(compose_data)
+
         context = ai_analysis.build_context(
             "services: {}",
             "docker-compose file",
@@ -224,6 +236,14 @@ class TestContextAssembly(unittest.TestCase):
             }
         }
 
+        from docksec.redact import (
+            redact_compose_volume_content,
+            redact_compose_topology,
+        )
+
+        compose_content, _ = redact_compose_volume_content(compose_content)
+        compose_data = redact_compose_topology(compose_data)
+
         context = ai_analysis.build_context(
             compose_content,
             "docker-compose file",
@@ -235,17 +255,14 @@ class TestContextAssembly(unittest.TestCase):
         self.assertIn("/data", context)
         self.assertIn("read_only", context)
 
-    def test_compose_volume_redaction_can_be_disabled(self):
+    def test_build_context_does_not_redact_inputs(self):
         secret = "/home/alice/prod-keys"
         compose_content = (
-            "services:\n"
-            "  web:\n"
-            "    volumes:\n"
-            f'      - "{secret}:/run/secrets:ro"\n'
+            f"services:\\n  web:\\n    volumes:\\n      - {secret}:/data\\n"
         )
         compose_data = {
             "services": {
-                "web": {"volumes": [f"{secret}:/run/secrets:ro"]}
+                "web": {"volumes": [f"{secret}:/data"]}
             }
         }
 
@@ -254,7 +271,6 @@ class TestContextAssembly(unittest.TestCase):
             "docker-compose file",
             {"json_data": [], "scan_mode": "compose"},
             compose_data,
-            redact=False,
         )
 
         self.assertIn(secret, context)
