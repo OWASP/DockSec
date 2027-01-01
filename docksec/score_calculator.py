@@ -11,6 +11,7 @@ from typing import Dict, Optional
 from docksec.dockerfile import final_user
 from docksec.enums import Severity
 from docksec.provenance import DockerfileError, _instructions, find_base_images
+from docksec.redact import is_secret_env_key
 from docksec.utils import get_custom_logger
 
 # Initialize logger
@@ -47,6 +48,10 @@ logger = get_custom_logger(__name__)
 #      was checked, so a failed image scan no longer scores 100
 #  13: the ADD check reads whole instructions, so a continuation or heredoc
 #      line that starts with "add" no longer costs 5 points
+#  14: credential-looking ENV names match as segments (MAX_TOKENS is not a
+#      secret); concatenated and plural credential names still match; every
+#      key=value pair on a multi-key or continued ENV line is inspected,
+#      including quoted keys and whitespace around '='
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -54,7 +59,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 13
+SCORE_VERSION = 14
 
 
 class SecurityScoreCalculator:
@@ -333,6 +338,18 @@ class SecurityScoreCalculator:
 
     _SENSITIVE_PORTS = frozenset({'22', '23', '3306', '5432', '27017', '6379', '9200'})
     _MAX_EXPANDED_PORT_RANGE = 1024
+    _ENV_INSTRUCTION = re.compile(r"^\s*ENV\s+(.*)$", re.IGNORECASE)
+    # Quoted or bare key, optional whitespace around '=', quoted or non-empty
+    # unquoted value. Covers ENV "DB_PASSWORD"=x and ENV DB_PASSWORD =x.
+    _ENV_ASSIGN = re.compile(
+        r'["\']?([A-Za-z_][A-Za-z0-9_.-]*)["\']?\s*=\s*'
+        r'("(?:\\.|[^"\\])*"|\'[^\']*\'|[^\s]+)'
+    )
+    # Old line-regex shape: an identifier, then '=' or space, then a value.
+    # Used only when _ENV_ASSIGN and space-form parsing find no keys.
+    _ENV_FALLBACK = re.compile(
+        r'["\']?([A-Za-z_][A-Za-z0-9_.-]*)["\']?\s*[=\s]\s*\S+'
+    )
 
     @classmethod
     def _exposed_ports(cls, dockerfile_content: str) -> set[str]:
@@ -391,16 +408,69 @@ class SecurityScoreCalculator:
         return ports
 
     @staticmethod
-    def _has_exposed_credentials(dockerfile_content: str) -> bool:
-        """Check whether the Dockerfile sets a credential-looking ENV var."""
+    def _dockerfile_logical_lines(dockerfile_content: str) -> list[str]:
+        """Join backslash-continued Dockerfile lines into logical instructions."""
+        logical_lines: list[str] = []
+        current = ""
+        for raw_line in dockerfile_content.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped.endswith("\\"):
+                current += stripped[:-1].rstrip() + " "
+                continue
+            logical_lines.append(current + stripped)
+            current = ""
+        if current:
+            logical_lines.append(current.rstrip())
+        return logical_lines
+
+    @classmethod
+    def _env_assigned_keys(cls, rest: str) -> list[str]:
+        """Keys on one ENV remainder that have a value.
+
+        Equals-form pairs are always collected, including quoted keys and
+        whitespace around ``=``. Space-form ``KEY value`` is used when the
+        first token is not already ``key=value``. If that still yields
+        nothing, fall back to the previous line-regex shape so unusual
+        quoting or spacing cannot skip the credential check.
+        """
+        keys: list[str] = []
+        for assign in cls._ENV_ASSIGN.finditer(rest):
+            if assign.group(2):
+                keys.append(assign.group(1))
+        first = rest.split(None, 1)[0]
+        if "=" not in first.strip("\"'"):
+            parts = rest.split(None, 1)
+            if len(parts) == 2 and parts[1].strip():
+                keys.append(parts[0].strip("\"'"))
+        if keys:
+            return keys
+        return [match.group(1) for match in cls._ENV_FALLBACK.finditer(rest)]
+
+    @classmethod
+    def _has_exposed_credentials(cls, dockerfile_content: str) -> bool:
+        """Check whether the Dockerfile sets a credential-looking ENV var.
+
+        Every ``key=value`` pair on an ``ENV`` instruction is inspected,
+        including multi-key lines (``ENV A=1 DB_PASSWORD=hunter2``),
+        backslash-continued lines, quoted keys (``ENV "DB_PASSWORD"=x``),
+        and whitespace around ``=`` (``ENV DB_PASSWORD =x``). Space-form
+        ``ENV KEY value`` is also handled. Quantity knobs such as
+        ``MAX_TOKENS`` are excluded by :func:`is_secret_env_key`.
+        """
         if not dockerfile_content:
             return False
-        credential_pattern = re.compile(
-            r'^\s*ENV\s+\S*(?:PASSWORD|SECRET|API_KEY|TOKEN|PASSWD|PRIVATE_KEY|AUTH_KEY|ACCESS_KEY)\S*'
-            r'\s*[=\s]\s*\S+',
-            re.MULTILINE | re.IGNORECASE,
-        )
-        return bool(credential_pattern.search(dockerfile_content))
+        for line in cls._dockerfile_logical_lines(dockerfile_content):
+            match = cls._ENV_INSTRUCTION.match(line)
+            if not match:
+                continue
+            rest = match.group(1).strip()
+            if not rest:
+                continue
+            if any(is_secret_env_key(key) for key in cls._env_assigned_keys(rest)):
+                return True
+        return False
 
     @staticmethod
     def _runs_as_root(dockerfile_content: str) -> bool:

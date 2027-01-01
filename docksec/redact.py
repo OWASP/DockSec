@@ -16,7 +16,10 @@ from typing import List, Tuple
 
 REDACTED = "[REDACTED-BY-DOCKSEC]"
 
-# Key names that suggest the assigned value is a secret.
+# Key names that suggest the assigned value is a secret. Used fail-closed by
+# redaction through is_redactable_env_key (substring match). Detection uses
+# is_secret_env_key, which matches whole segments so quantity knobs such as
+# MAX_TOKENS are not credentials.
 _SECRET_KEY = re.compile(
     r"(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
     r"private[_-]?key|credential|auth|"
@@ -24,6 +27,237 @@ _SECRET_KEY = re.compile(
     r"(?<![a-z])pass(?:phrase|code)?(?![a-z]))",
     re.IGNORECASE,
 )
+
+# Roots that mark a credential. Matched as a whole segment after splitting on
+# _ and -, and as a prefix or suffix of a segment so concatenated names like
+# GITHUBTOKEN and DBPASSWORD still match.
+_SECRET_ROOTS = (
+    "password", "passwd", "pwd",
+    "secret",
+    "token",
+    "apikey",
+    "credential",
+    "auth",
+)
+
+_SECRET_PLURALS = frozenset({
+    "passwords", "passwds", "pwds",
+    "secrets",
+    "credentials",
+})
+
+_SECRET_SEGMENT_PAIRS = frozenset({
+    ("api", "key"), ("api", "keys"),
+    ("access", "key"), ("access", "keys"),
+    ("private", "key"), ("private", "keys"),
+    ("auth", "key"), ("auth", "keys"),
+    ("tokenizer", "key"), ("tokenizer", "keys"),
+})
+
+# Concatenated pair spellings (APIKEY, ACCESSKEYS) that do not split on _.
+_SECRET_CONCAT_PAIRS = frozenset({
+    "apikey", "apikeys",
+    "accesskey", "accesskeys",
+    "privatekey", "privatekeys",
+    "authkey", "authkeys",
+})
+
+# Common non-secret names that contain "auth" as a substring.
+_AUTHOR_WORDS = frozenset({"author", "authors"})
+
+# Exact names that are quantity knobs, TTL settings, or other known
+# non-credentials. Arbitrary prefixes are not accepted; only the documented
+# vendor prefixes in _NONSECRET_PREFIXES may be prepended. Generic prefixes
+# such as app, model, and llm are excluded so APP_TOKENS_PER_MINUTE,
+# MODEL_MAX_TOKENS and LLM_API_TOKEN still match as secrets.
+_NONSECRET_EXACT = frozenset({
+    "max_tokens", "min_tokens", "num_tokens", "n_tokens",
+    "token_limit", "token_count", "token_budget",
+    "tokens_per_second", "tokens_per_min", "tokens_per_minute",
+    "tokens_per_hour", "tokens_per_request",
+    "max_output_tokens", "max_input_tokens", "max_completion_tokens",
+    "max_new_tokens", "max_total_tokens",
+    "max_batch_prefill_tokens", "max_batch_total_tokens",
+    "min_output_tokens", "min_input_tokens",
+    "max_tokens_per_request", "max_tokens_per_minute", "max_tokens_per_second",
+    "context_tokens", "completion_tokens",
+    "input_tokens", "output_tokens", "total_tokens",
+    "tokenizers_parallelism",
+    "token_ttl", "access_token_ttl",
+    "access_token_expire_minutes", "access_token_expire_seconds",
+    "tokenizer_cache",
+    "postgres_host_auth_method",
+})
+
+_NONSECRET_PREFIXES = frozenset({
+    "openai", "anthropic", "azure", "huggingface", "hf",
+    "gpt", "claude", "gemini",
+})
+
+# Suffixes marking a variable that holds a path to a secret rather than the
+# secret itself. POSTGRES_PASSWORD_FILE=/run/secrets/db_password is the Docker
+# secrets pattern. Applied to detection only; redaction stays fail-closed.
+_SECRET_INDIRECTION_SUFFIXES = ("_file", "_path", "_filepath")
+
+# Switches of the official MySQL and MariaDB images. Their value is "yes" or "1":
+# it asks for a generated or expiring root password and is not one itself.
+PASSWORD_SWITCHES = frozenset({
+    "mysql_random_root_password",
+    "mariadb_random_root_password",
+    "mysql_onetime_password",
+})
+
+
+def _segments(key: str) -> list:
+    return [part for part in re.split(r"[_-]+", key) if part]
+
+
+def _segment_is_credential(part: str) -> bool:
+    """True when one name segment looks like a credential word."""
+    if part in _SECRET_PLURALS or part in _SECRET_CONCAT_PAIRS:
+        return True
+    for plural in _SECRET_PLURALS:
+        if len(part) > len(plural) and (
+            part.startswith(plural) or part.endswith(plural)
+        ):
+            return True
+    for root in _SECRET_ROOTS:
+        if root == "auth":
+            if part in _AUTHOR_WORDS:
+                continue
+            if part == "auth" or "oauth" in part:
+                return True
+            if part.startswith("auth") or part.endswith("auth"):
+                return True
+            continue
+        if root == "token":
+            if part.startswith("tokenizer") or part.startswith("tokenize"):
+                continue
+            if part in ("token", "tokens"):
+                return True
+            if (
+                part.startswith("token")
+                or part.endswith("token")
+                or part.endswith("tokens")
+            ):
+                return True
+            continue
+        if part == root:
+            return True
+        if len(part) > len(root) and (
+            part.startswith(root) or part.endswith(root)
+        ):
+            return True
+    return False
+
+
+def _pair_segments(parts: list) -> list:
+    """Segments for pair lookup, with trailing digits stripped.
+
+    ``API_KEY1`` is then the same pair as ``API_KEY``. A segment that is only
+    digits (``API_KEY_1``) is left unchanged so the ``(api, key)`` pair still
+    sits on adjacent segments.
+    """
+    return [re.sub(r"\d+$", "", part) or part for part in parts]
+
+
+def _has_secret_segment_pair(parts: list) -> bool:
+    """True when two adjacent segments form a known credential pair."""
+    normalized = _pair_segments(parts)
+    return any(pair in _SECRET_SEGMENT_PAIRS for pair in zip(normalized, normalized[1:]))
+
+
+def _has_credential_segment(key: str) -> bool:
+    parts = _segments(key)
+    if not parts:
+        return False
+    if _has_secret_segment_pair(parts):
+        return True
+    return any(_segment_is_credential(part) for part in parts)
+
+
+def _matches_token_knob_name(key_norm: str) -> bool:
+    """True when the name is an allowlisted knob, optionally with a known prefix.
+
+    Exact names and ``*_HOST_AUTH_METHOD`` match on their own. A prefix is
+    accepted only when it is in ``_NONSECRET_PREFIXES`` and the remainder is
+    an exact allowlisted name, so ``OPENAI_MAX_TOKENS`` is a knob while
+    ``APP_TOKENS_PER_MINUTE``, ``MODEL_MAX_TOKENS``, ``FOO_TOKENS_PER_BAR``
+    and ``PROMPT_TOKENS`` are not.
+    """
+    if key_norm in _NONSECRET_EXACT:
+        return True
+    if key_norm == "host_auth_method" or key_norm.endswith("_host_auth_method"):
+        return True
+    for name in _NONSECRET_EXACT:
+        suffix = "_" + name
+        if key_norm.endswith(suffix) and key_norm[:-len(suffix)] in _NONSECRET_PREFIXES:
+            return True
+    return False
+
+
+def _is_nonsecret_token_knob(key: str) -> bool:
+    """True for an allowlisted quantity knob or known non-credential name.
+
+    Exact allowlist hits are taken as written. A known prefix such as
+    ``OPENAI_MAX_TOKENS`` is a knob only when no other segment is a
+    credential word, so ``SECRET_MAX_TOKENS`` stays a secret.
+    """
+    key_norm = str(key).lower().replace("-", "_")
+    if key_norm in _NONSECRET_EXACT:
+        return True
+    if key_norm == "host_auth_method" or key_norm.endswith("_host_auth_method"):
+        return True
+    if not _matches_token_knob_name(key_norm):
+        return False
+    parts = _segments(key_norm)
+    if not parts:
+        return False
+    if _has_secret_segment_pair(parts):
+        return False
+    for part in parts:
+        if part in ("token", "tokens") or part.startswith("tokenizer"):
+            continue
+        if _segment_is_credential(part):
+            return False
+    return True
+
+
+def is_secret_env_key(key: str) -> bool:
+    """True when an environment variable name looks like it holds a secret.
+
+    Hints match as whole segments and as prefixes/suffixes of a segment, so
+    ``API_TOKEN``, ``GITHUBTOKEN`` and ``CREDENTIALS`` are secrets while
+    ``MAX_TOKENS`` and ``TOKENIZERS_PARALLELISM`` are not. ``OAUTH_CLIENT``
+    and ``BASICAUTH`` still match; ``AUTHOR`` and ``POSTGRES_HOST_AUTH_METHOD``
+    do not. Names ending in ``_FILE`` / ``_PATH`` hold a path to a secret,
+    not the secret, and are excluded from detection (redaction still masks
+    their values). Official-image switches such as
+    ``MYSQL_RANDOM_ROOT_PASSWORD`` are also excluded: their value is not a
+    password.
+    """
+    key_norm = str(key).lower().replace("-", "_")
+    if key_norm.endswith(_SECRET_INDIRECTION_SUFFIXES):
+        return False
+    if key_norm in PASSWORD_SWITCHES:
+        return False
+    if _is_nonsecret_token_knob(key):
+        return False
+    return _has_credential_segment(key_norm)
+
+
+def is_redactable_env_key(key: str) -> bool:
+    """Fail-closed: True when a value assigned to this key should be masked.
+
+    Broader than :func:`is_secret_env_key`: substring matching (the original
+    redaction regex) and no ``_FILE`` / ``_PATH`` exemption. Token-quantity
+    knobs such as ``MAX_TOKENS`` are still masked; they are excluded only
+    from scoring and finding detection. :func:`redact_content` uses this
+    check on every assignment path (Dockerfile ``ENV``/``ARG``, Compose
+    list items, and YAML mappings).
+    """
+    return _SECRET_KEY.search(str(key)) is not None
+
 
 # Values that look like secret material regardless of the key name.
 _SECRET_VALUE_PATTERNS = [
@@ -203,7 +437,7 @@ def _redact_arguments(content: str) -> Tuple[str, int]:
 
     def _sub_header(match: re.Match) -> str:
         header = _HEADER_VALUE.fullmatch(match.group("val"))
-        if not header or not _SECRET_KEY.search(header.group("key")):
+        if not header or not is_redactable_env_key(header.group("key")):
             return match.group(0)
         return match.group("lead") + _mask(header, header.group("end"))
 
@@ -270,14 +504,14 @@ def redact_content(content: str) -> Tuple[str, int]:
     def _sub_eq(match: re.Match) -> str:
         nonlocal count
         key, val = match.group("key"), match.group("val")
-        if _SECRET_KEY.search(key) and not _is_placeholder(val):
+        if is_redactable_env_key(key) and not _is_placeholder(val):
             count += 1
             return f"{key}={REDACTED}"
         return match.group(0)
 
     def _sub_env_space(match: re.Match) -> str:
         nonlocal count
-        if _SECRET_KEY.search(match.group("key")) and not _is_placeholder(match.group("val")):
+        if is_redactable_env_key(match.group("key")) and not _is_placeholder(match.group("val")):
             count += 1
             return f"{match.group('lead')}{REDACTED}"
         return match.group(0)
@@ -290,7 +524,7 @@ def redact_content(content: str) -> Tuple[str, int]:
         cm = _ASSIGN_COLON.match(line) if not m else None
         if (
             m
-            and _SECRET_KEY.search(m.group("key"))
+            and is_redactable_env_key(m.group("key"))
             and not _is_placeholder(m.group("item").split("=", 1)[1])
         ):
             count += 1
@@ -299,7 +533,7 @@ def redact_content(content: str) -> Tuple[str, int]:
             line = f"{m.group('lead')}{quote}{m.group('key')}={REDACTED}{quote}{comment}"
         elif (
             cm
-            and _SECRET_KEY.search(cm.group("key"))
+            and is_redactable_env_key(cm.group("key"))
             and not _is_placeholder(cm.group("val") or cm.group("rest"))
         ):
             count += 1

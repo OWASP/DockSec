@@ -8,6 +8,17 @@ An `environment` entry whose key names a credential carries a literal value, or 
 `environment` value embeds a literal password in a connection URL (such as
 `DATABASE_URL: postgres://user:hunter2@db/app` or `REDIS_URL: redis://:hunter2@cache:6379`).
 
+Credential names match as whole segments after splitting on `_` and `-`, including
+concatenated and plural forms (`GITHUBTOKEN`, `DBPASSWORD`, `CREDENTIALS`, `access-key`).
+Quantity knobs on an explicit allowlist are not flagged: `MAX_TOKENS`,
+`TOKENIZERS_PARALLELISM`, `TOKEN_BUDGET`, `MAX_NEW_TOKENS`, and similar names, plus
+documented vendor-prefixed knobs such as `OPENAI_MAX_TOKENS`. Generic prefixes such
+as `APP_`, `MODEL_` and `LLM_` do not exempt a name: `APP_TOKENS_PER_MINUTE`,
+`MODEL_MAX_TOKENS` and `LLM_API_TOKEN` still match, as do `SLACK_TOKENS`,
+`GITHUB_TOKENS`, `TOKENIZER_KEY`, and `PROMPT_TOKENS`. Names that hold a path to a
+secret (`POSTGRES_PASSWORD_FILE`, `API_KEY_PATH`) are not reported. Values of
+allowlisted knobs are still redacted before they reach a model.
+
 ## Example
 
 ```yaml

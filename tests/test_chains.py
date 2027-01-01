@@ -124,6 +124,58 @@ class TestExposedCredentialedDatastore(unittest.TestCase):
         }))
         self.assertEqual(found, [])
 
+    def test_max_tokens_is_not_a_credential(self):
+        """MAX_TOKENS contains TOKEN but is a model knob, not a secret (#427)."""
+        found = chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": ["5432:5432"],
+                "environment": {
+                    "MAX_TOKENS": "4096",
+                    "TOKENIZERS_PARALLELISM": "false",
+                    "POSTGRES_HOST_AUTH_METHOD": "scram-sha-256",
+                    "TOKEN_TTL": "3600",
+                    "ACCESS_TOKEN_EXPIRE_MINUTES": "30",
+                    "AUTHOR": "docksec",
+                    "TOKENIZER_CACHE": "/tmp/tok",
+                },
+            }
+        }))
+        chain_ids = [c["chain_id"] for c in found]
+        self.assertNotIn("chain-exposed-credentialed-datastore", chain_ids)
+
+    def test_concatenated_credential_name_is_a_credential(self):
+        """GITHUBTOKEN / DBPASSWORD still count as committed credentials."""
+        found = chains.detect(_stack({
+            "db": {
+                "image": "postgres:16",
+                "ports": ["5432:5432"],
+                "environment": {"DBPASSWORD": "hunter2"},
+            }
+        }))
+        self.assertTrue(found)
+        self.assertIn("chain-exposed-credentialed-datastore",
+                      [c["chain_id"] for c in found])
+
+    def test_plural_token_and_oauth_names_are_credentials(self):
+        """SLACK_TOKENS / OAUTH_CLIENT still count as committed credentials."""
+        for key in ("SLACK_TOKENS", "SOME_TOKENS", "GITHUB_TOKENS",
+                    "API_TOKENS", "TOKENIZER_KEY", "OAUTH_CLIENT",
+                    "BEARER_AUTH", "PROMPT_TOKENS", "FOO_TOKENS_PER_BAR"):
+            with self.subTest(key=key):
+                found = chains.detect(_stack({
+                    "db": {
+                        "image": "postgres:16",
+                        "ports": ["5432:5432"],
+                        "environment": {key: "abc"},
+                    }
+                }))
+                self.assertIn(
+                    "chain-exposed-credentialed-datastore",
+                    [c["chain_id"] for c in found],
+                    key,
+                )
+
     def test_list_style_environment_is_handled(self):
         found = chains.detect(_stack({
             "db": {

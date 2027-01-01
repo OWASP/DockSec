@@ -1,6 +1,12 @@
 import pytest
 
-from docksec.redact import REDACTED, has_url_password, redact_content
+from docksec.redact import (
+    REDACTED,
+    has_url_password,
+    is_redactable_env_key,
+    is_secret_env_key,
+    redact_content,
+)
 
 
 def test_redacts_dockerfile_env_equals():
@@ -433,3 +439,261 @@ def test_redacts_yaml_command_list_split_option_and_value(block, expected):
 )
 def test_leaves_yaml_command_list_non_secret_next_item_alone(block):
     assert redact_content(block) == (block, 0)
+
+
+def test_redacts_allowlisted_knob_on_compose_and_yaml_paths():
+    """MAX_TOKENS is not a finding, but every assignment path still masks it."""
+    assert is_redactable_env_key("MAX_TOKENS")
+    assert not is_secret_env_key("MAX_TOKENS")
+    cases = (
+        ("ENV MAX_TOKENS=4096\n", f"ENV MAX_TOKENS={REDACTED}\n"),
+        ("ENV MAX_TOKENS 4096\n", f"ENV MAX_TOKENS {REDACTED}\n"),
+        ("      - MAX_TOKENS=4096\n", f"      - MAX_TOKENS={REDACTED}\n"),
+        ('      - "MAX_TOKENS=4096"\n', f'      - "MAX_TOKENS={REDACTED}"\n'),
+        ("      MAX_TOKENS: 4096\n", f"      MAX_TOKENS: {REDACTED}\n"),
+        ('      "MAX_TOKENS": "4096"\n', f'      "MAX_TOKENS": {REDACTED}\n'),
+        ("      MAX_TOKENS: 4096 # cap\n", f"      MAX_TOKENS: {REDACTED} # cap\n"),
+    )
+    for content, expected in cases:
+        redacted, count = redact_content(content)
+        assert count == 1, content
+        assert "4096" not in redacted, content
+        assert redacted == expected, content
+
+
+def test_redacts_token_quantity_knobs_fail_closed():
+    """Redaction keeps the original substring regex; knobs are still masked."""
+    content = (
+        "ENV MAX_TOKENS=4096\n"
+        "ENV TOKENIZERS_PARALLELISM=false\n"
+        "      - TOKEN_LIMIT=8192\n"
+        "ENV TOKEN_COUNT=tokcount\n"
+        "ENV TOKENS_PER_MINUTE=tokrate\n"
+        "ENV SOME_TOKENS=sometoks\n"
+        "ENV SLACK_TOKENS=slack-secret-value\n"
+        "ENV TOKENIZER_KEY=tokkey\n"
+        "ENV TOKENIZER_CACHE=/tmp/tok-cache\n"
+        "ENV GITHUB_TOKENS=ghtoks\n"
+        "ENV OAUTH_CLIENT=oauth-secret\n"
+    )
+    redacted, count = redact_content(content)
+    assert count == 11
+    for secret in (
+        "4096",
+        "false",
+        "8192",
+        "tokcount",
+        "tokrate",
+        "sometoks",
+        "slack-secret-value",
+        "tokkey",
+        "/tmp/tok-cache",
+        "ghtoks",
+        "oauth-secret",
+    ):
+        assert secret not in redacted
+    assert f"MAX_TOKENS={REDACTED}" in redacted
+    assert f"SLACK_TOKENS={REDACTED}" in redacted
+    assert f"TOKENIZER_KEY={REDACTED}" in redacted
+    assert f"GITHUB_TOKENS={REDACTED}" in redacted
+    assert f"OAUTH_CLIENT={REDACTED}" in redacted
+
+
+def test_redacts_real_token_secrets():
+    content = (
+        "ENV API_TOKEN=abc\n"
+        "ENV AUTH_TOKEN=def\n"
+        "ENV ACCESS_TOKEN=ghi\n"
+        "ENV GITHUB_TOKEN=jkl\n"
+        "ENV SECRET_KEY=mno\n"
+        "ENV INPUT_TOKEN=pqr\n"
+        "ENV OUTPUT_TOKEN=stu\n"
+        "ENV CONTEXT_TOKEN=vwx\n"
+        "ENV N_TOKEN=yz1\n"
+        "ENV SESSION_TOKEN_SIZE=234\n"
+        "ENV TOKENIZER_API_SECRET=s3cr3t\n"
+        "ENV PROMPT_TOKENS=prompttok\n"
+        "ENV FOO_TOKENS_PER_BAR=foosecret\n"
+    )
+    redacted, count = redact_content(content)
+    assert count == 13
+    for secret in (
+        "abc", "def", "ghi", "jkl", "mno",
+        "pqr", "stu", "vwx", "yz1", "234", "s3cr3t",
+        "prompttok", "foosecret",
+    ):
+        assert secret not in redacted
+
+
+def test_redacts_concatenated_and_plural_secret_names():
+    """Whole-segment matching must not drop concatenated or plural names."""
+    content = (
+        "ENV DBPASSWORD=dbpw\n"
+        "ENV MYSQL_ROOTPASSWORD=rootpw\n"
+        "ENV GITHUBTOKEN=ght\n"
+        "ENV APITOKEN=atk\n"
+        "ENV CREDENTIALS=creds\n"
+        "ENV PASSWORDS=pwds\n"
+        "ENV SECRETS=secs\n"
+        "ENV AUTHORIZATION=authz\n"
+        "ENV ACCESS_KEYS=acks\n"
+        "ENV JWT_SECRETKEY=jwtk\n"
+    )
+    redacted, count = redact_content(content)
+    assert count == 10
+    for secret in (
+        "dbpw", "rootpw", "ght", "atk", "creds",
+        "pwds", "secs", "authz", "acks", "jwtk",
+    ):
+        assert secret not in redacted
+
+
+def test_redacts_file_indirection_values():
+    """Redaction stays fail-closed: *_FILE / *_PATH values are still masked."""
+    content = (
+        "ENV POSTGRES_PASSWORD_FILE=/run/secrets/db_password\n"
+        "ENV API_KEY_PATH=/run/secrets/api_key\n"
+    )
+    redacted, count = redact_content(content)
+    assert count == 2
+    assert "/run/secrets/db_password" not in redacted
+    assert "/run/secrets/api_key" not in redacted
+    assert not is_secret_env_key("POSTGRES_PASSWORD_FILE")
+    assert not is_secret_env_key("API_KEY_PATH")
+    assert is_redactable_env_key("POSTGRES_PASSWORD_FILE")
+    assert is_redactable_env_key("API_KEY_PATH")
+
+
+def test_detection_flags_concatenated_and_plural_names():
+    for key in (
+        "GITHUBTOKEN",
+        "DBPASSWORD",
+        "MYSQL_ROOTPASSWORD",
+        "SECRETS",
+        "PASSWORDS",
+        "CREDENTIALS",
+        "APITOKEN",
+        "AUTHORIZATION",
+        "ACCESS_KEYS",
+        "JWT_SECRETKEY",
+        "INPUT_TOKEN",
+        "OUTPUT_TOKEN",
+        "CONTEXT_TOKEN",
+        "N_TOKEN",
+        "SESSION_TOKEN_SIZE",
+        "TOKENIZER_API_SECRET",
+        "PROMPT_TOKENS",
+        "FOO_TOKENS_PER_BAR",
+        "FOO_MAX_TOKENS",
+    ):
+        assert is_secret_env_key(key), key
+
+
+def test_detection_skips_quantity_token_knobs():
+    for key in (
+        "MAX_TOKENS",
+        "MIN_TOKENS",
+        "NUM_TOKENS",
+        "TOKEN_LIMIT",
+        "TOKEN_COUNT",
+        "TOKEN_BUDGET",
+        "TOKENIZERS_PARALLELISM",
+        "MAX_OUTPUT_TOKENS",
+        "MAX_INPUT_TOKENS",
+        "MAX_COMPLETION_TOKENS",
+        "MAX_NEW_TOKENS",
+        "MAX_TOTAL_TOKENS",
+        "MAX_BATCH_PREFILL_TOKENS",
+        "MAX_BATCH_TOTAL_TOKENS",
+        "CONTEXT_TOKENS",
+        "TOKENS_PER_SECOND",
+        "TOKENS_PER_MINUTE",
+        "MAX_TOKENS_PER_REQUEST",
+        "OPENAI_MAX_TOKENS",
+    ):
+        assert not is_secret_env_key(key), key
+        assert is_redactable_env_key(key), key
+
+
+def test_detection_flags_generic_prefixed_token_names():
+    """app/model/llm prefixes must not hide a real credential (#430 review)."""
+    for key in (
+        "APP_TOKENS_PER_MINUTE",
+        "MODEL_MAX_TOKENS",
+        "LLM_API_TOKEN",
+        "LLM_MAX_TOKENS",
+        "APP_MAX_TOKENS",
+        "MODEL_TOKENS_PER_MINUTE",
+    ):
+        assert is_secret_env_key(key), key
+        assert is_redactable_env_key(key), key
+
+
+def test_detection_flags_plural_token_and_tokenizer_credentials():
+    """Plural-token and tokenizer names are real credentials, not knobs."""
+    for key in (
+        "SLACK_TOKENS",
+        "SOME_TOKENS",
+        "GITHUB_TOKENS",
+        "API_TOKENS",
+        "TOKENIZER_KEY",
+        "SECRET_TOKENS_PER_MINUTE",
+        "SECRET_MAX_TOKENS",
+    ):
+        assert is_secret_env_key(key), key
+        assert is_redactable_env_key(key), key
+
+
+def test_detection_flags_auth_substring_keys():
+    """OAUTH / BASICAUTH / AUTHORIZATION stay secrets; AUTHOR does not."""
+    for key in (
+        "OAUTH_CLIENT",
+        "OAUTH",
+        "BASICAUTH",
+        "BASIC_AUTH",
+        "BEARER_AUTH",
+        "CUSTOM_AUTH",
+        "AUTHORIZATION",
+        "OAUTH2_CLIENT",
+        "AUTH",
+        "access-key",
+        "private-key",
+        "API_KEY1",
+        "ACCESS_KEY1",
+        "PRIVATE_KEY2",
+        "API_KEY_1",
+        "TOKEN1",
+    ):
+        assert is_secret_env_key(key), key
+        assert is_redactable_env_key(key), key
+
+
+def test_detection_skips_nonsecret_auth_and_ttl_names():
+    for key in (
+        "AUTHOR",
+        "AUTHORS",
+        "TOKENIZER_CACHE",
+        "POSTGRES_HOST_AUTH_METHOD",
+        "TOKEN_TTL",
+        "ACCESS_TOKEN_EXPIRE_MINUTES",
+    ):
+        assert not is_secret_env_key(key), key
+        assert is_redactable_env_key(key), key
+
+
+def test_detection_skips_official_image_password_switches():
+    """MYSQL_RANDOM_ROOT_PASSWORD and siblings are switches, not passwords."""
+    for key in (
+        "MYSQL_RANDOM_ROOT_PASSWORD",
+        "MARIADB_RANDOM_ROOT_PASSWORD",
+        "MYSQL_ONETIME_PASSWORD",
+    ):
+        assert not is_secret_env_key(key), key
+        assert is_redactable_env_key(key), key
+    assert is_secret_env_key("MYSQL_ROOT_PASSWORD")
+    assert is_secret_env_key("MYSQL_ALLOW_EMPTY_PASSWORD")
+
+
+def test_underscore_only_name_is_not_a_secret():
+    assert not is_secret_env_key("___")
+    assert not is_redactable_env_key("___")

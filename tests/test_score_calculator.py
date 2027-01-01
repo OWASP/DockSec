@@ -652,7 +652,330 @@ class TestExposedPortsConfigScore(unittest.TestCase):
 
     def test_score_version_bumped(self):
         from docksec.score_calculator import SCORE_VERSION
-        self.assertGreaterEqual(SCORE_VERSION, 6)
+        self.assertGreaterEqual(SCORE_VERSION, 12)
+
+
+class TestNonSecretTokenEnv(unittest.TestCase):
+    """MAX_TOKENS and TOKENIZERS_PARALLELISM contain TOKEN but are not secrets.
+
+    Substring matching treated them like DB_PASSWORD and capped the score at 20.
+    """
+
+    def setUp(self):
+        from docksec.compose_scanner import ComposeScanner
+        self.calc = SecurityScoreCalculator(skip_llm=True)
+        self.scanner = ComposeScanner.__new__(ComposeScanner)
+
+    def test_quantity_and_tokenizer_names_are_not_secret_keys(self):
+        for key in (
+            "MAX_TOKENS",
+            "TOKENIZERS_PARALLELISM",
+            "MIN_TOKENS",
+            "TOKEN_LIMIT",
+            "TOKEN_BUDGET",
+            "NUM_TOKENS",
+            "MAX_OUTPUT_TOKENS",
+            "MAX_INPUT_TOKENS",
+            "MAX_COMPLETION_TOKENS",
+            "MAX_NEW_TOKENS",
+            "CONTEXT_TOKENS",
+            "TOKENS_PER_SECOND",
+            "MAX_TOKENS_PER_REQUEST",
+            "OPENAI_MAX_TOKENS",
+            "AUTHOR",
+            "AUTHORS",
+            "TOKENIZER_CACHE",
+            "POSTGRES_HOST_AUTH_METHOD",
+            "TOKEN_TTL",
+            "ACCESS_TOKEN_EXPIRE_MINUTES",
+        ):
+            with self.subTest(key=key):
+                self.assertFalse(self.scanner._is_secret_key(key))
+
+    def test_real_token_secret_keys_are_still_flagged(self):
+        for key in (
+            "API_TOKEN",
+            "API_TOKENS",
+            "AUTH_TOKEN",
+            "ACCESS_TOKEN",
+            "GITHUB_TOKEN",
+            "SECRET_KEY",
+            "DB_PASSWORD",
+            "INPUT_TOKEN",
+            "OUTPUT_TOKEN",
+            "CONTEXT_TOKEN",
+            "N_TOKEN",
+            "SESSION_TOKEN_SIZE",
+            "TOKENIZER_API_SECRET",
+            "GITHUBTOKEN",
+            "DBPASSWORD",
+            "SECRETS",
+            "PASSWORDS",
+            "CREDENTIALS",
+            "SLACK_TOKENS",
+            "SOME_TOKENS",
+            "GITHUB_TOKENS",
+            "TOKENIZER_KEY",
+            "OAUTH_CLIENT",
+            "BASICAUTH",
+            "BEARER_AUTH",
+            "CUSTOM_AUTH",
+            "access-key",
+            "private-key",
+            "PROMPT_TOKENS",
+            "FOO_TOKENS_PER_BAR",
+            "FOO_MAX_TOKENS",
+            "APP_TOKENS_PER_MINUTE",
+            "MODEL_MAX_TOKENS",
+            "LLM_API_TOKEN",
+            "LLM_MAX_TOKENS",
+        ):
+            with self.subTest(key=key):
+                self.assertTrue(self.scanner._is_secret_key(key))
+
+    def test_max_tokens_env_is_not_an_exposed_credential(self):
+        content = (
+            "FROM python:3.12-slim\n"
+            "ENV MAX_TOKENS=4096\n"
+            "ENV TOKENIZERS_PARALLELISM=false\n"
+        )
+        self.assertFalse(self.calc._has_exposed_credentials(content))
+
+    def test_real_secret_env_is_still_an_exposed_credential(self):
+        for line in (
+            "ENV DB_PASSWORD=hunter2",
+            "ENV API_TOKEN=abc",
+            "ENV AUTH_TOKEN=abc",
+            "ENV ACCESS_TOKEN=abc",
+            "ENV GITHUB_TOKEN=ghp_abc",
+            "ENV SECRET_KEY=s3cr3t",
+            "ENV GITHUBTOKEN=ghp_abc",
+            "ENV DBPASSWORD=hunter2",
+            "ENV SECRETS=abc",
+            "ENV PASSWORDS=abc",
+            "ENV CREDENTIALS=abc",
+            "ENV INPUT_TOKEN=abc",
+            "ENV TOKENIZER_API_SECRET=s3cr3t",
+            "ENV SLACK_TOKENS=abc",
+            "ENV SOME_TOKENS=abc",
+            "ENV GITHUB_TOKENS=abc",
+            "ENV API_TOKENS=abc",
+            "ENV TOKENIZER_KEY=abc",
+            "ENV OAUTH_CLIENT=abc",
+            "ENV BEARER_AUTH=abc",
+            "ENV PROMPT_TOKENS=abc",
+            "ENV FOO_TOKENS_PER_BAR=abc",
+            "env DB_PASSWORD=hunter2",
+            "ENV\tDB_PASSWORD=hunter2",
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(
+                    self.calc._has_exposed_credentials(f"FROM alpine\n{line}\n"),
+                    line,
+                )
+
+    def test_env_line_parses_every_key_value_pair(self):
+        """Multi-key and continued ENV lines must not hide a later secret."""
+        self.assertTrue(
+            self.calc._has_exposed_credentials(
+                'FROM alpine\nENV DB_PASSWORD="hunter 2"\n'
+            )
+        )
+        self.assertTrue(
+            self.calc._has_exposed_credentials('FROM alpine\nENV DB_PASSWORD=""\n')
+        )
+        self.assertTrue(
+            self.calc._has_exposed_credentials(
+                "FROM alpine\nENV DB_PASSWORD hunter2\n"
+            )
+        )
+        self.assertTrue(
+            self.calc._has_exposed_credentials(
+                "FROM alpine\nENV DB_PASSWORD pass=word\n"
+            )
+        )
+        self.assertTrue(
+            self.calc._has_exposed_credentials(
+                'FROM alpine\nENV DB_PASSWORD "hunter 2"\n'
+            )
+        )
+        self.assertTrue(
+            self.calc._has_exposed_credentials("FROM alpine\nENV DB_PASSWORD=z \\")
+        )
+        self.assertFalse(
+            self.calc._has_exposed_credentials("FROM alpine\nENV DB_PASSWORD\n")
+        )
+        self.assertFalse(self.calc._has_exposed_credentials("FROM alpine\nENV\n"))
+        self.assertFalse(
+            self.calc._has_exposed_credentials(
+                "FROM alpine\nENV MAX_TOKENS 4096\n"
+            )
+        )
+        self.assertFalse(
+            self.calc._has_exposed_credentials(
+                'FROM alpine\nENV A="x y" MAX_TOKENS=4096\n'
+            )
+        )
+        self.assertTrue(
+            self.calc._has_exposed_credentials(
+                "FROM alpine\nENV A=1 DB_PASSWORD=z\n"
+            )
+        )
+        self.assertTrue(
+            self.calc._has_exposed_credentials(
+                "FROM alpine\nENV A=1 \\\n    DB_PASSWORD=z\n"
+            )
+        )
+        self.assertFalse(
+            self.calc._has_exposed_credentials(
+                "FROM alpine\nENV DB_PASSWORD_FILE=/run/secrets/x\n"
+            )
+        )
+        self.assertTrue(
+            self.calc._has_exposed_credentials(
+                "FROM alpine\nENV DB_PASSWORD_FILE=/run/secrets/x DB_PASSWORD=z\n"
+            )
+        )
+
+    def test_quoted_keys_and_spaced_equals_are_detected(self):
+        """Quoted keys and whitespace around '=' used to skip the score cap."""
+        for line in (
+            'ENV "DB_PASSWORD"=hunter2',
+            "ENV 'DB_PASSWORD'=hunter2",
+            "ENV DB_PASSWORD =x",
+            "ENV DB_PASSWORD= x",
+            "ENV DB_PASSWORD = x",
+            'ENV "DB_PASSWORD" hunter2',
+            "ENV 'DB_PASSWORD' hunter2",
+            'ENV "DB_PASSWORD" =hunter2',
+            "ENV A=1 DB_PASSWORD =x",
+            'ENV A=1 "DB_PASSWORD"=z',
+            "ENV A 1 DB_PASSWORD=z",
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(
+                    self.calc._has_exposed_credentials(f"FROM alpine\n{line}\n"),
+                    line,
+                )
+
+    def test_quoted_and_spaced_max_tokens_is_still_not_a_credential(self):
+        for line in (
+            'ENV "MAX_TOKENS"=4096',
+            "ENV MAX_TOKENS =4096",
+            "ENV MAX_TOKENS= 4096",
+            "ENV MAX_TOKENS = 4096",
+            'ENV "MAX_TOKENS" 4096',
+            "ENV A=1 MAX_TOKENS =4096",
+        ):
+            with self.subTest(line=line):
+                self.assertFalse(
+                    self.calc._has_exposed_credentials(f"FROM alpine\n{line}\n"),
+                    line,
+                )
+
+    def test_max_tokens_does_not_cap_the_score(self):
+        import os
+        import tempfile
+
+        content = (
+            "FROM python:3.12-slim\n"
+            "USER nobody\n"
+            "HEALTHCHECK CMD true\n"
+            "ENV MAX_TOKENS=4096\n"
+            "ENV TOKENIZERS_PARALLELISM=false\n"
+        )
+        handle, path = tempfile.mkstemp(prefix="Dockerfile.")
+        try:
+            os.write(handle, content.encode("utf-8"))
+            os.close(handle)
+            results = _results(
+                dockerfile_path=path,
+                dockerfile_skipped=False,
+                dockerfile_success=True,
+                image_skipped=False,
+            )
+            overall = self.calc.get_score_breakdown(results)["overall"]
+            self.assertGreater(
+                overall, 20.0,
+                f"MAX_TOKENS capped the score at {overall}",
+            )
+        finally:
+            os.unlink(path)
+
+    def test_real_secret_env_still_caps_the_score(self):
+        import os
+        import tempfile
+
+        content = (
+            "FROM python:3.12-slim\n"
+            "USER nobody\n"
+            "HEALTHCHECK CMD true\n"
+            "ENV DB_PASSWORD=hunter2\n"
+        )
+        handle, path = tempfile.mkstemp(prefix="Dockerfile.")
+        try:
+            os.write(handle, content.encode("utf-8"))
+            os.close(handle)
+            results = _results(
+                dockerfile_path=path,
+                dockerfile_skipped=False,
+                dockerfile_success=True,
+                image_skipped=False,
+            )
+            overall = self.calc.get_score_breakdown(results)["overall"]
+            self.assertLessEqual(overall, 20.0)
+        finally:
+            os.unlink(path)
+
+    def test_multi_key_env_secret_still_caps_the_score(self):
+        import os
+        import tempfile
+
+        content = (
+            "FROM python:3.12-slim\n"
+            "USER nobody\n"
+            "HEALTHCHECK CMD true\n"
+            "ENV A=1 DB_PASSWORD=hunter2\n"
+        )
+        handle, path = tempfile.mkstemp(prefix="Dockerfile.")
+        try:
+            os.write(handle, content.encode("utf-8"))
+            os.close(handle)
+            results = _results(
+                dockerfile_path=path,
+                dockerfile_skipped=False,
+                dockerfile_success=True,
+                image_skipped=False,
+            )
+            overall = self.calc.get_score_breakdown(results)["overall"]
+            self.assertLessEqual(overall, 20.0)
+        finally:
+            os.unlink(path)
+
+    def test_spaced_equals_secret_env_still_caps_the_score(self):
+        import os
+        import tempfile
+
+        content = (
+            "FROM python:3.12-slim\n"
+            "USER nobody\n"
+            "HEALTHCHECK CMD true\n"
+            "ENV DB_PASSWORD =hunter2\n"
+        )
+        handle, path = tempfile.mkstemp(prefix="Dockerfile.")
+        try:
+            os.write(handle, content.encode("utf-8"))
+            os.close(handle)
+            results = _results(
+                dockerfile_path=path,
+                dockerfile_skipped=False,
+                dockerfile_success=True,
+                image_skipped=False,
+            )
+            overall = self.calc.get_score_breakdown(results)["overall"]
+            self.assertLessEqual(overall, 20.0)
+        finally:
+            os.unlink(path)
 
 
 class TestAddInstructionConfigScore(unittest.TestCase):
