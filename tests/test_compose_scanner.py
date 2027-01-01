@@ -1697,6 +1697,13 @@ def _missing_image_stack(
     return str(compose)
 
 
+DOCKER_29_NOT_RUNNING = (
+    "failed to connect to the docker API at unix:///var/run/docker.sock; check if "
+    "the path is correct and if the daemon is running: dial unix "
+    "/var/run/docker.sock: connect: no such file or directory"
+)
+
+
 @pytest.mark.parametrize(
     "image, offline, docker_error, missing_tools, reason",
     [
@@ -1704,11 +1711,14 @@ def _missing_image_stack(
         ("example/app:1.0", False, None, (), "could not be pulled"),
         ("example/app:1.0", False, "Cannot connect to the Docker daemon", (),
          "Unable to access Docker"),
+        ("example/app:1.0", False, DOCKER_29_NOT_RUNNING, (), "Unable to access Docker"),
+        ("example/app:1.0", True, DOCKER_29_NOT_RUNNING, (), "Unable to access Docker"),
         ("${REGISTRY}/app:1.0", True, None, (), "Image name contains invalid characters"),
         ("example/app:1.0", True, None, ("docker",), "Missing required tools: docker"),
         ("example/app:1.0", True, "inspect timeout", (), "timed out"),
     ],
-    ids=["offline", "failed pull", "docker not running", "unresolved variable",
+    ids=["offline", "failed pull", "docker not running", "docker 29 not running",
+         "docker 29 not running, offline", "unresolved variable",
          "docker not installed", "inspect timeout"],
 )
 def test_a_missing_image_does_not_hide_the_dockerfile_findings(
