@@ -402,13 +402,30 @@ class SecurityScoreCalculator:
 
         Delegates to :func:`docksec.provenance._instructions` so heredoc
         bodies are skipped and a leading UTF-8 BOM is stripped. An unclosed
-        heredoc cannot be split, so no instructions are returned.
+        heredoc cannot be split that way; fall back to backslash joining so
+        EXPOSE and ENV before the error are still scored.
         """
         try:
             return [text for _, text in _instructions(dockerfile_content)]
         except DockerfileError as e:
-            logger.debug("Could not split Dockerfile instructions: %s", e)
-            return []
+            logger.debug(
+                "Could not split Dockerfile instructions, using line joining: %s",
+                e,
+            )
+            logical_lines: list[str] = []
+            current = ""
+            for raw_line in dockerfile_content.lstrip("\ufeff").splitlines():
+                stripped = raw_line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if stripped.endswith("\\"):
+                    current += stripped[:-1].rstrip() + " "
+                    continue
+                logical_lines.append(current + stripped)
+                current = ""
+            if current:
+                logical_lines.append(current.rstrip())
+            return logical_lines
 
     @classmethod
     def _env_assigned_keys(cls, rest: str) -> list[str]:
