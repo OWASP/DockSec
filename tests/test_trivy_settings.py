@@ -13,7 +13,6 @@ from docksec import completeness, doctor, trivy_settings
 from docksec.docker_scanner import DockerSecurityScanner
 from docksec.errors import CompromisedScannerError
 from docksec.findings import run_trivy_config
-from docksec.utils import temporary_file
 
 
 @pytest.fixture(autouse=True)
@@ -228,12 +227,28 @@ def test_text_that_cannot_be_written(workdir, trivy, warnings):
     assert "could not be read" in warnings.texts()[0]
 
 
-def test_temporary_file_error_is_not_a_missing_scanner():
+def test_temporary_file_error_is_not_a_missing_scanner(workdir):
+    (workdir / "trivy.yaml").write_text("timeout: 9m\n")
     with patch("tempfile.mkstemp", side_effect=FileNotFoundError("no directory")), \
             pytest.raises(OSError, match="temporary file") as error:
-        with temporary_file("", ".txt"):
-            pass
+        run()
     assert not isinstance(error.value, FileNotFoundError)
+
+
+def test_file_with_only_comments_is_empty(workdir, trivy, warnings):
+    (workdir / "trivy.yaml").write_text("# timeout: 9m\n")
+    run()
+    assert trivy[0].config == {}
+    assert warnings.texts() == []
+
+
+@pytest.mark.parametrize("text", ["- severity\n", "severity\n"])
+def test_file_without_settings_by_name(workdir, trivy, warnings, text):
+    """Trivy cannot use such a file, and it must not stop the scan."""
+    (workdir / "trivy.yaml").write_text(text)
+    run()
+    assert trivy[0].config == {}
+    assert "could not be read" in warnings.texts()[0]
 
 
 def test_first_document_is_used(workdir, trivy):
@@ -379,6 +394,15 @@ class TestFingerprint:
         first = trivy_settings.fingerprint()
         (workdir / ".trivyignore").write_text("CVE-2026-0002\n")
         assert "" != first != trivy_settings.fingerprint()
+
+    def test_unreadable_ignore_file_counts_by_its_path(self, workdir, monkeypatch):
+        """Results from different directories must not be mixed up."""
+        keys = {trivy_settings.fingerprint()}
+        for name in ("a", "b"):
+            (workdir / name / ".trivyignore").mkdir(parents=True)
+            monkeypatch.chdir(workdir / name)
+            keys.add(trivy_settings.fingerprint())
+        assert len(keys) == 3
 
     def test_follows_an_ignore_file_named_in_the_config(self, workdir):
         (workdir / "trivy.yaml").write_text("ignorefile: waived.txt\n")
