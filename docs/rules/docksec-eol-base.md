@@ -45,9 +45,10 @@ upgrade. Record the decision as a waiver with an expiry, so it is revisited.
 
 ## How images are mapped
 
-Only official Docker Hub images with an endoflife.date product are checked, such as `python`,
+Only Docker Official Images with an endoflife.date product are checked, such as `python`,
 `node`, `debian`, `ubuntu`, `alpine`, `golang`, `postgres`, `redis`, `nginx`, `ruby`, `php` and
-`eclipse-temurin`. `ARG` defaults declared before the first `FROM` are substituted. A `--build-arg`
+`eclipse-temurin`. They are recognized on Docker Hub and on Amazon ECR Public
+(`public.ecr.aws/docker/library/python`), where Docker publishes the same images. `ARG` defaults declared before the first `FROM` are substituted. A `--build-arg`
 given at build time is not known to DockSec, so the default is checked.
 
 These are skipped and counted in the coverage notes, rather than guessed at:

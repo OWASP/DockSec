@@ -11,7 +11,7 @@ Each ``FROM`` is mapped to an endoflife.date product and release cycle
 one within ``WARNING_DAYS`` of it is MEDIUM. A build stage that is not the final
 one does not ship, so its findings are one level lower.
 
-Only official Docker Hub images are mapped. An image from another registry or
+Only Docker Official Images are mapped, from Docker Hub or Amazon ECR Public. An image from another registry or
 a Docker Hub namespace, a digest-only reference, an unresolved ``ARG`` or a tag
 with no version cannot be mapped reliably, so it is skipped and counted rather
 than guessed at.
@@ -272,6 +272,8 @@ def _split_reference(
     if ":" in last:
         path, tag = name.rsplit(":", 1)
 
+    # Docker publishes the same official images on Amazon ECR Public.
+    path = path.removeprefix("public.ecr.aws/docker/library/")
     segments = path.split("/")
     if len(segments) > 1 and (
         "." in segments[0] or ":" in segments[0] or segments[0] == "localhost"
