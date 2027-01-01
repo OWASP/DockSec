@@ -1153,6 +1153,27 @@ def _main_impl(audit_state: _AuditState) -> int:
             output.error(f"No {ai_file_type} content found.")
             return 2
 
+        redacted_count = 0
+        if not args.no_redact:
+            from docksec.redact import (
+                redact_compose_volume_content,
+                redact_content,
+            )
+
+            ai_file_content, redacted_count = redact_content(ai_file_content)
+
+            if run_compose_analysis:
+                ai_file_content, volume_count = redact_compose_volume_content(
+                    ai_file_content
+                )
+                redacted_count += volume_count
+
+        if redacted_count:
+            output.info(
+                f"Masked {redacted_count} sensitive value(s) before AI analysis "
+                "(--no-redact to disable)"
+            )
+
         # Cap very large inputs to bound token usage; warn when anything is
         # dropped so a partial analysis is never mistaken for a full one.
         if run_compose_analysis:
@@ -1390,6 +1411,7 @@ def _main_impl(audit_state: _AuditState) -> int:
                     results,
                     compose_data,
                     redact=not args.no_redact,
+                    file_content_redacted=not args.no_redact,
                 )
                 if ai_ok is False:
                     audit_state.set_error("AI analysis failed")
@@ -1806,7 +1828,13 @@ def _complete_reply(result, provider):
 
 
 def _run_ai_correlation(
-    output, file_content, file_type, results, compose_data=None, redact=True
+    output,
+    file_content,
+    file_type,
+    results,
+    compose_data=None,
+    redact=True,
+    file_content_redacted=False,
 ):
     """Run the AI correlation pass over the scan output.
 
@@ -1831,6 +1859,7 @@ def _run_ai_correlation(
             results=results,
             compose_data=compose_data,
             redact=redact,
+            file_content_redacted=file_content_redacted,
         )
         messages = ai_analysis.build_messages(context)
 

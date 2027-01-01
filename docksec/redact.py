@@ -501,10 +501,22 @@ def redact_volume_source(source: str) -> Tuple[str, int]:
         return source, 0
 
     normalized = value.replace("\\", "/")
+
+    def interpolation_path(match):
+        expression = match.group(1)
+        if ":-" in expression:
+            return expression.split(":-", 1)[1]
+        if "-" in expression:
+            return expression.split("-", 1)[1]
+        return ""
+
+    path_value = re.sub(r"\$\{([^}]*)\}", interpolation_path, normalized)
+
     is_windows_path = bool(re.match(r"^[A-Za-z]:/", normalized))
     is_path = (
-        normalized.startswith(("/", "./", "../", "~/", "//"))
+        path_value.startswith(("/", "./", "../", "~/", "//", "~"))
         or is_windows_path
+        or "/" in path_value
     )
     if not is_path:
         return source, 0
@@ -522,7 +534,7 @@ def redact_volume_source(source: str) -> Tuple[str, int]:
 
     segments = [
         segment.lower().lstrip(".")
-        for segment in normalized.split("/")
+        for segment in path_value.split("/")
         if segment
     ]
 
@@ -540,97 +552,198 @@ def redact_volume_source(source: str) -> Tuple[str, int]:
     return source, 0
 
 
+def _split_compose_volume_entry(value: str):
+    """Split short volume syntax without splitting interpolation defaults."""
+    separators = []
+    index = 0
+
+    while index < len(value):
+        if value.startswith("${", index):
+            closing = value.find("}", index + 2)
+            if closing == -1:
+                return None
+            index = closing + 1
+            continue
+
+        if value[index] == ":":
+            if (
+                index == 1
+                and value[0].isalpha()
+                and index + 1 < len(value)
+                and value[index + 1] in ("/", "\\")
+            ):
+                index += 1
+                continue
+            separators.append(index)
+
+        index += 1
+
+    if not separators:
+        return None
+
+    first = separators[0]
+    second = separators[1] if len(separators) > 1 else None
+
+    source = value[:first]
+    target = value[first + 1:second] if second is not None else value[first + 1:]
+    mode = value[second + 1:] if second is not None else None
+
+    if not source or not target:
+        return None
+
+    return source, target, mode
+
+
 def redact_compose_volume_entry(entry):
     """Return a sanitized copy of a Compose volume entry."""
     if isinstance(entry, dict):
         sanitized = dict(entry)
-        source = sanitized.get("source")
-        if isinstance(source, str):
-            sanitized_source, _ = redact_volume_source(source)
-            sanitized["source"] = sanitized_source
+
+        # These fields can contain host filesystem paths.
+        for field in ("source", "subpath"):
+            if field not in sanitized:
+                continue
+
+            value = sanitized[field]
+            if not isinstance(value, str):
+                sanitized[field] = REDACTED
+                continue
+
+            sanitized[field], _ = redact_volume_source(value)
+
+        driver_opts = sanitized.get("driver_opts")
+        if isinstance(driver_opts, dict) and "device" in driver_opts:
+            sanitized_opts = dict(driver_opts)
+            device = sanitized_opts["device"]
+
+            if not isinstance(device, str):
+                sanitized_opts["device"] = REDACTED
+            else:
+                sanitized_opts["device"], _ = redact_volume_source(device)
+
+            sanitized["driver_opts"] = sanitized_opts
+
         return sanitized
 
     if not isinstance(entry, str):
         return entry
 
-    value = entry
-    quote = value[:1] if value[:1] in ("'", '"') else ""
-    inner = value[1:-1] if quote and value.endswith(quote) else value
-
-    # Match Windows drive paths before the generic source pattern.
-    match = re.match(
-        r"^(?P<source>(?:[A-Za-z]:[\\/][^:]+|[^:]+)):"
-        r"(?P<target>[^:]+)(?::(?P<mode>.*))?$",
-        inner,
-    )
-    if not match:
+    parts = _split_compose_volume_entry(entry)
+    if parts is None:
         return entry
 
-    source = match.group("source")
-    sanitized_source, count = redact_volume_source(source)
+    source, target, mode = parts
+    redacted_source, count = redact_volume_source(source)
     if not count:
         return entry
 
-    parts = [sanitized_source, match.group("target")]
-    if match.group("mode") is not None:
-        parts.append(match.group("mode"))
+    result = f"{redacted_source}:{target}"
+    if mode is not None:
+        result += f":{mode}"
+    return result
 
-    sanitized = ":".join(parts)
-    return f"{quote}{sanitized}{quote}" if quote else sanitized
 
 def redact_compose_volume_content(content: str) -> Tuple[str, int]:
-    """Redact sensitive sources only in service-level Compose volumes."""
-    from io import StringIO
-
+    """Redact Compose volume sources without rewriting the original YAML."""
     from ruamel.yaml import YAML
+    from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
+
+    def mapping_value(node, key):
+        if not isinstance(node, MappingNode):
+            return None
+        for key_node, value_node in node.value:
+            if isinstance(key_node, ScalarNode) and key_node.value == key:
+                return value_node
+        return None
+
+    def quoted_replacement(original, sanitized):
+        if original.startswith('"') and original.endswith('"'):
+            return '"' + sanitized + '"'
+        if original.startswith("'") and original.endswith("'"):
+            return "'" + sanitized.replace("'", "''") + "'"
+        return sanitized
 
     yaml = YAML()
-    yaml.preserve_quotes = True
 
     try:
-        document = yaml.load(content)
+        documents = list(yaml.compose_all(content))
     except Exception:
-        return content, 0
+        return REDACTED, 1
 
-    if not isinstance(document, dict):
-        return content, 0
+    # Compose input must be one parseable YAML document.
+    if len(documents) != 1:
+        return REDACTED, 1
 
-    services = document.get("services")
-    if not isinstance(services, dict):
-        return content, 0
+    document = documents[0]
+    services = mapping_value(document, "services")
 
+    if not isinstance(services, MappingNode):
+        return REDACTED, 1
+
+    replacements = []
     count = 0
 
-    for service in services.values():
-        if not isinstance(service, dict):
+    for _, service in services.value:
+        volumes = mapping_value(service, "volumes")
+
+        if volumes is None:
             continue
 
-        volumes = service.get("volumes")
-        if not isinstance(volumes, list):
-            continue
+        if not isinstance(volumes, SequenceNode):
+            return REDACTED, 1
 
-        for index, entry in enumerate(volumes):
-            if isinstance(entry, dict):
-                source = entry.get("source")
-                if isinstance(source, str):
-                    sanitized, changed = redact_volume_source(source)
-                    if changed:
-                        entry["source"] = sanitized
-                        count += changed
-            elif isinstance(entry, str):
-                sanitized = redact_compose_volume_entry(entry)
-                if sanitized != entry:
-                    volumes[index] = sanitized
-                    count += 1
+        for entry in volumes.value:
+            if isinstance(entry, ScalarNode):
+                sanitized = redact_compose_volume_entry(entry.value)
+
+                if sanitized == entry.value:
+                    continue
+
+                raw = content[entry.start_mark.index:entry.end_mark.index]
+                replacement_text = quoted_replacement(raw, sanitized)
+
+                replacements.append((
+                    entry.start_mark.index,
+                    entry.end_mark.index,
+                    replacement_text,
+                ))
+                count += 1
+
+            elif isinstance(entry, MappingNode):
+                source = mapping_value(entry, "source")
+
+                if source is None:
+                    continue
+
+                if not isinstance(source, ScalarNode):
+                    return REDACTED, 1
+
+                if not isinstance(source.value, str):
+                    continue
+
+                sanitized, changed = redact_volume_source(source.value)
+
+                if changed:
+                    raw = content[source.start_mark.index:source.end_mark.index]
+                    replacement_text = quoted_replacement(raw, sanitized)
+
+                    replacements.append((
+                        source.start_mark.index,
+                        source.end_mark.index,
+                        replacement_text,
+                    ))
+                    count += changed
 
     if not count:
         return content, 0
 
-    output = StringIO()
-    yaml.dump(document, output)
-    return output.getvalue(), count
+    # Apply replacements from right to left so earlier offsets remain valid.
+    for start, end, replacement_text in sorted(
+        replacements, reverse=True
+    ):
+        content = content[:start] + replacement_text + content[end:]
 
-
+    return content, count
 def redact_content(content: str) -> Tuple[str, int]:
     """Mask secret-looking values in content. Returns (redacted_text, count)."""
     count = 0

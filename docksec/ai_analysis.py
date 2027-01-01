@@ -317,6 +317,7 @@ def build_context(
     results: Optional[Dict] = None,
     compose_data: Optional[Dict] = None,
     redact: bool = True,
+    file_content_redacted: bool = False,
 ) -> str:
     """Assemble everything the model needs into one prompt context.
 
@@ -328,7 +329,7 @@ def build_context(
     findings = results.get("json_data") or []
     compose = results.get("scan_mode") == "compose"
 
-    if redact:
+    if redact and not file_content_redacted:
         file_content, _ = redact_content(file_content)
         if compose:
             file_content, _ = redact_compose_volume_content(file_content)

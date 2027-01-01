@@ -159,6 +159,22 @@ class TestContextAssembly(unittest.TestCase):
                             "target": "/other",
                             "read_only": True,
                         },
+                        {
+                            "type": "bind",
+                            "source": "./config",
+                            "target": "/config",
+                            "subpath": "secrets/prod",
+                        },
+                        {
+                            "type": "bind",
+                            "source": "./data",
+                            "target": "/data",
+                            "driver_opts": {
+                                "type": "none",
+                                "device": "/home/alice/.ssh",
+                                "o": "bind",
+                            },
+                        },
                     ],
                 }
             }
@@ -172,6 +188,9 @@ class TestContextAssembly(unittest.TestCase):
         )
 
         self.assertNotIn(secret, context)
+        self.assertNotIn("123", context)
+        self.assertNotIn("secrets/prod", context)
+        self.assertNotIn("/home/alice/.ssh", context)
         self.assertIn("/run/keys", context)
         self.assertIn("./data", context)
         self.assertIn("postgres_secret_data", context)
