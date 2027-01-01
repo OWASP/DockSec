@@ -500,7 +500,6 @@ def redact_volume_source(source: str) -> Tuple[str, int]:
     if not value or _is_placeholder(value) or REDACTED in value:
         return source, 0
 
-    # Only redact path-like sources. Named volumes are identifiers, not paths.
     normalized = value.replace("\\", "/")
     is_windows_path = bool(re.match(r"^[A-Za-z]:/", normalized))
     is_path = (
@@ -513,19 +512,32 @@ def redact_volume_source(source: str) -> Tuple[str, int]:
     sensitive_segments = {
         "secret", "secrets", "private", "credential", "credentials",
         "password", "passwords", "passwd", "key", "keys", "cert",
-        "certs", "certificate", "certificates", "ssh",
+        "certs", "certificate", "certificates", "ssh", "aws", "kube",
+        "gnupg", "tls",
     }
-    segments = {
-        word.lower()
+    sensitive_names = {
+        "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+        "secretkeys", "privatekeys",
+    }
+
+    segments = [
+        segment.lower().lstrip(".")
         for segment in normalized.split("/")
-        for word in re.split(r"[-_]", segment)
-        if word
-    }
+        if segment
+    ]
 
-    if not segments.intersection(sensitive_segments):
-        return source, 0
+    if any(
+        segment in sensitive_names
+        or any(
+            word in sensitive_segments
+            for word in re.split(r"[-_]", segment)
+            if word
+        )
+        for segment in segments
+    ):
+        return REDACTED, 1
 
-    return REDACTED, 1
+    return source, 0
 
 
 def redact_compose_volume_entry(entry):
@@ -545,9 +557,10 @@ def redact_compose_volume_entry(entry):
     quote = value[:1] if value[:1] in ("'", '"') else ""
     inner = value[1:-1] if quote and value.endswith(quote) else value
 
-    # Preserve Windows drive-letter colons when separating source and target.
+    # Match Windows drive paths before the generic source pattern.
     match = re.match(
-        r"^(?P<source>(?:[A-Za-z]:)?[^:]+):(?P<target>[^:]+)(?::(?P<mode>.*))?$",
+        r"^(?P<source>(?:[A-Za-z]:[\\/][^:]+|[^:]+)):"
+        r"(?P<target>[^:]+)(?::(?P<mode>.*))?$",
         inner,
     )
     if not match:
@@ -566,61 +579,57 @@ def redact_compose_volume_entry(entry):
     return f"{quote}{sanitized}{quote}" if quote else sanitized
 
 def redact_compose_volume_content(content: str) -> Tuple[str, int]:
-    """Redact sensitive sources in Compose short and long volume syntax."""
-    lines = content.splitlines(keepends=True)
+    """Redact sensitive sources only in service-level Compose volumes."""
+    from io import StringIO
+
+    from ruamel.yaml import YAML
+
+    yaml = YAML()
+    yaml.preserve_quotes = True
+
+    try:
+        document = yaml.load(content)
+    except Exception:
+        return content, 0
+
+    if not isinstance(document, dict):
+        return content, 0
+
+    services = document.get("services")
+    if not isinstance(services, dict):
+        return content, 0
+
     count = 0
-    volumes_indent = None
 
-    for index, line in enumerate(lines):
-        body = line.rstrip("\r\n")
-        stripped = body.lstrip()
-        indent = len(body) - len(stripped)
-
-        if volumes_indent is not None and stripped and indent <= volumes_indent:
-            volumes_indent = None
-
-        if re.match(r"volumes\s*:\s*(?:#.*)?$", stripped):
-            volumes_indent = indent
+    for service in services.values():
+        if not isinstance(service, dict):
             continue
 
-        if volumes_indent is None or indent <= volumes_indent:
+        volumes = service.get("volumes")
+        if not isinstance(volumes, list):
             continue
 
-        # Long syntax: source: /path/to/source
-        match = re.match(
-            r"^(?P<prefix>\s*source\s*:\s*)(?P<quote>['\"]?)(?P<source>[^'\"]+?)(?P=quote)(?P<suffix>\s*(?:#.*)?)$",
-            body,
-        )
-        if match:
-            source, changed = redact_volume_source(match.group("source").strip())
-            if changed:
-                lines[index] = (
-                    f"{match.group('prefix')}{match.group('quote')}"
-                    f"{source}{match.group('quote')}{match.group('suffix')}"
-                    f"{line[len(body):]}"
-                )
-                count += changed
-            continue
+        for index, entry in enumerate(volumes):
+            if isinstance(entry, dict):
+                source = entry.get("source")
+                if isinstance(source, str):
+                    sanitized, changed = redact_volume_source(source)
+                    if changed:
+                        entry["source"] = sanitized
+                        count += changed
+            elif isinstance(entry, str):
+                sanitized = redact_compose_volume_entry(entry)
+                if sanitized != entry:
+                    volumes[index] = sanitized
+                    count += 1
 
-        # Short syntax: - SOURCE:TARGET[:MODE]
-        match = re.match(
-            r"^(?P<prefix>\s*-\s*)(?P<quote>['\"]?)(?P<value>.*?)(?P=quote)(?P<suffix>\s*(?:#.*)?)$",
-            body,
-        )
-        if not match:
-            continue
+    if not count:
+        return content, 0
 
-        original = match.group("value")
-        sanitized = redact_compose_volume_entry(original)
-        if sanitized != original:
-            lines[index] = (
-                f"{match.group('prefix')}{match.group('quote')}"
-                f"{sanitized}{match.group('quote')}{match.group('suffix')}"
-                f"{line[len(body):]}"
-            )
-            count += 1
+    output = StringIO()
+    yaml.dump(document, output)
+    return output.getvalue(), count
 
-    return "".join(lines), count
 
 def redact_content(content: str) -> Tuple[str, int]:
     """Mask secret-looking values in content. Returns (redacted_text, count)."""

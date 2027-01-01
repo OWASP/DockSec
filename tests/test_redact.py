@@ -788,3 +788,105 @@ def test_redacts_long_syntax_source_without_losing_metadata():
     assert "/home/alice/prod-keys" not in redacted
     assert "target: /keys" in redacted
     assert "read_only: true" in redacted
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "/home/alice/.ssh",
+        "/home/alice/.aws",
+        "/home/alice/.kube",
+        "/home/alice/.gnupg",
+        "/home/alice/.ssh/id_rsa",
+        "/home/alice/.ssh/id_ed25519",
+        "/home/alice/secretkeys",
+        "/home/alice/tls",
+        r"C:\\Users\\alice\\.ssh\\id_rsa",
+        "C:/Users/alice/.aws",
+    ],
+)
+def test_redacts_sensitive_compose_volume_paths(source):
+    from docksec.redact import redact_volume_source
+
+    redacted, count = redact_volume_source(source)
+
+    assert redacted == REDACTED
+    assert count == 1
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "./data",
+        "/var/lib/postgresql/data",
+        "postgres_data",
+        "C:/data",
+        r"C:\\data",
+    ],
+)
+def test_preserves_ordinary_compose_volume_paths(source):
+    from docksec.redact import redact_volume_source
+
+    assert redact_volume_source(source) == (source, 0)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        r"C:\Users\alice\.ssh\id_rsa:/run/keys:ro",
+        "C:/Users/alice/.aws:/root/.aws:ro",
+        r"D:\secrets\production:/run/secrets:rw",
+    ],
+)
+def test_redacts_sensitive_windows_compose_volume_entries(entry):
+    from docksec.redact import redact_compose_volume_entry
+
+    result = redact_compose_volume_entry(entry)
+
+    assert result.startswith(f"{REDACTED}:/")
+    assert result.endswith(":ro") or result.endswith(":rw")
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        r"C:\data:/app:ro",
+        "C:/data:/app:ro",
+    ],
+)
+def test_preserves_ordinary_windows_compose_volume_entries(entry):
+    from docksec.redact import redact_compose_volume_entry
+
+    assert redact_compose_volume_entry(entry) == entry
+
+
+def test_redacts_flow_style_service_volumes():
+    content = """services:
+  app:
+    volumes: ["/home/alice/.ssh/id_rsa:/run/keys:ro", "./data:/app/data"]
+"""
+
+    redacted, count = redact_compose_volume_content(content)
+
+    assert count == 1
+    assert REDACTED in redacted
+    assert "/home/alice/.ssh/id_rsa" not in redacted
+    assert "./data:/app/data" in redacted
+
+
+def test_does_not_redact_top_level_named_volume_metadata():
+    content = """services:
+  app:
+    volumes:
+      - ./data:/app/data
+volumes:
+  app-data:
+    labels:
+      source: /home/alice/.ssh/metadata
+"""
+
+    redacted, count = redact_compose_volume_content(content)
+
+    assert count == 0
+    assert redacted == content
+    assert "/home/alice/.ssh/metadata" in redacted
