@@ -492,12 +492,39 @@ def has_url_password(value: str) -> bool:
 
 
 def redact_volume_source(source: str) -> Tuple[str, int]:
-    """Mask literal sensitive-looking Compose volume sources."""
-    value = str(source)
-    if _is_placeholder(value) or not _SECRET_KEY.search(value):
-        return value, 0
-    if REDACTED in value:
-        return value, 0
+    """Mask Compose volume sources that clearly identify sensitive paths."""
+    if not isinstance(source, str):
+        return source, 0
+
+    value = source.strip()
+    if not value or _is_placeholder(value) or REDACTED in value:
+        return source, 0
+
+    # Only redact path-like sources. Named volumes are identifiers, not paths.
+    normalized = value.replace("\\", "/")
+    is_windows_path = bool(re.match(r"^[A-Za-z]:/", normalized))
+    is_path = (
+        normalized.startswith(("/", "./", "../", "~/", "//"))
+        or is_windows_path
+    )
+    if not is_path:
+        return source, 0
+
+    sensitive_segments = {
+        "secret", "secrets", "private", "credential", "credentials",
+        "password", "passwords", "passwd", "key", "keys", "cert",
+        "certs", "certificate", "certificates", "ssh",
+    }
+    segments = {
+        word.lower()
+        for segment in normalized.split("/")
+        for word in re.split(r"[-_]", segment)
+        if word
+    }
+
+    if not segments.intersection(sensitive_segments):
+        return source, 0
+
     return REDACTED, 1
 
 
@@ -505,27 +532,38 @@ def redact_compose_volume_entry(entry):
     """Return a sanitized copy of a Compose volume entry."""
     if isinstance(entry, dict):
         sanitized = dict(entry)
-        if "source" in sanitized and sanitized["source"] is not None:
-            sanitized["source"], _ = redact_volume_source(sanitized["source"])
+        source = sanitized.get("source")
+        if isinstance(source, str):
+            sanitized_source, _ = redact_volume_source(source)
+            sanitized["source"] = sanitized_source
         return sanitized
 
-    value = str(entry)
+    if not isinstance(entry, str):
+        return entry
+
+    value = entry
     quote = value[:1] if value[:1] in ("'", '"') else ""
     inner = value[1:-1] if quote and value.endswith(quote) else value
 
-    # Compose short syntax is [SOURCE:]TARGET[:MODE].
-    parts = inner.rsplit(":", 2)
-    if len(parts) < 2:
+    # Preserve Windows drive-letter colons when separating source and target.
+    match = re.match(
+        r"^(?P<source>(?:[A-Za-z]:)?[^:]+):(?P<target>[^:]+)(?::(?P<mode>.*))?$",
+        inner,
+    )
+    if not match:
         return entry
 
-    source = parts[0]
+    source = match.group("source")
     sanitized_source, count = redact_volume_source(source)
     if not count:
         return entry
 
-    sanitized = ":".join([sanitized_source, *parts[1:]])
-    return f"{quote}{sanitized}{quote}" if quote else sanitized
+    parts = [sanitized_source, match.group("target")]
+    if match.group("mode") is not None:
+        parts.append(match.group("mode"))
 
+    sanitized = ":".join(parts)
+    return f"{quote}{sanitized}{quote}" if quote else sanitized
 
 def redact_compose_volume_content(content: str) -> Tuple[str, int]:
     """Redact sensitive sources in Compose short and long volume syntax."""
@@ -653,5 +691,4 @@ def redact_content(content: str) -> Tuple[str, int]:
         lines.append(line)
 
     content, argument_count = _redact_arguments("\n".join(lines))
-    content, volume_count = redact_compose_volume_content(content)
-    return content, count + argument_count + volume_count
+    return content, count + argument_count

@@ -1153,15 +1153,26 @@ def _main_impl(audit_state: _AuditState) -> int:
             output.error(f"No {ai_file_type} content found.")
             return 2
 
-        # Redact secret-looking values before the content leaves the machine.
+        # Redact sensitive values before the content leaves the machine.
         # Keys stay visible so the model can still flag exposed credentials;
         # the secret material itself is masked.
         if not args.no_redact:
-            from docksec.redact import redact_content
+            from docksec.redact import (
+                redact_compose_volume_content,
+                redact_content,
+            )
+
             ai_file_content, redacted_count = redact_content(ai_file_content)
+
+            if run_compose_analysis:
+                ai_file_content, volume_count = redact_compose_volume_content(
+                    ai_file_content
+                )
+                redacted_count += volume_count
+
             if redacted_count:
                 output.info(
-                    f"Masked {redacted_count} secret-looking value(s) before AI analysis "
+                    f"Masked {redacted_count} sensitive value(s) before AI analysis "
                     f"(--no-redact to disable)"
                 )
 

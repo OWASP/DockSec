@@ -29,7 +29,11 @@ Three design constraints:
 import json
 import os
 from typing import Dict, List, Optional, Tuple
-from docksec.redact import redact_compose_volume_entry, redact_content
+from docksec.redact import (
+    redact_compose_volume_content,
+    redact_compose_volume_entry,
+    redact_content,
+)
 
 from docksec.chains import _is_true
 from docksec.completeness import DETECTION
@@ -320,13 +324,14 @@ def build_context(
     it that resembles an instruction reads as part of the artefact under
     analysis rather than as part of the prompt.
     """
-    if redact:
-        file_content, _ = redact_content(file_content)
-
     results = results or {}
     findings = results.get("json_data") or []
-
     compose = results.get("scan_mode") == "compose"
+
+    if redact:
+        file_content, _ = redact_content(file_content)
+        if compose:
+            file_content, _ = redact_compose_volume_content(file_content)
 
     # A compose scan also sets "skipped" when its images were scanned and clean.
     no_image_scanned = (

@@ -111,7 +111,7 @@ class TestContextAssembly(unittest.TestCase):
         self.assertIn("POSTGRES_PASSWORD", context)
 
     def test_compose_volume_sources_are_redacted_from_file_content(self):
-        secret = "CANARY_VOLUME_SECRET_987"
+        secret = "/home/alice/prod-keys"
         compose_content = (
             "services:\n"
             "  web:\n"
@@ -132,18 +132,31 @@ class TestContextAssembly(unittest.TestCase):
         )
 
         self.assertNotIn(secret, context)
+        self.assertIn("/run/secrets", context)
 
     def test_compose_volume_sources_are_redacted_from_topology(self):
-        secret = "CANARY_VOLUME_SECRET_987"
+        secret = "/home/alice/prod-keys"
         compose_data = {
             "services": {
                 "web": {
                     "volumes": [
-                        f"{secret}:/run/secrets:ro",
+                        f"{secret}:/run/keys:ro",
                         {
                             "type": "bind",
-                            "source": "/private/secret-data",
+                            "source": "./data",
                             "target": "/data",
+                            "read_only": True,
+                        },
+                        {
+                            "type": "volume",
+                            "source": "postgres_secret_data",
+                            "target": "/var/lib/postgresql/data",
+                            "read_only": False,
+                        },
+                        {
+                            "type": "bind",
+                            "source": 123,
+                            "target": "/other",
                             "read_only": True,
                         },
                     ],
@@ -159,13 +172,15 @@ class TestContextAssembly(unittest.TestCase):
         )
 
         self.assertNotIn(secret, context)
-        self.assertNotIn("/private/secret-data", context)
-        self.assertIn("/run/secrets", context)
-        self.assertIn("/data", context)
+        self.assertIn("/run/keys", context)
+        self.assertIn("./data", context)
+        self.assertIn("postgres_secret_data", context)
+        self.assertIn("/var/lib/postgresql/data", context)
+        self.assertIn("/other", context)
         self.assertIn("read_only", context)
 
     def test_compose_long_volume_source_is_redacted_from_file_content(self):
-        secret = "/private/secret-data"
+        secret = "/home/alice/private-keys"
         compose_content = (
             "services:\n"
             "  web:\n"
@@ -202,7 +217,7 @@ class TestContextAssembly(unittest.TestCase):
         self.assertIn("read_only", context)
 
     def test_compose_volume_redaction_can_be_disabled(self):
-        secret = "CANARY_VOLUME_SECRET_987"
+        secret = "/home/alice/prod-keys"
         compose_content = (
             "services:\n"
             "  web:\n"

@@ -5,6 +5,8 @@ from docksec.redact import (
     has_url_password,
     is_redactable_env_key,
     is_secret_env_key,
+    redact_compose_volume_content,
+    redact_compose_volume_entry,
     redact_content,
 )
 
@@ -697,3 +699,92 @@ def test_detection_skips_official_image_password_switches():
 def test_underscore_only_name_is_not_a_secret():
     assert not is_secret_env_key("___")
     assert not is_redactable_env_key("___")
+
+
+def test_redacts_sensitive_compose_volume_path():
+    content = (
+        "services:\n"
+        "  web:\n"
+        "    volumes:\n"
+        "      - /home/alice/prod-keys:/run/keys:ro\n"
+    )
+
+    redacted, count = redact_compose_volume_content(content)
+
+    assert count == 1
+    assert "/home/alice/prod-keys" not in redacted
+    assert "/run/keys:ro" in redacted
+
+
+def test_preserves_ordinary_compose_volume_sources():
+    content = (
+        "services:\n"
+        "  web:\n"
+        "    volumes:\n"
+        "      - ./data:/app/data\n"
+        "      - postgres_data:/var/lib/postgresql/data\n"
+    )
+
+    redacted, count = redact_compose_volume_content(content)
+
+    assert count == 0
+    assert redacted == content
+
+
+def test_preserves_windows_compose_volume_path():
+    content = (
+        "services:\n"
+        "  web:\n"
+        "    volumes:\n"
+        "      - 'C:\\\\data:/app:ro'\n"
+    )
+
+    redacted, count = redact_compose_volume_content(content)
+
+    assert count == 0
+    assert redacted == content
+
+
+def test_preserves_non_string_volume_source_and_metadata():
+    entry = {
+        "type": "bind",
+        "source": 123,
+        "target": "/data",
+        "read_only": True,
+    }
+
+    sanitized = redact_compose_volume_entry(entry)
+
+    assert sanitized == entry
+
+
+def test_preserves_named_volume_in_topology_entry():
+    entry = {
+        "type": "volume",
+        "source": "postgres_data",
+        "target": "/var/lib/postgresql/data",
+        "read_only": False,
+    }
+
+    sanitized = redact_compose_volume_entry(entry)
+
+    assert sanitized == entry
+
+
+def test_redacts_long_syntax_source_without_losing_metadata():
+    content = (
+        "services:\n"
+        "  web:\n"
+        "    volumes:\n"
+        "      - type: bind\n"
+        "        source: /home/alice/prod-keys\n"
+        "        target: /keys\n"
+        "        read_only: true\n"
+    )
+
+    redacted, count = redact_compose_volume_content(content)
+
+    assert count == 1
+    assert "/home/alice/prod-keys" not in redacted
+    assert "target: /keys" in redacted
+    assert "read_only: true" in redacted
