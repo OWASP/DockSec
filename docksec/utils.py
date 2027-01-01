@@ -1,4 +1,5 @@
 import logging
+import re
 import sys
 import os
 from typing import Union, List, Optional, Dict
@@ -192,7 +193,7 @@ class ExploitChain(BaseModel):
     fix: str = Field(description="The single change that breaks the chain most effectively")
 
 
-def _coerce_to_list(value):
+def _coerce_to_list(value, info):
     """Accept a JSON-encoded string where a list is expected.
 
     On larger inputs a model sometimes returns a nested field as a JSON string
@@ -200,25 +201,34 @@ def _coerce_to_list(value):
     whole analysis was discarded by a validation error even though the content
     was correct and complete. Parsing it costs nothing and turns a total loss
     into a usable result.
+
+    A string that cannot be read still becomes an empty list, with a warning:
+    an empty list alone would tell the user that nothing is material.
     """
     if isinstance(value, str):
         import json as _json
 
+        from docksec import output
+
         text = value.strip()
-        if not text:
-            return []
         try:
-            parsed = _json.loads(text)
+            # Some replies put the JSON in a markdown code fence.
+            parsed = _json.loads(re.sub(r"^```\w*|```$", "", text))
         except ValueError:
-            return []
+            parsed = text
         # Some replies wrap the list in its own field name.
         if isinstance(parsed, dict):
-            for candidate in ("chains", "findings", "items"):
-                if isinstance(parsed.get(candidate), list):
-                    return parsed[candidate]
-            return []
+            for candidate in (info.field_name, "items"):
+                if candidate in parsed:
+                    parsed = parsed[candidate]
+                    break
         if isinstance(parsed, list):
             return parsed
+        if parsed:
+            output.warn(
+                f"The AI reply had {info.field_name} that could not be read, so "
+                f"this analysis does not show them. Run the scan again to retry."
+            )
         return []
     return value
 

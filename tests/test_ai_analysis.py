@@ -755,5 +755,67 @@ class TestMalformedStructuredOutput(unittest.TestCase):
 
     def test_unparseable_string_degrades_to_empty(self):
         """Losing one field beats losing the analysis."""
-        analysis = CorrelatedAnalysis(summary="s", chains="not json at all")
+        with patch("docksec.output.warn") as warn:
+            analysis = CorrelatedAnalysis(summary="s", chains="not json at all")
         self.assertEqual(analysis.chains, [])
+        self.assertIn("chains", warn.call_args.args[0])
+
+    def test_findings_that_cannot_be_read_are_reported(self):
+        """An empty list means "nothing is material", so a lost list must not
+        look like one."""
+        import json
+
+        finding = {
+            "finding_id": "DS002", "title": "t", "severity": "HIGH",
+            "category": "misconfiguration", "why_it_matters": "w",
+            "fix": "f", "confidence": "high",
+        }
+        lost = {
+            "cut off": json.dumps([finding, finding])[:-20],
+            "not a list": json.dumps(finding),
+            "only a code fence": "```json\n",
+        }
+        for name, reply in lost.items():
+            with self.subTest(name), patch("docksec.output.warn") as warn:
+                analysis = CorrelatedAnalysis(summary="s", findings=reply)
+                self.assertEqual(analysis.findings, [])
+                self.assertEqual(analysis.summary, "s")
+                warn.assert_called_once()
+                self.assertIn("findings", warn.call_args.args[0])
+
+    def test_an_empty_reply_is_not_reported_as_lost(self):
+        for reply in ("", "[]", "null", "{}", '{"findings": []}',
+                      '{"findings": null}', "```json\n[]\n```"):
+            with self.subTest(reply), patch("docksec.output.warn") as warn:
+                analysis = CorrelatedAnalysis(summary="s", findings=reply)
+                self.assertEqual(analysis.findings, [])
+                warn.assert_not_called()
+
+    def test_a_whole_reply_inside_one_field_gives_that_field(self):
+        """The empty chains next to the findings must not replace them."""
+        import json
+
+        reply = json.dumps({"summary": "s", "chains": [], "findings": [{
+            "finding_id": "DS002", "title": "t", "severity": "HIGH",
+            "category": "misconfiguration", "why_it_matters": "w",
+            "fix": "f", "confidence": "high",
+        }]})
+        analysis = CorrelatedAnalysis(summary="s", findings=reply, chains=reply)
+        self.assertEqual([f.title for f in analysis.findings], ["t"])
+        self.assertEqual(analysis.chains, [])
+
+    def test_json_in_a_code_fence_is_parsed(self):
+        import json
+
+        chains = json.dumps([{
+            "title": "c", "severity": "HIGH", "finding_ids": ["a"],
+            "narrative": "n", "fix": "use ```USER app```",
+        }], indent=2)
+        for fence in ("```json\n", "```\n", "```JSON ", "\n```json\n"):
+            with self.subTest(fence), patch("docksec.output.warn") as warn:
+                analysis = CorrelatedAnalysis(
+                    summary="s", chains=f"{fence}{chains}\n```\n")
+                self.assertEqual(analysis.chains[0].fix, "use ```USER app```")
+                warn.assert_not_called()
+        analysis = CorrelatedAnalysis(summary="s", chains=f'{{"items": {chains}}}')
+        self.assertEqual(analysis.chains[0].title, "c")
