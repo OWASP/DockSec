@@ -1148,6 +1148,7 @@ def _main_impl(audit_state: _AuditState) -> int:
     ai_ok = None  # None = AI not run, True = success, False = failed
     ai_file_content = None
     ai_file_type = None
+    ai_redaction_failed = False
     if run_ai:
         from pathlib import Path
 
@@ -1166,17 +1167,36 @@ def _main_impl(audit_state: _AuditState) -> int:
             output.error(f"No {ai_file_type} content found.")
             return 2
 
-        # Redact secret-looking values before the content leaves the machine.
-        # Keys stay visible so the model can still flag exposed credentials;
-        # the secret material itself is masked.
+        redacted_count = 0
         if not args.no_redact:
-            from docksec.redact import redact_content
+            from docksec.redact import (
+                ComposeVolumeRedactionError,
+                redact_compose_volume_content,
+                redact_content,
+            )
+
             ai_file_content, redacted_count = redact_content(ai_file_content)
-            if redacted_count:
-                output.info(
-                    f"Masked {redacted_count} secret-looking value(s) before AI analysis "
-                    f"(--no-redact to disable)"
-                )
+
+            if run_compose_analysis:
+                try:
+                    ai_file_content, volume_count = redact_compose_volume_content(
+                        ai_file_content
+                    )
+                    redacted_count += volume_count
+                except ComposeVolumeRedactionError as exc:
+                    ai_redaction_failed = True
+                    ai_ok = False
+                    audit_state.set_error("AI analysis failed")
+                    output.warn(
+                        f"AI analysis skipped because Compose volume redaction "
+                        f"failed: {exc}"
+                    )
+
+        if redacted_count:
+            output.info(
+                f"Masked {redacted_count} secret-looking value(s) before AI analysis "
+                "(--no-redact to disable)"
+            )
 
         # Cap very large inputs to bound token usage; warn when anything is
         # dropped so a partial analysis is never mistaken for a full one.
@@ -1406,14 +1426,42 @@ def _main_impl(audit_state: _AuditState) -> int:
                 if detected:
                     results["exploit_chains"] = chains_mod.to_ai_shape(detected)
 
+            # Keep scanner topology unchanged; only pass a sanitized copy to AI.
+            ai_compose_data = compose_data
+            if (
+                run_ai
+                and not args.no_redact
+                and not ai_redaction_failed
+                and compose_data is not None
+            ):
+                from docksec.redact import (
+                    ComposeVolumeRedactionError,
+                    redact_compose_topology,
+                )
+
+                try:
+                    ai_compose_data = redact_compose_topology(compose_data)
+                except ComposeVolumeRedactionError as exc:
+                    ai_redaction_failed = True
+                    ai_ok = False
+                    audit_state.set_error("AI analysis failed")
+                    output.warn(
+                        f"AI analysis skipped because Compose topology "
+                        f"redaction failed: {exc}"
+                    )
+
             # AI correlation pass. Runs here, after suppressions, disabled
             # rules, EPSS tiering and scoring, so the model reasons over exactly
             # the finding set the user will see - not a raw dump, and not
             # findings the team has already waived.
-            if run_ai and ai_file_content:
+            if run_ai and ai_file_content and not ai_redaction_failed:
                 output.section("AI correlation and triage")
                 ai_findings, ai_ok = _run_ai_correlation(
-                    output, ai_file_content, ai_file_type, results, compose_data
+                    output,
+                    ai_file_content,
+                    ai_file_type,
+                    results,
+                    ai_compose_data,
                 )
                 if ai_ok is False:
                     audit_state.set_error("AI analysis failed")
@@ -1852,7 +1900,13 @@ def _complete_reply(result, provider):
     return result["parsed"]
 
 
-def _run_ai_correlation(output, file_content, file_type, results, compose_data=None):
+def _run_ai_correlation(
+    output,
+    file_content,
+    file_type,
+    results,
+    compose_data=None,
+):
     """Run the AI correlation pass over the scan output.
 
     Returns ``(ai_findings, ok)``. A model failure is reported and returns
@@ -1871,7 +1925,10 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
         structured = llm.with_structured_output(CorrelatedAnalysis, include_raw=True)
 
         context = ai_analysis.build_context(
-            file_content, file_type, results=results, compose_data=compose_data
+            file_content,
+            file_type,
+            results=results,
+            compose_data=compose_data,
         )
         messages = ai_analysis.build_messages(context)
 

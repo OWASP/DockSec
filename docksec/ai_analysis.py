@@ -29,7 +29,6 @@ Three design constraints:
 import json
 import os
 from typing import Dict, List, Optional, Tuple
-
 from docksec.chains import _is_true
 from docksec.completeness import DETECTION
 from docksec.enums import Severity
@@ -258,7 +257,8 @@ def _format_compose_topology(compose_data: Optional[Dict]) -> str:
                 attributes.append(f"... and {omitted} more env keys not listed")
 
         if config.get("volumes"):
-            attributes.append(f"volumes={[str(v) for v in config['volumes'][:4]]}")
+            volumes = config["volumes"][:4]
+            attributes.append(f"volumes={[str(v) for v in volumes]}")
             omitted = len(config["volumes"]) - 4
             if omitted > 0:
                 attributes.append(f"... and {omitted} more volumes not listed")
@@ -316,7 +316,6 @@ def build_context(
     """
     results = results or {}
     findings = results.get("json_data") or []
-
     compose = results.get("scan_mode") == "compose"
 
     # A compose scan also sets "skipped" when its images were scanned and clean.

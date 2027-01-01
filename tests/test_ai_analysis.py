@@ -110,6 +110,171 @@ class TestContextAssembly(unittest.TestCase):
         self.assertIn("privileged=true", context)
         self.assertIn("POSTGRES_PASSWORD", context)
 
+    def test_compose_volume_sources_are_redacted_from_file_content(self):
+        secret = "/home/alice/prod-keys"
+        compose_content = (
+            "services:\n"
+            "  web:\n"
+            "    volumes:\n"
+            f'      - "{secret}:/run/secrets:ro"\n'
+        )
+        compose_data = {
+            "services": {
+                "web": {"volumes": [f"{secret}:/run/secrets:ro"]}
+            }
+        }
+
+        from docksec.redact import (
+            redact_compose_volume_content,
+            redact_compose_topology,
+        )
+
+        compose_content, _ = redact_compose_volume_content(compose_content)
+        compose_data = redact_compose_topology(compose_data)
+
+        context = ai_analysis.build_context(
+            compose_content,
+            "docker-compose file",
+            {"json_data": [], "scan_mode": "compose"},
+            compose_data,
+        )
+
+        self.assertNotIn(secret, context)
+        self.assertIn("/run/secrets", context)
+
+    def test_compose_volume_sources_are_redacted_from_topology(self):
+        secret = "/home/alice/prod-keys"
+        compose_data = {
+            "services": {
+                "web": {
+                    "volumes": [
+                        f"{secret}:/run/keys:ro",
+                        {
+                            "type": "bind",
+                            "source": "./data",
+                            "target": "/data",
+                            "read_only": True,
+                        },
+                        {
+                            "type": "volume",
+                            "source": "postgres_secret_data",
+                            "target": "/var/lib/postgresql/data",
+                            "read_only": False,
+                        },
+                        {
+                            "type": "bind",
+                            "source": 123,
+                            "target": "/other",
+                            "read_only": True,
+                        },
+                        {
+                            "type": "bind",
+                            "source": "./config",
+                            "target": "/config",
+                            "subpath": "secrets/prod",
+                        },
+                        {
+                            "type": "bind",
+                            "source": "./data",
+                            "target": "/data",
+                            "driver_opts": {
+                                "type": "none",
+                                "device": "/home/alice/.ssh",
+                                "o": "bind",
+                            },
+                        },
+                    ],
+                }
+            }
+        }
+
+        from docksec.redact import redact_compose_topology
+
+        compose_data = redact_compose_topology(compose_data)
+
+        context = ai_analysis.build_context(
+            "services: {}",
+            "docker-compose file",
+            {"json_data": [], "scan_mode": "compose"},
+            compose_data,
+        )
+
+        self.assertNotIn(secret, context)
+        self.assertNotIn("123", context)
+        self.assertNotIn("secrets/prod", context)
+        self.assertNotIn("/home/alice/.ssh", context)
+        self.assertIn("/run/keys", context)
+        self.assertIn("./data", context)
+        self.assertIn("postgres_secret_data", context)
+        self.assertIn("/var/lib/postgresql/data", context)
+        self.assertIn("/other", context)
+        self.assertIn("read_only", context)
+
+    def test_compose_long_volume_source_is_redacted_from_file_content(self):
+        secret = "/home/alice/private-keys"
+        compose_content = (
+            "services:\n"
+            "  web:\n"
+            "    volumes:\n"
+            "      - type: bind\n"
+            f"        source: {secret}\n"
+            "        target: /data\n"
+            "        read_only: true\n"
+        )
+        compose_data = {
+            "services": {
+                "web": {
+                    "volumes": [
+                        {
+                            "type": "bind",
+                            "source": secret,
+                            "target": "/data",
+                            "read_only": True,
+                        }
+                    ]
+                }
+            }
+        }
+
+        from docksec.redact import (
+            redact_compose_volume_content,
+            redact_compose_topology,
+        )
+
+        compose_content, _ = redact_compose_volume_content(compose_content)
+        compose_data = redact_compose_topology(compose_data)
+
+        context = ai_analysis.build_context(
+            compose_content,
+            "docker-compose file",
+            {"json_data": [], "scan_mode": "compose"},
+            compose_data,
+        )
+
+        self.assertNotIn(secret, context)
+        self.assertIn("/data", context)
+        self.assertIn("read_only", context)
+
+    def test_build_context_does_not_redact_inputs(self):
+        secret = "/home/alice/prod-keys"
+        compose_content = (
+            f"services:\\n  web:\\n    volumes:\\n      - {secret}:/data\\n"
+        )
+        compose_data = {
+            "services": {
+                "web": {"volumes": [f"{secret}:/data"]}
+            }
+        }
+
+        context = ai_analysis.build_context(
+            compose_content,
+            "docker-compose file",
+            {"json_data": [], "scan_mode": "compose"},
+            compose_data,
+        )
+
+        self.assertIn(secret, context)
+
     def test_quoted_false_is_not_sent_as_privileged(self):
         compose = {"services": {"web": {"image": "nginx", "privileged": "false"}}}
         context = ai_analysis.build_context(

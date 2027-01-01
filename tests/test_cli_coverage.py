@@ -448,6 +448,88 @@ def test_ai_failure_exits_3_but_scan_reports_still_written(
     assert records[0]["error"] == "AI analysis failed"
 
 
+
+@pytest.mark.parametrize("failure_stage", ["volume_content", "topology"])
+def test_compose_redaction_failure_skips_ai_and_exits_3(
+    tmp_path, monkeypatch, mocker, failure_stage
+):
+    from docksec.redact import ComposeVolumeRedactionError
+
+    compose_file = tmp_path / "compose.yaml"
+    compose_file.write_text(
+        "services:\n"
+        "  web:\n"
+        "    image: nginx:latest\n"
+        "    volumes:\n"
+        "      - /srv/app:/app\n",
+        encoding="utf-8",
+    )
+    audit_path = tmp_path / "audit.ndjson"
+
+    results = _results(
+        [],
+        scan_mode="compose",
+        dockerfile_path=str(compose_file),
+        dockerfile_scan={"skipped": False, "success": True},
+        image_scan={"skipped": False, "success": True},
+        total_services=1,
+    )
+    scanner = _scanner(results)
+
+    orchestrator = mocker.patch(
+        "docksec.compose_scanner.ComposeOrchestrator"
+    )
+    orchestrator.return_value.run_full_scan.return_value = results
+
+    topology = {
+        "services": {
+            "web": {
+                "image": "nginx:latest",
+                "volumes": ["/srv/app:/app"],
+            }
+        }
+    }
+    mocker.patch(
+        "docksec.cli._load_compose_topology",
+        return_value=topology,
+    )
+    mocker.patch("docksec.chains.detect", return_value=[])
+
+    ai_call = mocker.patch("docksec.cli._run_ai_correlation")
+
+    if failure_stage == "volume_content":
+        mocker.patch(
+            "docksec.redact.redact_compose_volume_content",
+            side_effect=ComposeVolumeRedactionError("unsupported YAML"),
+        )
+    else:
+        mocker.patch(
+            "docksec.redact.redact_compose_topology",
+            side_effect=ComposeVolumeRedactionError("unsupported topology"),
+        )
+
+    argv = [
+        "docksec",
+        "--compose", str(compose_file),
+        "--no-config",
+        "--no-eol",
+        "--no-epss",
+        "--no-kev",
+        "--audit-log", str(audit_path),
+        "--output-dir", str(tmp_path),
+    ]
+
+    with pytest.raises(SystemExit) as raised:
+        _run(tmp_path, monkeypatch, argv, scanner)
+
+    assert raised.value.code == 3
+    ai_call.assert_not_called()
+    scanner.generate_all_reports.assert_called_once()
+
+    records = _read_records(audit_path)
+    assert records[0]["exit_code"] == 3
+    assert records[0]["error"] == "AI analysis failed"
+
 def test_scanner_import_error_exits_3(tmp_path, monkeypatch, capsys):
     # A scanner module that cannot be imported (broken install, missing
     # optional dependency) is a runtime error with its own message, not
