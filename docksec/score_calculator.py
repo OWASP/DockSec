@@ -55,6 +55,8 @@ logger = get_custom_logger(__name__)
 #  15: EXPOSE and ENV checks read whole instructions, so a heredoc line that
 #      starts with EXPOSE or ENV no longer costs points, and a leading UTF-8
 #      BOM no longer hides them
+#  16: names that end in PASS, PASSPHRASE or PASSCODE, such as DB_PASS, are
+#      credentials in ENV and in a compose environment
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -62,7 +64,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 15
+SCORE_VERSION = 16
 
 
 class SecurityScoreCalculator:

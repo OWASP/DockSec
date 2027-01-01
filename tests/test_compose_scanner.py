@@ -1234,6 +1234,29 @@ def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
     assert "chain-exposed-host-mount" in defaults_chains
 
 
+def test_short_password_name_is_reported_and_completes_a_chain(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: example/postgres:16\n"
+        "    ports:\n"
+        '      - "5432:5432"\n'
+        "    environment:\n"
+        "      DB_PASS: hunter2\n"
+        "      SMTP_PASS: ${SMTP_PASS}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    secrets = [
+        f for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-plaintext-secret-env"
+    ]
+    assert [f["Subject"] for f in secrets] == ["DB_PASS"]
+    detected = chains.detect(cli._load_compose_topology(str(compose)))
+    assert [c["chain_id"] for c in detected] == ["chain-exposed-credentialed-datastore"]
+
+
 def test_variable_default_bound_to_localhost_is_not_flagged(tmp_path):
     compose = tmp_path / "docker-compose.yml"
     compose.write_text(
