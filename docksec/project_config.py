@@ -49,6 +49,7 @@ wrong severity while the team believes their committed policy is in force.
 """
 
 import os
+import re
 
 from pydantic import (
     BaseModel,
@@ -124,6 +125,16 @@ class TrustPolicyEntry(BaseModel):
         ),
     )
 
+    @field_validator("image", "issuer", "subject", "subject_regexp")
+    @classmethod
+    def _check_non_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be empty or whitespace")
+        return stripped
+
     @field_validator("image")
     @classmethod
     def _check_image(cls, value: str) -> str:
@@ -133,6 +144,17 @@ class TrustPolicyEntry(BaseModel):
             raise ValueError(
                 f"invalid image pattern {value!r}; leave out the tag and digest"
             )
+        return value
+
+    @field_validator("subject_regexp")
+    @classmethod
+    def _check_subject_regexp(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            re.compile(f"^(?:{value})$")
+        except re.error as exc:
+            raise ValueError(f"invalid regular expression {value!r}: {exc}") from exc
         return value
 
     @model_validator(mode="after")

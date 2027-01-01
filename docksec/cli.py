@@ -107,16 +107,31 @@ def _load_project_config(args, output):
 
     for attr, value in (
         ("fail_on", file_config.fail_on),
-        ("output_dir", file_config.output_dir),
         ("ignore_file", file_config.ignore_file),
         ("baseline", file_config.baseline),
         ("offline", file_config.offline),
         ("no_redact", file_config.no_redact),
-        ("no_cache", file_config.no_cache),
         ("verify_images", file_config.verify_images),
     ):
         if value is not None and getattr(args, attr, None) is None:
             setattr(args, attr, value)
+
+    # output_dir and no_cache also have environment variable equivalents.
+    # Only apply the config file value when neither the CLI flag nor the
+    # environment variable was set, preserving CLI > env > file > default.
+    if (
+        file_config.output_dir is not None
+        and getattr(args, "output_dir", None) is None
+        and not os.getenv("DOCKSEC_RESULTS_DIR")
+    ):
+        args.output_dir = file_config.output_dir
+
+    if (
+        file_config.no_cache is not None
+        and getattr(args, "no_cache", None) is None
+        and not os.getenv("DOCKSEC_USE_CACHE")
+    ):
+        args.no_cache = file_config.no_cache
 
     # A trust policy that is written down but never applied would be a false
     # sense of safety, so having one turns the check on.

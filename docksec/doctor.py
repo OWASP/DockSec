@@ -253,12 +253,11 @@ def check_results_dir(
 ) -> CheckResult:
     """Reports can be written where a scan would put them."""
     name = "Results directory"
-    # Same order as a scan in cli.py: there the config file's output_dir fills
-    # in --output-dir, so it beats DOCKSEC_RESULTS_DIR.
+    # Same precedence as a scan in cli.py: CLI flag > env var > config file > default.
     path = os.path.abspath(
         output_dir
-        or file_config.output_dir
         or os.getenv("DOCKSEC_RESULTS_DIR")
+        or file_config.output_dir
         or os.path.join(os.path.expanduser("~"), ".docksec", "results")
     )
     fix = "Set DOCKSEC_RESULTS_DIR or --output-dir to a directory you can write to"

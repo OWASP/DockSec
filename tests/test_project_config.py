@@ -70,6 +70,12 @@ class TestSchemaValidation:
         ("image: app@sha256:ab\n    issuer: x\n    subject: a", "leave out the tag"),
         ("image: app\n    subject: a", "issuer"),
         ("image: app\n    issuer: x\n    subject: ''", "subject"),
+        ("image: '   '\n    issuer: x\n    subject: a", "must not be empty or whitespace"),
+        ("image: app\n    issuer: '   '\n    subject: a", "must not be empty or whitespace"),
+        ("image: app\n    issuer: x\n    subject: '   '", "must not be empty or whitespace"),
+        ("image: app\n    issuer: x\n    subject_regexp: '   '", "must not be empty or whitespace"),
+        ("image: app\n    issuer: x\n    subject_regexp: '[unclosed'", "invalid regular expression"),
+        ("image: app\n    issuer: x\n    subject_regexp: 'foo)bar'", "invalid regular expression"),
         ("image: app\n    issuer: x\n    subjct: a", "unknown setting"),
     ])
     def test_unusable_trust_policy_is_an_error(self, tmp_path, policy, message):
@@ -77,6 +83,27 @@ class TestSchemaValidation:
         path = write(tmp_path / ".docksec.yml", f"trust_policy:\n  - {policy}\n")
         with pytest.raises(ConfigFileError, match=message):
             load_config_file(path)
+
+    def test_trust_policy_strips_surrounding_whitespace(self):
+        entry = TrustPolicyEntry(
+            image=" ghcr.io/acme/* ",
+            issuer=" https://token.actions.githubusercontent.com ",
+            subject=None,
+            subject_regexp=" https://github\\.com/acme/.* ",
+        )
+        assert entry.image == "ghcr.io/acme/*"
+        assert entry.issuer == "https://token.actions.githubusercontent.com"
+        assert entry.subject is None
+        assert entry.subject_regexp == "https://github\\.com/acme/.*"
+
+    def test_trust_policy_accepts_explicit_null_subject_regexp(self):
+        entry = TrustPolicyEntry(
+            image="ghcr.io/acme/*",
+            issuer="https://token.actions.githubusercontent.com",
+            subject="https://github.com/acme/repo/.github/workflows/release.yml@refs/heads/main",
+            subject_regexp=None,
+        )
+        assert entry.subject_regexp is None
 
     def test_trust_policy_allows_a_registry_port(self):
         entry = TrustPolicyEntry(image="localhost:5000/*", issuer="x", subject="a")
@@ -283,7 +310,13 @@ class TestMergeIntoArgs:
 
     @pytest.fixture(autouse=True)
     def clean_env(self, monkeypatch):
-        for key in ("LLM_PROVIDER", "LLM_MODEL", "DOCKSEC_DEFAULT_SEVERITY"):
+        for key in (
+            "LLM_PROVIDER",
+            "LLM_MODEL",
+            "DOCKSEC_DEFAULT_SEVERITY",
+            "DOCKSEC_USE_CACHE",
+            "DOCKSEC_RESULTS_DIR",
+        ):
             monkeypatch.delenv(key, raising=False)
         # These tests chdir into a tmp_path to exercise discovery; restore the
         # original directory so the rest of the suite is unaffected.
@@ -387,6 +420,31 @@ class TestMergeIntoArgs:
         self.load(tmp_path, "severity: CRITICAL\n", self.blank_args())
         assert os.environ["DOCKSEC_DEFAULT_SEVERITY"] == "LOW"
 
+    def test_exported_use_cache_beats_the_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "true")
+        args = self.blank_args()
+        self.load(tmp_path, "no_cache: true\n", args)
+        assert args.no_cache is None
+
+    def test_exported_results_dir_beats_the_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOCKSEC_RESULTS_DIR", str(tmp_path / "from-env"))
+        args = self.blank_args()
+        self.load(tmp_path, "output_dir: ./from-file\n", args)
+        assert args.output_dir is None
+
+    def test_output_dir_from_file_is_applied_when_env_unset(self, tmp_path):
+        args = self.blank_args()
+        self.load(tmp_path, "output_dir: ./from-file\n", args)
+        assert args.output_dir == "./from-file"
+
+    def test_cli_no_cache_and_output_dir_beat_env_and_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "true")
+        monkeypatch.setenv("DOCKSEC_RESULTS_DIR", str(tmp_path / "from-env"))
+        args = self.blank_args(no_cache=True, output_dir=str(tmp_path / "from-cli"))
+        self.load(tmp_path, "no_cache: false\noutput_dir: ./from-file\n", args)
+        assert args.no_cache is True
+        assert args.output_dir == str(tmp_path / "from-cli")
+
     def test_formats_list_becomes_a_comma_string(self, tmp_path):
         args = self.blank_args()
         self.load(tmp_path, "formats: [html, json]\n", args)
@@ -411,7 +469,13 @@ class TestCliIntegration:
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         full_env = {**os.environ, "PYTHONPATH": repo_root, "NO_COLOR": "1"}
         # Keep the developer's own environment from leaking into precedence tests.
-        for key in ("DOCKSEC_DEFAULT_SEVERITY", "LLM_PROVIDER", "LLM_MODEL"):
+        for key in (
+            "DOCKSEC_DEFAULT_SEVERITY",
+            "DOCKSEC_USE_CACHE",
+            "DOCKSEC_RESULTS_DIR",
+            "LLM_PROVIDER",
+            "LLM_MODEL",
+        ):
             full_env.pop(key, None)
         full_env.update(env or {})
         return subprocess.run(
@@ -460,6 +524,27 @@ class TestCliIntegration:
         result = self.run(project, "Dockerfile", "--scan-only")
         assert result.returncode == 2
         assert "unknown setting" in result.stdout + result.stderr
+
+    def test_invalid_trust_policy_subject_regexp_exits_2(self, project):
+        write(
+            project / ".docksec.yml",
+            "trust_policy:\n"
+            "  - image: ghcr.io/acme/*\n"
+            "    issuer: https://token.actions.githubusercontent.com\n"
+            "    subject_regexp: '[unclosed'\n",
+        )
+        result = self.run(project, "Dockerfile", "--scan-only")
+        assert result.returncode == 2
+        assert "invalid regular expression" in result.stdout + result.stderr
+
+    def test_env_results_dir_overrides_config_file(self, project):
+        env_dir = project / "env-reports"
+        write(project / ".docksec.yml", "output_dir: ./file-reports\n")
+        result = self.run(
+            project, "Dockerfile", "--scan-only",
+            env={"DOCKSEC_RESULTS_DIR": str(env_dir)},
+        )
+        assert str(env_dir) in result.stdout
 
     def test_missing_explicit_config_exits_2(self, project):
         result = self.run(project, "Dockerfile", "--scan-only", "--config", "absent.yml")
