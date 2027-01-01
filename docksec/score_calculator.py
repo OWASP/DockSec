@@ -10,7 +10,7 @@ import re
 from typing import Dict, Optional
 from docksec.dockerfile import final_user
 from docksec.enums import Severity
-from docksec.provenance import DockerfileError, find_base_images
+from docksec.provenance import DockerfileError, _instructions, find_base_images
 from docksec.utils import get_custom_logger
 
 # Initialize logger
@@ -45,6 +45,8 @@ logger = get_custom_logger(__name__)
 #      also when the image cannot be scanned
 #  12: a failed scan is not a measured axis, and there is no score when nothing
 #      was checked, so a failed image scan no longer scores 100
+#  13: the ADD check reads whole instructions, so a continuation or heredoc
+#      line that starts with "add" no longer costs 5 points
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -52,7 +54,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 12
+SCORE_VERSION = 13
 
 
 class SecurityScoreCalculator:
@@ -435,6 +437,20 @@ class SecurityScoreCalculator:
                 penalty = max(penalty, 15 if tag else 10)
         return penalty
 
+    @staticmethod
+    def _uses_add(dockerfile_content: str) -> bool:
+        """Whether the Dockerfile has an ADD instruction.
+
+        A continuation or heredoc line that starts with "add" is part of another
+        instruction. ONBUILD ADD runs in a later build, so it is not counted.
+        """
+        try:
+            instructions = _instructions(dockerfile_content)
+        except DockerfileError as e:
+            logger.debug("Could not read the ADD instructions: %s", e)
+            return False
+        return any(text.upper().split()[:1] == ["ADD"] for _, text in instructions)
+
     # Compose misconfiguration rules that describe a configuration weakness, and
     # the points each deducts from the configuration axis. Keyed by rule ID so a
     # renamed rule fails loudly in tests rather than silently scoring zero.
@@ -569,7 +585,7 @@ class SecurityScoreCalculator:
         # make its behaviour harder to audit. COPY is always preferred for
         # local file copies (Hadolint DL3020).
         # ------------------------------------------------------------------
-        if dockerfile_content and re.search(r'^\s*ADD\s+', dockerfile_content, re.MULTILINE | re.IGNORECASE):
+        if self._uses_add(dockerfile_content):
             logger.debug("Config score: ADD used instead of COPY (-5)")
             score -= 5
 

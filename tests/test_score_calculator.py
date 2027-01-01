@@ -655,5 +655,59 @@ class TestExposedPortsConfigScore(unittest.TestCase):
         self.assertGreaterEqual(SCORE_VERSION, 6)
 
 
+class TestAddInstructionConfigScore(unittest.TestCase):
+    """Only an ADD instruction costs points, not a line that starts with "add"."""
+
+    def _configuration(self, *lines):
+        content = "\n".join(
+            ("FROM alpine:3.20", "USER app", "HEALTHCHECK CMD true", *lines, "")
+        )
+        calc = SecurityScoreCalculator(skip_llm=True)
+        return calc._calculate_config_score(_results(), content)
+
+    def test_a_line_inside_another_instruction_is_not_an_add(self):
+        cases = {
+            "continuation": ("RUN git \\", "    add app.py"),
+            "uppercase continuation": ("RUN echo \\", "ADD app.py /app/"),
+            "comment in between": ("RUN apk \\", "  # tools", "  add curl"),
+            "heredoc": ("RUN <<EOF", "add app.py", "EOF"),
+        }
+        for label, lines in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._configuration(*lines), 100.0)
+
+    def test_an_add_instruction_still_deducts(self):
+        cases = {
+            "uppercase": ("ADD app.py /app/",),
+            "lowercase and indented": ("  add app.py /app/",),
+            "continued": ("ADD \\", "  app.py /app/"),
+            "after a continued RUN": ("RUN git \\", "  add app.py", "ADD a /a"),
+            "with a heredoc": ("ADD <<EOF /app/file", "text", "EOF"),
+            "two of them": ("ADD a /a", "ADD b /b"),
+            "in an earlier stage": (
+                "ADD a /a", "FROM alpine:3.20", "USER app", "HEALTHCHECK CMD true"
+            ),
+        }
+        for label, lines in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._configuration(*lines), 95.0)
+
+    def test_a_comment_and_onbuild_do_not_deduct(self):
+        for line in ("# ADD app.py /app/", "ONBUILD ADD app.py /app/"):
+            with self.subTest(line):
+                self.assertEqual(self._configuration(line), 100.0)
+
+    def test_add_is_not_judged_when_the_dockerfile_cannot_be_split(self):
+        """Docker cannot build it either. Same rule as for its base images."""
+        self.assertEqual(
+            self._configuration("ADD a /a", "RUN <<EOF"),
+            self._configuration("RUN <<EOF"),
+        )
+
+    def test_score_version_bumped(self):
+        from docksec.score_calculator import SCORE_VERSION
+        self.assertGreaterEqual(SCORE_VERSION, 13)
+
+
 if __name__ == "__main__":
     unittest.main()
