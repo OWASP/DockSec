@@ -375,6 +375,17 @@ class TestCLI(unittest.TestCase):
         finally:
             self._close_file_handlers()
 
+    @patch('sys.argv', ['docksec', '--ai-only', '--scan-only', None])
+    def test_ai_only_and_scan_only_exit_2(self):
+        """--ai-only combined with --scan-only is a usage error (exit code 2)."""
+        from docksec.cli import main
+
+        argv = ['docksec', '--ai-only', '--scan-only', self.test_dockerfile]
+        with patch.object(sys, "argv", argv), patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as ctx:
+                main()
+        self.assertEqual(ctx.exception.code, 2)
+
     def test_config_on_another_drive_shows_the_full_path(self):
         """On Windows, relpath raises when the config is on another drive."""
         from docksec.cli import main

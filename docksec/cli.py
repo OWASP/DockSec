@@ -1007,6 +1007,10 @@ def _main_impl(audit_state: _AuditState) -> int:
     if args.image_only and args.scan_only:
         output.error("--image-only and --scan-only cannot be used together (use --image-only for image-only scanning)")
         return 2
+
+    if args.ai_only and args.scan_only:
+        output.error("--ai-only and --scan-only cannot be used together (AI analysis requires a Dockerfile to analyze)")
+        return 2
     
     # Validate Dockerfile requirement
     if not args.image_only and not args.compose and not args.dockerfile:
