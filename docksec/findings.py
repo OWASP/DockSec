@@ -492,6 +492,7 @@ _WGET_VALUE_OPTS = frozenset(
 )
 _WGET_SHORT_VALUE_CHARS = frozenset("oaiBtTQUe")
 _REMOTE_NAME_SENTINEL = object()
+_HEREDOC_INSTRUCTIONS = frozenset({"RUN", "COPY", "ADD"})
 _HEREDOC_RE = re.compile(
     r"""'[^']*'|"[^"]*"|<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2"""
 )
@@ -570,16 +571,32 @@ def _iter_dockerfile_instructions(
 
         logical = " ".join(p for p in parts if p)
 
+        tokens = logical.split(None, 1)
+        if not tokens:
+            idx += 1
+            continue
+        keyword = tokens[0].upper()
+        heredoc_keyword = keyword
+        if keyword == "ONBUILD" and len(tokens) > 1:
+            inner = tokens[1].split(None, 1)
+            heredoc_keyword = inner[0].upper() if inner else ""
+
         # Consume BuildKit heredoc bodies (e.g. RUN <<EOF ... EOF) so they are
         # attached to the instruction instead of parsed as top-level lines.
-        # Strip quoted strings first and verify a closing delimiter exists ahead
+        # Only RUN, COPY, and ADD (including behind ONBUILD) support heredocs;
+        # other instructions like LABEL must not swallow subsequent lines.
+        # Quoted strings are skipped and a closing delimiter must exist ahead
         # so inline bit-shifts like `python3 -c "x = a << b"` cannot swallow the
         # rest of the Dockerfile.
-        heredoc_matches = [
-            (m.group(1), m.group(3))
-            for m in _HEREDOC_RE.finditer(logical)
-            if m.group(3)
-        ]
+        heredoc_matches = (
+            [
+                (m.group(1), m.group(3))
+                for m in _HEREDOC_RE.finditer(logical)
+                if m.group(3)
+            ]
+            if heredoc_keyword in _HEREDOC_INSTRUCTIONS
+            else []
+        )
         if heredoc_matches:
             heredoc_body: List[str] = []
             for strip_tabs, delimiter in heredoc_matches:
@@ -600,10 +617,8 @@ def _iter_dockerfile_instructions(
                 logical = logical + "\n" + "\n".join(heredoc_body)
 
         tokens = logical.split(None, 1)
-        if tokens:
-            keyword = tokens[0].upper()
-            args = tokens[1] if len(tokens) > 1 else ""
-            instructions.append((start_line, end_line, keyword, args))
+        args = tokens[1] if len(tokens) > 1 else ""
+        instructions.append((start_line, end_line, keyword, args))
         idx += 1
 
     return instructions
