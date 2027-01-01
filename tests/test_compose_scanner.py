@@ -714,6 +714,71 @@ def test_cli_reports_included_files_as_a_gap(
         assert "./worker.yml" in gap["message"]
 
 
+@pytest.mark.parametrize(
+    "inventory, success, build, expected",
+    [
+        (False, True, False, 3),
+        (False, True, True, 3),
+        (True, True, False, 0),
+        (None, True, False, 0),
+        # A failed scan is reported as such, not as a missing inventory.
+        (False, False, False, 3),
+    ],
+)
+def test_cli_reports_service_images_without_os_packages_as_a_gap(
+    tmp_path, mocker, capsys, inventory, success, build, expected
+):
+    image = "gcr.io/distroless/static-debian12:nonroot"
+    service = f"    image: {image}\n"
+    if build:
+        (tmp_path / "Dockerfile").write_text("FROM scratch\n")
+        service += f"    build: {tmp_path}\n"
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n" + service)
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
+    result = {
+        "dockerfile_scan": {"success": True, "output": ""},
+        "image_scan": {
+            "success": success,
+            "output": "",
+            "os_package_inventory": inventory,
+        },
+        "json_data": [],
+    }
+    scanner.run_image_only_scan.return_value = result
+    scanner.run_full_scan.return_value = result
+    mocker.patch.dict("os.environ")
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-kev", "--json", "--incomplete-policy", "fail"]
+    argv += ["--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    assert exit_code == expected
+    messages = [
+        gap["message"] for gap in completeness["gaps"]
+        if gap["code"] == "NO_OS_PACKAGE_INVENTORY"
+    ]
+    if inventory is False and success:
+        (message,) = messages
+        assert f"app: {image}" in message
+    else:
+        assert messages == []
+
+
 def test_compose_image_findings_name_their_image(tmp_path, mocker):
     """The fix plan keys package upgrades on the image, so each service's
     image findings must say which image they came from (#388)."""
