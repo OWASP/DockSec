@@ -180,6 +180,41 @@ class TestExposedCredentialsEnvParsing(unittest.TestCase):
             )
         )
 
+    def test_quoted_keys_and_spaced_equals_are_detected(self):
+        calc = SecurityScoreCalculator(skip_llm=True)
+        detected = (
+            'ENV "DB_PASSWORD"=z\n',
+            "ENV 'DB_PASSWORD'=z\n",
+            "ENV DB_PASSWORD =z\n",
+            "ENV DB_PASSWORD= z\n",
+            "ENV DB_PASSWORD = z\n",
+            'ENV "DB_PASSWORD" z\n',
+            "ENV A=1 DB_PASSWORD =z\n",
+            'ENV A=1 "DB_PASSWORD"=z\n',
+        )
+        for block in detected:
+            with self.subTest(block=block):
+                self.assertTrue(
+                    calc._has_exposed_credentials(f"FROM alpine\n{block}"),
+                    block,
+                )
+
+    def test_quoted_and_spaced_max_tokens_is_not_detected(self):
+        calc = SecurityScoreCalculator(skip_llm=True)
+        skipped = (
+            'ENV "MAX_TOKENS"=4096\n',
+            "ENV MAX_TOKENS =4096\n",
+            "ENV MAX_TOKENS= 4096\n",
+            "ENV MAX_TOKENS = 4096\n",
+            'ENV "MAX_TOKENS" 4096\n',
+        )
+        for block in skipped:
+            with self.subTest(block=block):
+                self.assertFalse(
+                    calc._has_exposed_credentials(f"FROM alpine\n{block}"),
+                    block,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

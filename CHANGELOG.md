@@ -33,8 +33,9 @@ All notable changes to DockSec are documented in this file.
   Non-secret names such as `AUTHOR`, `TOKENIZER_CACHE`,
   `POSTGRES_HOST_AUTH_METHOD`, `TOKEN_TTL` and `ACCESS_TOKEN_EXPIRE_MINUTES`
   are not flagged. Dockerfile scoring inspects every `key=value` pair on an
-  `ENV` instruction, including multi-key and backslash-continued lines, so
-  `ENV A=1 DB_PASSWORD=z` is detected. Redaction stays fail-closed on the
+  `ENV` instruction, including multi-key and backslash-continued lines, quoted
+  keys, and whitespace around `=`, so `ENV A=1 DB_PASSWORD=z` and
+  `ENV DB_PASSWORD =x` are detected. Redaction stays fail-closed on the
   original substring regex (no `*_FILE` / `*_PATH` exemption, and `MAX_TOKENS`
   values are still masked before they reach a model). `score_version` is now
   14. (#427)

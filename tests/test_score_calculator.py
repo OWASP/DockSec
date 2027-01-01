@@ -837,6 +837,42 @@ class TestNonSecretTokenEnv(unittest.TestCase):
             )
         )
 
+    def test_quoted_keys_and_spaced_equals_are_detected(self):
+        """Quoted keys and whitespace around '=' used to skip the score cap."""
+        for line in (
+            'ENV "DB_PASSWORD"=hunter2',
+            "ENV 'DB_PASSWORD'=hunter2",
+            "ENV DB_PASSWORD =x",
+            "ENV DB_PASSWORD= x",
+            "ENV DB_PASSWORD = x",
+            'ENV "DB_PASSWORD" hunter2',
+            "ENV 'DB_PASSWORD' hunter2",
+            'ENV "DB_PASSWORD" =hunter2',
+            "ENV A=1 DB_PASSWORD =x",
+            'ENV A=1 "DB_PASSWORD"=z',
+            "ENV A 1 DB_PASSWORD=z",
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(
+                    self.calc._has_exposed_credentials(f"FROM alpine\n{line}\n"),
+                    line,
+                )
+
+    def test_quoted_and_spaced_max_tokens_is_still_not_a_credential(self):
+        for line in (
+            'ENV "MAX_TOKENS"=4096',
+            "ENV MAX_TOKENS =4096",
+            "ENV MAX_TOKENS= 4096",
+            "ENV MAX_TOKENS = 4096",
+            'ENV "MAX_TOKENS" 4096',
+            "ENV A=1 MAX_TOKENS =4096",
+        ):
+            with self.subTest(line=line):
+                self.assertFalse(
+                    self.calc._has_exposed_credentials(f"FROM alpine\n{line}\n"),
+                    line,
+                )
+
     def test_max_tokens_does_not_cap_the_score(self):
         import os
         import tempfile
@@ -900,6 +936,31 @@ class TestNonSecretTokenEnv(unittest.TestCase):
             "USER nobody\n"
             "HEALTHCHECK CMD true\n"
             "ENV A=1 DB_PASSWORD=hunter2\n"
+        )
+        handle, path = tempfile.mkstemp(prefix="Dockerfile.")
+        try:
+            os.write(handle, content.encode("utf-8"))
+            os.close(handle)
+            results = _results(
+                dockerfile_path=path,
+                dockerfile_skipped=False,
+                dockerfile_success=True,
+                image_skipped=False,
+            )
+            overall = self.calc.get_score_breakdown(results)["overall"]
+            self.assertLessEqual(overall, 20.0)
+        finally:
+            os.unlink(path)
+
+    def test_spaced_equals_secret_env_still_caps_the_score(self):
+        import os
+        import tempfile
+
+        content = (
+            "FROM python:3.12-slim\n"
+            "USER nobody\n"
+            "HEALTHCHECK CMD true\n"
+            "ENV DB_PASSWORD =hunter2\n"
         )
         handle, path = tempfile.mkstemp(prefix="Dockerfile.")
         try:
