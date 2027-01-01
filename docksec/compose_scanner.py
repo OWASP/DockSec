@@ -677,6 +677,9 @@ class ComposeOrchestrator:
         any_dockerfile_linted = False
         failed_services = []
         missing_dockerfiles: List[Dict[str, str]] = []
+        # Images scanned without an OS package list, so a clean result proves
+        # nothing about their OS packages.
+        no_os_inventory: List[Dict[str, str]] = []
         
         for service_name, config in services.items():
             if not isinstance(config, dict):
@@ -819,6 +822,10 @@ class ComposeOrchestrator:
                             if image_name:
                                 f['Image'] = image_name
                         all_findings.extend(res['json_data'])
+
+                scanned = res['image_scan']
+                if scanned.get('success') and scanned.get('os_package_inventory') is False:
+                    no_os_inventory.append({"service": service_name, "image": image_name})
             except CompromisedScannerError:
                 # A refused binary is not a failed service: it stops the run, so
                 # the CLI can exit 3 instead of reporting every service as failed.
@@ -849,6 +856,7 @@ class ComposeOrchestrator:
             'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             'image_name': "Multiple Services",
             'missing_dockerfiles': missing_dockerfiles,
+            'no_os_inventory': no_os_inventory,
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,

@@ -311,6 +311,16 @@ def build(
             "No OS package inventory was found in this image (distroless or "
             "scratch base?). OS-level vulnerabilities could not be assessed.",
         )
+    # A Compose scan has one image per service, so it names the ones affected.
+    no_os_inventory = results.get("no_os_inventory") or []
+    if no_os_inventory:
+        images = ", ".join(f"{e['service']}: {e['image']}" for e in no_os_inventory)
+        completeness.detection_gap(
+            "NO_OS_PACKAGE_INVENTORY",
+            f"No OS package inventory was found in the image of "
+            f"{len(no_os_inventory)} compose service(s) ({images}; distroless or "
+            f"scratch base?). OS-level vulnerabilities could not be assessed.",
+        )
     # An unknown inventory state (None, e.g. Trivy returned empty
     # stdout, or a missing key on older/cached results) is not a gap:
     # only a confirmed absence of an inventory is reported, so an
