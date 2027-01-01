@@ -723,3 +723,67 @@ def test_get_console_creates_default_console_on_first_use(monkeypatch, json_mode
     assert console.file is (sys.stderr if json_mode else sys.stdout)
     assert output.get_console() is console
     assert output.is_json_mode() is json_mode
+
+
+def test_disabled_rules_removed_from_dockerfile_findings():
+    from docksec import cli as cli_mod
+
+    df_finding = {
+        "VulnerabilityID": "DS002",
+        "Severity": "HIGH",
+        "Title": "Image user should not be 'root'",
+        "Target": "Dockerfile",
+        "Line": 1,
+        "PkgName": "dockerfile",
+    }
+    results = {
+        "json_data": [df_finding],
+        "dockerfile_findings": [df_finding],
+        "dockerfile_scan": {"success": False, "output": "DS002 HIGH", "linted": True},
+    }
+
+    removed = cli_mod._apply_disabled_rules(results, {"ds002"}, output)
+
+    assert removed == 1
+    assert results["json_data"] == []
+    assert results["dockerfile_findings"] == []
+    quick_take = cli_mod._quick_take_lines(
+        results, output.count_by_severity(results["json_data"]), False
+    )
+    assert not any("DS002" in line for line in quick_take)
+
+
+def test_waived_rules_removed_from_dockerfile_findings(tmp_path, monkeypatch):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM alpine:3.20\n", encoding="utf-8")
+    ignore_file = tmp_path / ".docksec-ignore.yml"
+    ignore_file.write_text(
+        'ignores:\n  - id: "DS002"\n    reason: "accepted"\n', encoding="utf-8"
+    )
+    df_finding = {
+        "VulnerabilityID": "DS002",
+        "Severity": "HIGH",
+        "Title": "Image user should not be 'root'",
+        "Target": str(dockerfile),
+        "Line": 1,
+        "PkgName": "dockerfile",
+    }
+    results = _results(
+        json_data=[df_finding],
+        dockerfile_findings=[df_finding],
+    )
+    scanner = _scanner(results)
+    argv = [
+        "docksec",
+        str(dockerfile),
+        "--scan-only",
+        "--offline",
+        "--no-config",
+        "--ignore-file",
+        str(ignore_file),
+    ]
+
+    _run(tmp_path, monkeypatch, argv, scanner)
+
+    assert results["json_data"] == []
+    assert results["dockerfile_findings"] == []
