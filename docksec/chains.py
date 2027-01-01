@@ -126,23 +126,24 @@ def _service_networks(config: Dict) -> List[str]:
     return [str(networks)]
 
 
+def _key_value_pairs(variables) -> List[Tuple[str, str]]:
+    """Compose variables as (key, value), from a map or a list of KEY=value."""
+    if isinstance(variables, dict):
+        # A key without a value is passed through from the shell.
+        return [(str(k), "" if v is None else str(v)) for k, v in variables.items()]
+    if isinstance(variables, list):
+        pairs = []
+        for item in variables:
+            key, separator, value = str(item).partition("=")
+            if separator:
+                pairs.append((key, value))
+        return pairs
+    return []
+
+
 def _environment_pairs(config: Dict) -> List[Tuple[str, str]]:
     """The environment of a service as (key, value), from either syntax."""
-    env = config.get("environment")
-    if not env:
-        return []
-
-    pairs = []
-    if isinstance(env, dict):
-        # A key without a value is passed through from the shell.
-        pairs = [(str(k), "" if v is None else str(v)) for k, v in env.items()]
-    elif isinstance(env, list):
-        for item in env:
-            text = str(item)
-            if "=" in text:
-                key, value = text.split("=", 1)
-                pairs.append((key, value))
-    return pairs
+    return _key_value_pairs(config.get("environment"))
 
 
 def _is_credential_key(key: str) -> bool:

@@ -8,6 +8,9 @@ An `environment` entry whose key names a credential carries a literal value, or 
 `environment` value embeds a literal password in a connection URL (such as
 `DATABASE_URL: postgres://user:hunter2@db/app` or `REDIS_URL: redis://:hunter2@cache:6379`).
 
+The same is checked for `build.args`. Build arguments can be read from the image with
+`docker history`.
+
 Credential names match as whole segments after splitting on `_` and `-`, including
 concatenated and plural forms (`GITHUBTOKEN`, `DBPASSWORD`, `CREDENTIALS`, `access-key`).
 `PASS`, `PASSPHRASE` and `PASSCODE` count as the last word of a name (`DB_PASS`,
@@ -57,6 +60,10 @@ secrets:
   db_password:
     file: ./db_password.txt   # gitignored, or an external secret
 ```
+
+For a build argument, use a
+[build secret](https://docs.docker.com/build/building/secrets/) instead: a `secrets` entry under
+`build`, read with `RUN --mount=type=secret`.
 
 Interpolation (`POSTGRES_PASSWORD: ${DB_PASSWORD}` or `$DB_PASSWORD`) also satisfies this rule, since the value then
 comes from the environment rather than the file. A default written in the file
