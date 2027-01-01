@@ -1747,6 +1747,31 @@ def _apply_autofix(output, args, results, audit_state=None):
     return True
 
 
+def _compose_yaml():
+    """Return a safe YAML loader that reads Compose's own tags.
+
+    ``!reset`` removes a value and ``!override`` replaces the one from an earlier
+    file. In a single file they read as null and as the value written there.
+    """
+    from ruamel.yaml import YAML
+    from ruamel.yaml.constructor import SafeConstructor
+
+    class ComposeConstructor(SafeConstructor):
+        def construct_object(self, node, deep=False):
+            if node.tag == "!reset":
+                return None
+            if node.tag == "!override":
+                # Give the node the tag it would have without "!override".
+                # A plain scalar has the style None, or '' with ruamel's C parser.
+                plain = not getattr(node, "style", None)
+                node.tag = self.resolver.resolve(type(node), node.value, (plain, False))
+            return super().construct_object(node, deep=deep)
+
+    yaml = YAML(typ="safe")
+    yaml.Constructor = ComposeConstructor
+    return yaml
+
+
 def _load_compose_topology(compose_path):
     """Parse the compose file for its service topology.
 
@@ -1755,13 +1780,11 @@ def _load_compose_topology(compose_path):
     the analysis degrades to per-service reasoning.
     """
     try:
-        from ruamel.yaml import YAML
-
         from docksec.compose_scanner import expand_compose_defaults
 
         with open(compose_path, "r", encoding="utf-8") as handle:
             text = handle.read()
-        return YAML(typ="safe").load(expand_compose_defaults(text))
+        return _compose_yaml().load(expand_compose_defaults(text))
     except Exception as exc:  # noqa: BLE001 - topology is optional context
         from docksec.utils import get_custom_logger
         get_custom_logger(__name__).debug(f"Could not parse compose topology: {exc}")
