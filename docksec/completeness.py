@@ -21,6 +21,7 @@ import re
 import subprocess
 from typing import Dict, List, Optional
 
+from docksec import trivy_settings
 from docksec.findings import is_package_finding
 
 DETECTION = "detection"
@@ -33,8 +34,10 @@ _TOOL_VERSIONS: Optional[Dict[str, str]] = None
 
 def _tool_version(tool: str) -> Optional[str]:
     """Return a scanner's version string, or None if it cannot be determined."""
+    # Trivy reads trivy.yaml even to print its version.
+    run = trivy_settings.run if tool == "trivy" else subprocess.run
     try:
-        proc = subprocess.run(
+        proc = run(
             [tool, "--version"],
             capture_output=True,
             text=True,
@@ -288,6 +291,18 @@ def build(
             "IMAGE_SCAN_FAILED",
             "The image vulnerability scan failed; package vulnerabilities may "
             "be missing from these results.",
+        )
+
+    hidden: Dict[str, int] = {}
+    for entry in results.get("hidden_findings") or []:
+        hidden[entry["HiddenBy"]] = hidden.get(entry["HiddenBy"], 0) + 1
+    if hidden:
+        sources = ", ".join(f"{source}: {count}" for source, count in sorted(hidden.items()))
+        completeness.detection_gap(
+            "FINDINGS_HIDDEN_BY_SCANNER_SETTINGS",
+            f"{sum(hidden.values())} finding(s) were removed or rated lower by the "
+            f"scanners' own settings ({sources}), so the score and --fail-on do not "
+            f"fully count them. Waive them in .docksec-ignore.yml to accept them.",
         )
 
     # Signature checks that were requested but could not run. A check that was

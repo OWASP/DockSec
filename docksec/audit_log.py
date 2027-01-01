@@ -281,6 +281,7 @@ _KNOWN_AUDIT_IDS = frozenset(
         "compose_dockerfile_not_found",
         "compose_service_scan_failed",
         "eol_lookup_failed",
+        "findings_hidden_by_scanner_settings",
         "compose_include_not_scanned",
         "image_scan_failed",
         "image_signature_not_checked",

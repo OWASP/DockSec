@@ -22,17 +22,21 @@ info/warning/error are lint levels, and mapping them onto CRITICAL..LOW means
 inventing a scale - which is how a ``--fail-on`` gate becomes untrustworthy.
 """
 
+import contextlib
+import hashlib
 import json
 import os
 import posixpath
 import re
 import shlex
 import subprocess
-from typing import Dict, Iterable, List, Optional, Tuple
+from copy import deepcopy
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 from docksec import output as ui
+from docksec import trivy_settings
 from docksec.enums import Severity
-from docksec.utils import get_custom_logger
+from docksec.utils import get_custom_logger, temporary_file
 
 logger = get_custom_logger(__name__)
 
@@ -298,17 +302,32 @@ def _is_complete_json(raw: str, expected: type) -> bool:
         return False
 
 
-def run_hadolint(dockerfile_path: str) -> Tuple[bool, List[Dict], Optional[str]]:
+@contextlib.contextmanager
+def _default_hadolint_settings() -> Iterator[Tuple[List[str], Dict[str, str]]]:
+    """Yield arguments and an environment that undo the user's Hadolint settings."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("HADOLINT_")}
+    # Hadolint refuses a config file without any setting.
+    with temporary_file("ignored: []\n", ".yaml") as path:
+        yield ["--config", path], env
+
+
+def run_hadolint(
+    dockerfile_path: str, own_settings: bool = True
+) -> Tuple[bool, List[Dict], Optional[str]]:
     """Run Hadolint and return ``(ok, findings, error)``.
 
     ``ok`` is False only when Hadolint could not be run or produced unusable
-    output - findings themselves are a normal result, not a failure.
+    output - findings themselves are a normal result, not a failure. With
+    ``own_settings=False``, Hadolint runs without the user's ``.hadolint.yaml``
+    and ``HADOLINT_*`` variables.
     """
+    settings = contextlib.nullcontext(([], None)) if own_settings else _default_hadolint_settings()
     try:
-        result = subprocess.run(
-            ["hadolint", "-f", "json", dockerfile_path],
-            capture_output=True, text=True, timeout=HADOLINT_TIMEOUT, shell=False,
-        )
+        with settings as (args, env):
+            result = subprocess.run(
+                ["hadolint", *args, "-f", "json", dockerfile_path],
+                capture_output=True, text=True, timeout=HADOLINT_TIMEOUT, shell=False, env=env,
+            )
     except FileNotFoundError:
         return False, [], "Hadolint not found in PATH"
     except subprocess.TimeoutExpired:
@@ -331,7 +350,9 @@ def run_hadolint(dockerfile_path: str) -> Tuple[bool, List[Dict], Optional[str]]
     return True, parse_hadolint_json(result.stdout, dockerfile_path), None
 
 
-def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool, List[Dict], Optional[str]]:
+def run_trivy_config(
+    dockerfile_path: str, offline: bool = False, use_ignore_file: bool = True
+) -> Tuple[bool, List[Dict], Optional[str]]:
     """Run ``trivy config`` on the Dockerfile and nothing else.
 
     Trivy gets the file, not its folder. It reads a folder with everything below
@@ -353,9 +374,9 @@ def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool,
     cmd.append(path)
 
     try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, encoding="utf-8",
-            timeout=TRIVY_CONFIG_TIMEOUT, shell=False,
+        result = trivy_settings.run_scan(
+            cmd, use_ignore_file=use_ignore_file, capture_output=True, text=True,
+            encoding="utf-8", timeout=TRIVY_CONFIG_TIMEOUT, shell=False,
         )
     except FileNotFoundError:
         return False, [], "Trivy not found in PATH"
@@ -1613,17 +1634,86 @@ def deduplicate_ai_findings(
     return existing_findings + kept, dropped
 
 
+def _find_hidden(
+    dockerfile_path: str,
+    offline: bool,
+    hadolint_findings: List[Dict],
+    trivy_findings: List[Dict],
+    ignored_ids: Iterable[str],
+) -> Tuple[List[Dict], List[str]]:
+    """Find what the scanners' own ignore settings removed or rated lower.
+
+    Returns ``(hidden, errors)``, with the rule and the origin of the setting for
+    each finding. ``trivy config`` cannot list what it ignored, and Hadolint has
+    no option for it either, so both run once more without those settings and the
+    results are compared.
+    """
+    errors: List[str] = []
+    ignore_file = trivy_settings.ignore_file()
+    # The form in which Trivy names it in an image report.
+    ignore_file_name = os.path.normpath(ignore_file or "").replace(os.sep, "/")
+
+    ok, all_hadolint, error = run_hadolint(dockerfile_path, own_settings=False)
+    if not ok:
+        errors.append(f"Could not check what Hadolint's settings hide: {error}")
+        all_hadolint = deepcopy(hadolint_findings)
+
+    all_trivy = deepcopy(trivy_findings)
+    if ignore_file:
+        ok, found, error = run_trivy_config(dockerfile_path, offline=offline, use_ignore_file=False)
+        if ok:
+            all_trivy = found
+        else:
+            errors.append(f"Could not check what {ignore_file_name} hides: {error}")
+
+    def key(finding: Dict) -> Tuple:
+        return finding["VulnerabilityID"], finding.get("Line")
+
+    # Both sides go through deduplicate, so a finding that the other scanner
+    # still reports does not count as hidden.
+    reported, _ = deduplicate(deepcopy(hadolint_findings), deepcopy(trivy_findings))
+    expected, _ = deduplicate(all_hadolint, all_trivy)
+    ranks = {key(f): Severity.rank(f["Severity"]) for f in reported}
+    hidden = [
+        {
+            "VulnerabilityID": finding["VulnerabilityID"],
+            "HiddenBy": (
+                ignore_file_name if finding["Source"] == "trivy-config" else "Hadolint settings"
+            ),
+        }
+        for finding in {key(f): f for f in expected}.values()
+        if finding["VulnerabilityID"] not in ignored_ids
+        and ranks.get(key(finding), -1) < Severity.rank(finding["Severity"])
+    ]
+    return hidden, errors
+
+
+def hadolint_fingerprint(dockerfile_path: str) -> str:
+    """Identify what Hadolint reports now, for the cache key.
+
+    Hadolint reads its settings from several places, so its result is compared
+    and not the files. It takes a fraction of a second.
+    """
+    _, found, error = run_hadolint(dockerfile_path)
+    return hashlib.sha256(json.dumps([found, error], sort_keys=True).encode()).hexdigest()
+
+
 def scan_dockerfile_findings(
     dockerfile_path: str,
     offline: bool = False,
     ignored_ids: Optional[Iterable[str]] = None,
+    hidden: Optional[List[Dict]] = None,
 ) -> Tuple[List[Dict], List[str]]:
     """Run both Dockerfile scanners and return ``(findings, errors)``.
 
     Errors are returned rather than raised: one scanner failing should degrade
     coverage, not abort the run. The caller records them as detection gaps so
     the shortfall is reported rather than silently absorbed.
+
+    Pass a list as ``hidden`` to receive what the scanners' own ignore settings
+    removed, as ``{"VulnerabilityID", "HiddenBy"}`` entries.
     """
+    ignored_ids = set(ignored_ids or ())
     if not dockerfile_has_instructions(dockerfile_path):
         return [empty_dockerfile_finding(dockerfile_path)], []
 
@@ -1638,6 +1728,14 @@ def scan_dockerfile_findings(
     if not trivy_ok:
         errors.append(trivy_error or "Trivy config scan failed")
         trivy_findings = []
+
+    # A scanner that failed is already reported, and there is nothing to compare.
+    if hidden is not None and hadolint_ok and trivy_ok:
+        found_hidden, hidden_errors = _find_hidden(
+            dockerfile_path, offline, hadolint_findings, trivy_findings, ignored_ids
+        )
+        hidden.extend(found_hidden)
+        errors.extend(hidden_errors)
 
     findings, dropped = deduplicate(hadolint_findings, trivy_findings)
     if dropped:
@@ -1654,8 +1752,7 @@ def scan_dockerfile_findings(
             f"Dropped {ai_dropped} AI Dockerfile finding(s) duplicated by Trivy/Hadolint"
         )
     if ignored_ids:
-        excluded = set(ignored_ids)
-        findings = [f for f in findings if f.get("VulnerabilityID") not in excluded]
+        findings = [f for f in findings if f.get("VulnerabilityID") not in ignored_ids]
 
     findings.sort(
         key=lambda f: (-Severity.rank(f.get("Severity")), f.get("Line") or 0,

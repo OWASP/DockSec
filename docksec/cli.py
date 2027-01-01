@@ -144,12 +144,17 @@ def _apply_disabled_rules(results, disabled_rules, output, audit_state=None):
     output, and the --fail-on gate, so a disabled rule is invisible everywhere.
     Matching is case-insensitive on VulnerabilityID, consistent with waivers.
     """
+    disabled = {rule.lower() for rule in disabled_rules or ()}
+    if disabled and results.get("hidden_findings"):
+        results["hidden_findings"] = [
+            finding for finding in results["hidden_findings"]
+            if str(finding.get("VulnerabilityID", "")).lower() not in disabled
+        ]
     if not disabled_rules or not results.get("json_data"):
         if audit_state is not None:
             audit_state.update(disabled_rule_ids=[])
         return 0
 
-    disabled = {rule.lower() for rule in disabled_rules}
     kept = []
     removed = 0
     removed_ids = set()
@@ -1283,6 +1288,12 @@ def _main_impl(audit_state: _AuditState) -> int:
                 kept_findings, suppressed_count, removed_findings = (
                     apply_ignores(results.get("json_data", []), ignore_entries)
                 )
+                # A waived finding is accepted, also when a scanner's own
+                # settings hid it first.
+                if results.get("hidden_findings"):
+                    results["hidden_findings"], _, _ = apply_ignores(
+                        results["hidden_findings"], ignore_entries
+                    )
                 # Which waivers actually applied, for the audit log: IDs
                 # come from the findings apply_ignores removed, so ids and
                 # count always come from the same operation. Kept in

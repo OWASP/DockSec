@@ -247,3 +247,25 @@ The check reads `trivy --version`, and accepts the forms real builds print: a
 compromised set is compared on the `X.Y.Z` core, so a rebuilt or vendor-patched
 artifact of one of those releases is refused with whatever suffix it reports.
 There is no flag to skip the check.
+
+### Trivy and Hadolint settings
+
+Trivy reads `TRIVY_*` environment variables and a `trivy.yaml` file. DockSec
+decides which of these settings reach Trivy, and a warning names the others:
+
+| Setting | `trivy.yaml` in the current directory | `TRIVY_*` variables, or a file named in `TRIVY_CONFIG` |
+| --- | --- | --- |
+| Registry login, timeout, log level, telemetry | Applied | Applied |
+| What the scan is checked against: database and checks repositories, cache, server, registry mirrors, platform, image source, certificates | Not applied | Applied |
+| What is reported, such as `severity`, `scan.scanners` or `vulnerability.ignore-unfixed` | Not applied | Not applied |
+
+A `trivy.yaml` in the current directory can belong to the project being scanned,
+so it cannot choose its own vulnerability database. If you trust the file, for
+example because it names your database mirror, set `TRIVY_CONFIG=trivy.yaml`.
+
+`.trivyignore`, `.hadolint.yaml` and `HADOLINT_*` variables still work. When they
+remove a finding or lower its severity, DockSec counts it and reports the scan as
+incomplete with the gap `FINDINGS_HIDDEN_BY_SCANNER_SETTINGS`, so
+`--incomplete-policy fail` exits `3`. To accept a finding without a gap, add it to
+[`.docksec-ignore.yml`](#waivers). Ignore comments inside the Dockerfile are
+applied and not counted.
