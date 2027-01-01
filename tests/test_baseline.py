@@ -125,17 +125,24 @@ class TestLoadSaveBaseline(unittest.TestCase):
 
     def test_load_asks_to_save_a_file_from_an_older_version_again(self):
         old = ["CVE-1|api (debian 12.8)|openssl"]
+        for data in ({"fingerprints": old}, {"version": 2, "fingerprints": old}):
+            with self.subTest(data=data), patch("docksec.baseline.ui.warn") as warn:
+                _, info = self._load(data)
+                info.assert_called_once()
+                self.assertIn("--update-baseline", info.call_args[0][0])
+                warn.assert_not_called()
         for data in (
-            {"fingerprints": old},
-            {"version": 2, "fingerprints": old},
+            {"fingerprints": ["image-unsigned|ghcr.io/acme/api:42|ghcr.io/acme/api"]},
+            {"version": 2, "fingerprints": ["image-unsigned|ghcr.io/acme/api:42|ghcr.io/acme/api"]},
             {"version": 3, "fingerprints": [
                 f"{old[0]}|HIGH", "image-unsigned|ghcr.io/acme/api:42|ghcr.io/acme/api|MEDIUM",
             ]},
         ):
-            with self.subTest(data=data):
+            with self.subTest(data=data), patch("docksec.baseline.ui.warn") as warn:
                 _, info = self._load(data)
-                info.assert_called_once()
-                self.assertIn("--update-baseline", info.call_args[0][0])
+                warn.assert_called_once()
+                self.assertIn("--update-baseline", warn.call_args[0][0])
+                info.assert_not_called()
         for data in (
             {"fingerprints": []},
             {"version": 2, "fingerprints": []},
@@ -146,9 +153,10 @@ class TestLoadSaveBaseline(unittest.TestCase):
             ]},
             {"version": 4, "fingerprints": [f"{old[0]}|HIGH"]},
         ):
-            with self.subTest(data=data):
+            with self.subTest(data=data), patch("docksec.baseline.ui.warn") as warn:
                 _, info = self._load(data)
                 info.assert_not_called()
+                warn.assert_not_called()
 
     def test_load_does_not_change_a_file_from_this_version(self):
         entry = _fingerprint("a:b.yml:8080:3", "docker-compose")
@@ -614,10 +622,12 @@ class TestProvenanceBaseline(unittest.TestCase):
                     },
                     f,
                 )
-            with patch("docksec.baseline.ui.info") as info:
+            with patch("docksec.baseline.ui.info") as info, \
+                    patch("docksec.baseline.ui.warn") as warn:
                 loaded = baseline.load_baseline(path)
-            info.assert_called_once()
-            message = info.call_args[0][0]
+            info.assert_not_called()
+            warn.assert_called_once()
+            message = warn.call_args[0][0]
             self.assertIn("--update-baseline", message)
             self.assertIn("in memory", message)
             self.assertIn("file on disk is unchanged", message)
@@ -684,12 +694,14 @@ class TestProvenanceBaseline(unittest.TestCase):
                     saved = known if version == 2 else f"{known}|MEDIUM"
                     with open(path, "w") as f:
                         json.dump({"version": version, "fingerprints": [saved]}, f)
-                    with patch("docksec.baseline.ui.info") as info:
+                    with patch("docksec.baseline.ui.info") as info, \
+                            patch("docksec.baseline.ui.warn") as warn:
                         loaded = baseline.load_baseline(path)
                     absolute = baseline._to_absolute(known, root)
                     self.assertEqual(
                         loaded, [absolute if version == 2 else f"{absolute}|MEDIUM"]
                     )
+                    warn.assert_not_called()
                     if version == 3:
                         info.assert_not_called()
                     finding = {
@@ -707,10 +719,38 @@ class TestProvenanceBaseline(unittest.TestCase):
             path = os.path.join(d, "baseline.json")
             with open(path, "w") as f:
                 json.dump({"version": 4, "fingerprints": [entry]}, f)
-            with patch("docksec.baseline.ui.info") as info:
+            with patch("docksec.baseline.ui.info") as info, \
+                    patch("docksec.baseline.ui.warn") as warn:
                 loaded = baseline.load_baseline(path)
         info.assert_not_called()
+        warn.assert_not_called()
         self.assertEqual(loaded, [entry])
+
+    def test_unprefixed_relative_dockerfile_entry_is_not_normalized_on_load(self):
+        """An older v3 entry storing a bare relative Dockerfile path (without ./)
+        is left as-is with no load warning and reports the resolved-path finding
+        as new until saved again."""
+        with tempfile.TemporaryDirectory() as d:
+            root = os.path.realpath(d)
+            path = os.path.join(root, "baseline.json")
+            dockerfile = os.path.join(root, "Dockerfile")
+            saved = "image-unsigned|Dockerfile|python|MEDIUM"
+            with open(path, "w") as f:
+                json.dump({"version": 3, "fingerprints": [saved]}, f)
+            with patch("docksec.baseline.ui.info") as info, \
+                    patch("docksec.baseline.ui.warn") as warn:
+                loaded = baseline.load_baseline(path)
+        info.assert_not_called()
+        warn.assert_not_called()
+        self.assertEqual(loaded, [saved])
+        finding = {
+            "VulnerabilityID": "image-unsigned",
+            "Target": dockerfile,
+            "PkgName": "python",
+            "Severity": "MEDIUM",
+            "Line": 1,
+        }
+        self.assertEqual(baseline.new_findings({"json_data": [finding]}, loaded), [finding])
 
     def test_v2_tagged_provenance_entry_normalizes_and_reports_migration(self):
         with tempfile.TemporaryDirectory() as d:
@@ -725,10 +765,12 @@ class TestProvenanceBaseline(unittest.TestCase):
                     },
                     f,
                 )
-            with patch("docksec.baseline.ui.info") as info:
+            with patch("docksec.baseline.ui.info") as info, \
+                    patch("docksec.baseline.ui.warn") as warn:
                 loaded = baseline.load_baseline(path)
-        info.assert_called_once()
-        message = info.call_args[0][0]
+        info.assert_not_called()
+        warn.assert_called_once()
+        message = warn.call_args[0][0]
         self.assertIn("--update-baseline", message)
         self.assertIn("normalized in memory without tags or digests", message)
         self.assertNotIn("accept that many findings", message)

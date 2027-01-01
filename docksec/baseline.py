@@ -201,11 +201,10 @@ def load_baseline(path: str) -> List[str]:
                 stripped_tags = stripped_tags or upgraded != known
                 known = upgraded
             entries.append(f"{known}|{severity}")
-        # Only ask for a new save when loading actually rewrote an entry, so a
-        # version 3 file without tagged unsigned image entries is not flagged
-        # on every run.
+        # Only warn when loading actually rewrote an entry, so a version 3 file
+        # without tagged unsigned image entries is not flagged on every run.
         if stripped_tags:
-            ui.info(
+            ui.warn(
                 f"{path} was saved by an older DockSec version. Unsigned image "
                 f"entries are normalized in memory without tags or digests, so "
                 f"entries for different tags of one repository accept that many "
@@ -229,7 +228,8 @@ def load_baseline(path: str) -> List[str]:
             if stripped_tags
             else ""
         )
-        ui.info(
+        notify = ui.warn if stripped_tags else ui.info
+        notify(
             f"{path} was saved by an older DockSec version. With that file, a finding "
             f"whose severity rises and a second match of the same rule in the same place do "
             f"not count as new.{note} The file on disk is unchanged; review the findings "

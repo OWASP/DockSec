@@ -73,10 +73,12 @@ load to match `"version": 4`, without rewriting the file on disk. A higher
 severity is still reported, and entries for several tags of one unsigned
 repository accept that many findings for any tag or digest of it;
 `image-unexpected-signer` entries keep their tag or digest intact. When loading
-normalizes an entry, DockSec asks you to review the findings and save the file
-again with `--update-baseline`. If an older baseline recorded an unprefixed
-relative Dockerfile path on an image signature entry (such as `Dockerfile`),
-review the findings and save it again with `--update-baseline`.
+normalizes an entry, DockSec prints a warning asking you to review the findings
+and save the file again with `--update-baseline`. Older baselines that recorded
+an unprefixed relative Dockerfile path on an image signature entry (such as
+`Dockerfile` rather than `./Dockerfile`) are not normalized on load: no load
+warning is printed, and those findings appear as new until you review them and
+save the baseline again with `--update-baseline`.
 
 Dockerfile paths are stored relative to the baseline file, so a committed
 baseline works on every machine and in CI. If you move the baseline file or the
