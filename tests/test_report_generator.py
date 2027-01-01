@@ -1152,13 +1152,13 @@ def test_sarif_report_compose_subdirectory_prefixes_service_uris(tmp_path, monke
         ]
 
     assert locations == [
-        {"artifactLocation": {"uri": "docker-compose.yml"}, "region": {"startLine": 8}},
+        {"artifactLocation": {"uri": "deploy/docker-compose.yml"}, "region": {"startLine": 8}},
         {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 12}},
         {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 10}},
         {"artifactLocation": {"uri": "deploy/services/api/Dockerfile"}, "region": {"startLine": 5}},
         {"artifactLocation": {"uri": "shared/Dockerfile"}, "region": {"startLine": 3}},
-        {"artifactLocation": {"uri": "docker-compose.yml"}},
-        {"artifactLocation": {"uri": "docker-compose.yml"}},
+        {"artifactLocation": {"uri": "deploy/docker-compose.yml"}},
+        {"artifactLocation": {"uri": "deploy/docker-compose.yml"}},
     ]
 
 
@@ -1194,6 +1194,41 @@ def test_sarif_artifact_uri_uses_dockerfile_basename(tmp_path, sample_scan_info)
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
     results = {"dockerfile_path": "/some/deep/path/Dockerfile"}
     assert rg._sarif_artifact_uri(results) == "Dockerfile"
+
+
+@pytest.mark.parametrize("absolute", [True, False])
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("Dockerfile", "Dockerfile"),
+        ("services/api/Dockerfile", "services/api/Dockerfile"),
+        ("./deploy/docker-compose.yml", "deploy/docker-compose.yml"),
+        ("../other/Dockerfile", "Dockerfile"),
+    ],
+)
+def test_sarif_results_point_at_the_file_in_its_subfolder(
+    tmp_path, monkeypatch, path, expected, absolute
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    results = make_results([{
+        "VulnerabilityID": "DS002",
+        "Target": path,
+        "PkgName": "dockerfile",
+        "Severity": "HIGH",
+        "Title": "Image runs as root",
+        "Line": 3,
+    }])
+    # The scanner stores the resolved path, a Compose scan the one it was given.
+    results["dockerfile_path"] = os.path.abspath(path) if absolute else path
+    rg = ReportGenerator(image_name="docksec_report", results_dir=str(tmp_path))
+    with open(rg.generate_sarif_report(results)) as f:
+        (result,) = json.load(f)["runs"][0]["results"]
+    assert result["locations"][0]["physicalLocation"] == {
+        "artifactLocation": {"uri": expected},
+        "region": {"startLine": 3},
+    }
 
 
 def test_sarif_artifact_uri_falls_back_to_image_name_for_image_only_scans(tmp_path):
