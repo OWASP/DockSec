@@ -10,6 +10,8 @@ An `environment` entry whose key names a credential carries a literal value, or 
 
 Credential names match as whole segments after splitting on `_` and `-`, including
 concatenated and plural forms (`GITHUBTOKEN`, `DBPASSWORD`, `CREDENTIALS`, `access-key`).
+`PASS`, `PASSPHRASE` and `PASSCODE` count as the last word of a name (`DB_PASS`,
+`SSH_KEY_PASSPHRASE`), except in nginx directives such as `PROXY_PASS`.
 Quantity knobs on an explicit allowlist are not flagged: `MAX_TOKENS`,
 `TOKENIZERS_PARALLELISM`, `TOKEN_BUDGET`, `MAX_NEW_TOKENS`, and similar names, plus
 documented vendor-prefixed knobs such as `OPENAI_MAX_TOKENS`. Generic prefixes such

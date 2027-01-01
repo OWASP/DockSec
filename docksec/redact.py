@@ -62,6 +62,10 @@ _SECRET_CONCAT_PAIRS = frozenset({
     "authkey", "authkeys",
 })
 
+# Short forms of password. Matched as a whole last word of the name only, so
+# DB_PASS and DB_PASS2 count, and COMPASS, BYPASS and PASS_THROUGH do not.
+_SHORT_PASSWORD_WORDS = frozenset({"pass", "passphrase", "passcode"})
+
 # Common non-secret names that contain "auth" as a substring.
 _AUTHOR_WORDS = frozenset({"author", "authors"})
 
@@ -105,6 +109,12 @@ PASSWORD_SWITCHES = frozenset({
     "mysql_random_root_password",
     "mariadb_random_root_password",
     "mysql_onetime_password",
+})
+
+# nginx directives that templates read from the environment. Their value is the
+# address of a backend.
+_PROXY_DIRECTIVES = frozenset({
+    "proxy_pass", "fastcgi_pass", "uwsgi_pass", "scgi_pass", "grpc_pass",
 })
 
 
@@ -167,11 +177,19 @@ def _has_secret_segment_pair(parts: list) -> bool:
     return any(pair in _SECRET_SEGMENT_PAIRS for pair in zip(normalized, normalized[1:]))
 
 
+def _ends_with_short_password(parts: list) -> bool:
+    """True when the last word is PASS or similar: ``DB_PASS``, ``DB_PASS_1``."""
+    words = [part for part in _pair_segments(parts) if not part.isdigit()]
+    return bool(words) and words[-1] in _SHORT_PASSWORD_WORDS
+
+
 def _has_credential_segment(key: str) -> bool:
     parts = _segments(key)
     if not parts:
         return False
     if _has_secret_segment_pair(parts):
+        return True
+    if _ends_with_short_password(parts):
         return True
     return any(_segment_is_credential(part) for part in parts)
 
@@ -230,7 +248,8 @@ def is_secret_env_key(key: str) -> bool:
     ``API_TOKEN``, ``GITHUBTOKEN`` and ``CREDENTIALS`` are secrets while
     ``MAX_TOKENS`` and ``TOKENIZERS_PARALLELISM`` are not. ``OAUTH_CLIENT``
     and ``BASICAUTH`` still match; ``AUTHOR`` and ``POSTGRES_HOST_AUTH_METHOD``
-    do not. Names ending in ``_FILE`` / ``_PATH`` hold a path to a secret,
+    do not. ``PASS``, ``PASSPHRASE`` and ``PASSCODE`` count only as the last
+    word, as in ``DB_PASS``. Names ending in ``_FILE`` / ``_PATH`` hold a path to a secret,
     not the secret, and are excluded from detection (redaction still masks
     their values). Official-image switches such as
     ``MYSQL_RANDOM_ROOT_PASSWORD`` are also excluded: their value is not a
@@ -239,7 +258,7 @@ def is_secret_env_key(key: str) -> bool:
     key_norm = str(key).lower().replace("-", "_")
     if key_norm.endswith(_SECRET_INDIRECTION_SUFFIXES):
         return False
-    if key_norm in PASSWORD_SWITCHES:
+    if key_norm in PASSWORD_SWITCHES or key_norm in _PROXY_DIRECTIVES:
         return False
     if _is_nonsecret_token_knob(key):
         return False

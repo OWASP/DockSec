@@ -217,13 +217,12 @@ def parse_hadolint_json(raw: str, target: str) -> List[Dict]:
 
 
 def parse_trivy_config_json(
-    raw: str, target: str, target_basename: Optional[str] = None
+    raw: str, target: str, trivy_target: Optional[str] = None
 ) -> List[Dict]:
     """Convert ``trivy config -f json`` output into structured findings.
 
-    ``trivy config`` scans a directory, so its output can include other config
-    files that happen to sit beside the Dockerfile. ``target_basename`` limits
-    the results to the file actually being scanned.
+    ``trivy_target`` is Trivy's name for the file being scanned, and limits the
+    results to it. A Dockerfile of the same name in a subfolder has another one.
     """
     if not raw or not raw.strip():
         return []
@@ -236,10 +235,8 @@ def parse_trivy_config_json(
 
     findings = []
     for result in (payload or {}).get("Results") or []:
-        if target_basename:
-            result_target = str(result.get("Target") or "")
-            if os.path.basename(result_target) != target_basename:
-                continue
+        if trivy_target and result.get("Target") != trivy_target:
+            continue
         for misconfig in result.get("Misconfigurations") or []:
             rule_id = normalize_rule_id(
                 misconfig.get("ID") or misconfig.get("AVDID") or ""
@@ -335,24 +332,25 @@ def run_hadolint(dockerfile_path: str) -> Tuple[bool, List[Dict], Optional[str]]
 
 
 def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool, List[Dict], Optional[str]]:
-    """Run ``trivy config`` against the Dockerfile's directory.
+    """Run ``trivy config`` on the Dockerfile and nothing else.
 
-    ``trivy config`` only accepts a directory - given a file it prints its usage
-    text and exits 0, which parses as "no findings" rather than an error. The
-    directory is scanned and the results are then filtered back down to the
-    target file. ``--file-patterns`` narrows the scan so an unusually named
-    Dockerfile (``Dockerfile.prod``) is still analyzed as one.
+    Trivy gets the file, not its folder. It reads a folder with everything below
+    it, where other services and ``node_modules`` have Dockerfiles of their own.
+    The pattern makes Trivy read the file as a Dockerfile whatever its name is. It
+    is a regular expression, so it must not be built from the name: a ``+`` in
+    ``Dockerfile+gpu`` would keep it from matching.
     """
-    directory = os.path.dirname(os.path.abspath(dockerfile_path)) or "."
-    basename = os.path.basename(dockerfile_path)
+    # Trivy does not follow a symbolic link to a file.
+    path = os.path.realpath(dockerfile_path)
+    basename = os.path.basename(path)
 
     cmd = [
         "trivy", "config", "-f", "json", "--quiet", "--skip-version-check",
-        "--file-patterns", f"dockerfile:{basename}",
+        "--file-patterns", "dockerfile:.*",
     ]
     if offline:
         cmd.append("--skip-check-update")
-    cmd.append(directory)
+    cmd.append(path)
 
     try:
         result = subprocess.run(
@@ -371,7 +369,7 @@ def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool,
         if result.returncode != 0:
             detail = (result.stderr or "").strip()[:200] or f"exit {result.returncode}"
             return False, [], f"Trivy config scan produced no output: {detail}"
-        return True, [], None
+        return False, [], "Trivy config scan produced no output"
 
     # Trivy prints its usage text on stdout for an argument error while still
     # exiting 0, and a killed Trivy can leave half a report. Both would otherwise
@@ -379,7 +377,13 @@ def run_trivy_config(dockerfile_path: str, offline: bool = False) -> Tuple[bool,
     if not _is_complete_json(stdout, dict):
         return False, [], "Trivy config scan returned incomplete or unexpected output (not valid JSON)"
 
-    return True, parse_trivy_config_json(stdout, dockerfile_path, basename), None
+    # Trivy lists a file it has read even without findings, and leaves out one it
+    # cannot parse. It names a single file by its base name. The path is accepted
+    # too, because only this file was given to it.
+    for result in json.loads(stdout).get("Results") or []:
+        if result.get("Target") in (basename, path):
+            return True, parse_trivy_config_json(stdout, dockerfile_path, result["Target"]), None
+    return False, [], f"Trivy did not read {basename}, so its rules were not checked"
 
 
 # Static AI model serving Dockerfile checks.
@@ -492,6 +496,7 @@ _WGET_VALUE_OPTS = frozenset(
 )
 _WGET_SHORT_VALUE_CHARS = frozenset("oaiBtTQUe")
 _REMOTE_NAME_SENTINEL = object()
+_HEREDOC_INSTRUCTIONS = frozenset({"RUN", "COPY", "ADD"})
 _HEREDOC_RE = re.compile(
     r"""'[^']*'|"[^"]*"|<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2"""
 )
@@ -570,16 +575,32 @@ def _iter_dockerfile_instructions(
 
         logical = " ".join(p for p in parts if p)
 
+        tokens = logical.split(None, 1)
+        if not tokens:
+            idx += 1
+            continue
+        keyword = tokens[0].upper()
+        heredoc_keyword = keyword
+        if keyword == "ONBUILD" and len(tokens) > 1:
+            inner = tokens[1].split(None, 1)
+            heredoc_keyword = inner[0].upper() if inner else ""
+
         # Consume BuildKit heredoc bodies (e.g. RUN <<EOF ... EOF) so they are
         # attached to the instruction instead of parsed as top-level lines.
-        # Strip quoted strings first and verify a closing delimiter exists ahead
+        # Only RUN, COPY, and ADD (including behind ONBUILD) support heredocs;
+        # other instructions like LABEL must not swallow subsequent lines.
+        # Quoted strings are skipped and a closing delimiter must exist ahead
         # so inline bit-shifts like `python3 -c "x = a << b"` cannot swallow the
         # rest of the Dockerfile.
-        heredoc_matches = [
-            (m.group(1), m.group(3))
-            for m in _HEREDOC_RE.finditer(logical)
-            if m.group(3)
-        ]
+        heredoc_matches = (
+            [
+                (m.group(1), m.group(3))
+                for m in _HEREDOC_RE.finditer(logical)
+                if m.group(3)
+            ]
+            if heredoc_keyword in _HEREDOC_INSTRUCTIONS
+            else []
+        )
         if heredoc_matches:
             heredoc_body: List[str] = []
             for strip_tabs, delimiter in heredoc_matches:
@@ -600,10 +621,8 @@ def _iter_dockerfile_instructions(
                 logical = logical + "\n" + "\n".join(heredoc_body)
 
         tokens = logical.split(None, 1)
-        if tokens:
-            keyword = tokens[0].upper()
-            args = tokens[1] if len(tokens) > 1 else ""
-            instructions.append((start_line, end_line, keyword, args))
+        args = tokens[1] if len(tokens) > 1 else ""
+        instructions.append((start_line, end_line, keyword, args))
         idx += 1
 
     return instructions

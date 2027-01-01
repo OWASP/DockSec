@@ -66,7 +66,12 @@ _UNKNOWN_COMPOSE_HEALTHCHECK = (
 #      secret); concatenated and plural credential names still match; every
 #      key=value pair on a multi-key or continued ENV line is inspected,
 #      including quoted keys and whitespace around '='
-#  15: the HEALTHCHECK check reads the final image's instruction, so
+#  15: EXPOSE and ENV checks read whole instructions, so a heredoc line that
+#      starts with EXPOSE or ENV no longer costs points, and a leading UTF-8
+#      BOM no longer hides them
+#  16: names that end in PASS, PASSPHRASE or PASSCODE, such as DB_PASS, are
+#      credentials in ENV and in a compose environment
+#  17: the HEALTHCHECK check reads the final image's instruction, so
 #      HEALTHCHECK NONE, a comment, or a check only in a build stage now
 #      deducts. Compose YAML needs an active healthcheck on every local
 #      service (same-file extends followed); disable: true or test: NONE
@@ -80,7 +85,7 @@ _UNKNOWN_COMPOSE_HEALTHCHECK = (
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 15
+SCORE_VERSION = 17
 
 
 class SecurityScoreCalculator:
@@ -382,21 +387,7 @@ class SecurityScoreCalculator:
         overlap against ``_SENSITIVE_PORTS`` to avoid unbounded allocation.
         """
         ports: set[str] = set()
-        logical_lines: list[str] = []
-        current = ""
-        for raw_line in dockerfile_content.splitlines():
-            stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped.endswith("\\"):
-                current += stripped[:-1] + " "
-            else:
-                logical_lines.append(current + stripped)
-                current = ""
-        if current:
-            logical_lines.append(current)
-
-        for line in logical_lines:
+        for line in cls._dockerfile_logical_lines(dockerfile_content):
             match = re.match(r"^EXPOSE\s+(.*)$", line, re.IGNORECASE)
             if not match:
                 continue
@@ -430,21 +421,34 @@ class SecurityScoreCalculator:
 
     @staticmethod
     def _dockerfile_logical_lines(dockerfile_content: str) -> list[str]:
-        """Join backslash-continued Dockerfile lines into logical instructions."""
-        logical_lines: list[str] = []
-        current = ""
-        for raw_line in dockerfile_content.splitlines():
-            stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped.endswith("\\"):
-                current += stripped[:-1].rstrip() + " "
-                continue
-            logical_lines.append(current + stripped)
+        """Join continued Dockerfile lines into logical instructions.
+
+        Delegates to :func:`docksec.provenance._instructions` so heredoc
+        bodies are skipped and a leading UTF-8 BOM is stripped. An unclosed
+        heredoc cannot be split that way; fall back to backslash joining so
+        EXPOSE and ENV before the error are still scored.
+        """
+        try:
+            return [text for _, text in _instructions(dockerfile_content)]
+        except DockerfileError as e:
+            logger.debug(
+                "Could not split Dockerfile instructions, using line joining: %s",
+                e,
+            )
+            logical_lines: list[str] = []
             current = ""
-        if current:
-            logical_lines.append(current.rstrip())
-        return logical_lines
+            for raw_line in dockerfile_content.lstrip("\ufeff").splitlines():
+                stripped = raw_line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if stripped.endswith("\\"):
+                    current += stripped[:-1].rstrip() + " "
+                    continue
+                logical_lines.append(current + stripped)
+                current = ""
+            if current:
+                logical_lines.append(current.rstrip())
+            return logical_lines
 
     @classmethod
     def _env_assigned_keys(cls, rest: str) -> list[str]:

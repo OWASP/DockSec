@@ -1796,6 +1796,20 @@ def test_identity_swap_rejected(tmp_path):
     assert other.read_text(encoding="utf-8") == "keep me"
 
 
+def test_identity_swap_to_dangling_symlink_does_not_create_target(tmp_path):
+    path = tmp_path / "audit.ndjson"
+    victim = tmp_path / "victim_created.txt"
+    identity = audit_log.ensure_audit_file(str(path))
+    path.unlink()
+    path.symlink_to(victim)
+    with pytest.raises(audit_log.AuditAppendError) as raised:
+        audit_log.append_record(str(path), {"exit_code": 0}, expected_identity=identity)
+    assert not victim.exists()
+    assert raised.value.bytes_written == 0
+    assert raised.value.complete is False
+    assert "changed identity" in str(raised.value)
+
+
 def test_flock_timeout_bounded(tmp_path):
     # G: a held lock times out instead of hanging forever.
     fcntl = pytest.importorskip("fcntl")

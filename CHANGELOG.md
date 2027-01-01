@@ -16,6 +16,11 @@ All notable changes to DockSec are documented in this file.
 
 ### Fixed
 
+- **`setup_external_tools` puts its install folder on `PATH` while it runs.** On
+  Windows, and wherever `/usr/local/bin` is not writable, the tools went to a
+  folder that the running process could not find. The hint for new terminals is
+  still printed. (#270)
+
 - **`MAX_TOKENS` and `TOKENIZERS_PARALLELISM` are no longer treated as exposed
   credentials.** Matching looked for the substring `TOKEN` in any env var name,
   so a Dockerfile or Compose file that set those knobs capped the security score
@@ -51,7 +56,7 @@ All notable changes to DockSec are documented in this file.
   only come from `include` or `extends.file` are not deducted. A file with a
   Dockerfile instruction at the start of a line is scored as a Dockerfile even
   when it also has `include:` or `services:`. Scores can change, so
-  `score_version` is now 15.
+  `score_version` is now 17.
 
 - **Exploit chains now catch sensitive ports inside a published range.** Chain
   detection missed a sensitive port written as a range, in both short and long

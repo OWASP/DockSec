@@ -59,5 +59,9 @@ request and in the Security tab:
 `if: always()` matters: without it the upload is skipped whenever `fail_on`
 makes DockSec exit non-zero, losing the findings exactly when they matter.
 
+Paths in the report are relative to the folder DockSec runs in. Run it from the
+root of the repository, as the action does, so that the findings of
+`services/api/Dockerfile` appear on that file.
+
 The upload needs `security-events: write` in the job's permissions. Pin actions
 to a commit SHA in workflows you depend on.
