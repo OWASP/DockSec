@@ -52,6 +52,9 @@ logger = get_custom_logger(__name__)
 #      secret); concatenated and plural credential names still match; every
 #      key=value pair on a multi-key or continued ENV line is inspected,
 #      including quoted keys and whitespace around '='
+#  15: EXPOSE and ENV checks read whole instructions, so a heredoc line that
+#      starts with EXPOSE or ENV no longer costs points, and a leading UTF-8
+#      BOM no longer hides them
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -59,7 +62,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 14
+SCORE_VERSION = 15
 
 
 class SecurityScoreCalculator:
@@ -361,21 +364,7 @@ class SecurityScoreCalculator:
         overlap against ``_SENSITIVE_PORTS`` to avoid unbounded allocation.
         """
         ports: set[str] = set()
-        logical_lines: list[str] = []
-        current = ""
-        for raw_line in dockerfile_content.splitlines():
-            stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped.endswith("\\"):
-                current += stripped[:-1] + " "
-            else:
-                logical_lines.append(current + stripped)
-                current = ""
-        if current:
-            logical_lines.append(current)
-
-        for line in logical_lines:
+        for line in cls._dockerfile_logical_lines(dockerfile_content):
             match = re.match(r"^EXPOSE\s+(.*)$", line, re.IGNORECASE)
             if not match:
                 continue
@@ -409,21 +398,17 @@ class SecurityScoreCalculator:
 
     @staticmethod
     def _dockerfile_logical_lines(dockerfile_content: str) -> list[str]:
-        """Join backslash-continued Dockerfile lines into logical instructions."""
-        logical_lines: list[str] = []
-        current = ""
-        for raw_line in dockerfile_content.splitlines():
-            stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped.endswith("\\"):
-                current += stripped[:-1].rstrip() + " "
-                continue
-            logical_lines.append(current + stripped)
-            current = ""
-        if current:
-            logical_lines.append(current.rstrip())
-        return logical_lines
+        """Join continued Dockerfile lines into logical instructions.
+
+        Delegates to :func:`docksec.provenance._instructions` so heredoc
+        bodies are skipped and a leading UTF-8 BOM is stripped. An unclosed
+        heredoc cannot be split, so no instructions are returned.
+        """
+        try:
+            return [text for _, text in _instructions(dockerfile_content)]
+        except DockerfileError as e:
+            logger.debug("Could not split Dockerfile instructions: %s", e)
+            return []
 
     @classmethod
     def _env_assigned_keys(cls, rest: str) -> list[str]:

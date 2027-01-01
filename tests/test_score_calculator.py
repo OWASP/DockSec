@@ -1032,5 +1032,46 @@ class TestAddInstructionConfigScore(unittest.TestCase):
         self.assertGreaterEqual(SCORE_VERSION, 13)
 
 
+class TestHeredocAndBomInstructionParsing(unittest.TestCase):
+    """EXPOSE and ENV inside a heredoc are not Dockerfile instructions.
+
+    A leading UTF-8 BOM must not hide a real instruction.
+    """
+
+    BASE = (
+        "FROM python:3.12-slim\n"
+        "USER app\n"
+        "HEALTHCHECK CMD true\n"
+    )
+
+    def setUp(self):
+        self.calc = SecurityScoreCalculator(skip_llm=True)
+
+    def test_expose_inside_heredoc_is_not_an_exposed_port(self):
+        content = self.BASE + "RUN <<EOF\nEXPOSE 5432\nEOF\n"
+        self.assertNotIn("5432", self.calc._exposed_ports(content))
+        self.assertEqual(
+            self.calc._calculate_config_score({}, dockerfile_content=content),
+            100.0,
+        )
+
+    def test_env_inside_heredoc_is_not_an_exposed_credential(self):
+        content = self.BASE + "RUN <<EOF\nENV PASSWORD=example\nEOF\n"
+        self.assertFalse(self.calc._has_exposed_credentials(content))
+        self.assertIsNone(self.calc._severity_ceiling([], content))
+        self.assertEqual(
+            self.calc._calculate_config_score({}, dockerfile_content=content),
+            100.0,
+        )
+
+    def test_leading_bom_does_not_hide_expose(self):
+        self.assertEqual(self.calc._exposed_ports("\ufeffEXPOSE 5432"), {"5432"})
+
+    def test_leading_bom_does_not_hide_env_credentials(self):
+        self.assertTrue(
+            self.calc._has_exposed_credentials("\ufeffENV PASSWORD=example")
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
