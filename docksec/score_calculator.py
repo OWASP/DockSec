@@ -52,6 +52,8 @@ logger = get_custom_logger(__name__)
 #      secret); concatenated and plural credential names still match; every
 #      key=value pair on a multi-key or continued ENV line is inspected,
 #      including quoted keys and whitespace around '='
+#  15: names that end in PASS, PASSPHRASE or PASSCODE, such as DB_PASS, are
+#      credentials in ENV and in a compose environment
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -59,7 +61,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 14
+SCORE_VERSION = 15
 
 
 class SecurityScoreCalculator:
