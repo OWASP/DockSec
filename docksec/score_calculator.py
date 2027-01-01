@@ -18,6 +18,19 @@ from docksec.utils import get_custom_logger
 # Initialize logger
 logger = get_custom_logger(__name__)
 
+# Line-start Dockerfile instructions. Compose keys use a colon (`include:`),
+# and dockerfile_inline bodies are indented, so those stay Compose.
+_DOCKERFILE_INSTRUCTION = re.compile(
+    r"^(FROM|RUN|CMD|LABEL|MAINTAINER|EXPOSE|ENV|ADD|COPY|ENTRYPOINT|"
+    r"VOLUME|USER|WORKDIR|ARG|ONBUILD|STOPSIGNAL|HEALTHCHECK|SHELL)"
+    r"(?:\s|$)",
+    re.IGNORECASE,
+)
+_UNKNOWN_COMPOSE_HEALTHCHECK = (
+    "Config score: HEALTHCHECK deduction skipped because "
+    "included/external files are not read"
+)
+
 
 # Version of the scoring model. Bumped whenever a change moves scores for
 # unchanged inputs, so anything tracking the score over time can tell a model
@@ -58,6 +71,8 @@ logger = get_custom_logger(__name__)
 #      deducts. Compose YAML needs an active healthcheck on every local
 #      service (same-file extends followed); disable: true or test: NONE
 #      counts as missing. Unread include / extends.file is not deducted.
+#      A line-start Dockerfile instruction is scored as a Dockerfile even
+#      when the text also parses as Compose YAML.
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -512,8 +527,11 @@ class SecurityScoreCalculator:
         Compose scans currently pass the Compose file as dockerfile_path
         (issue #550). Detect the YAML mapping explicitly: a FROM-less
         Dockerfile is still a Dockerfile and must still lose points for a
-        missing HEALTHCHECK.
+        missing HEALTHCHECK. A Dockerfile instruction at the start of a
+        line wins over a YAML mapping that also has services or include.
         """
+        if SecurityScoreCalculator._has_dockerfile_instruction(content):
+            return None
         from docksec.compose_scanner import expand_compose_defaults
 
         try:
@@ -529,6 +547,19 @@ class SecurityScoreCalculator:
             return data
         return None
 
+    @staticmethod
+    def _has_dockerfile_instruction(content: str) -> bool:
+        """Whether a Dockerfile instruction starts at the beginning of a line."""
+        for line in content.splitlines():
+            stripped = line.lstrip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if line[:1] in " \t":
+                continue
+            if _DOCKERFILE_INSTRUCTION.match(line):
+                return True
+        return False
+
     @classmethod
     def _compose_yaml_has_healthcheck(cls, data: dict) -> bool:
         """Whether no local Compose service is known to lack a healthcheck.
@@ -539,7 +570,10 @@ class SecurityScoreCalculator:
         """
         services = data.get("services")
         if not services:
-            return "include" in data
+            if "include" in data:
+                logger.debug(_UNKNOWN_COMPOSE_HEALTHCHECK)
+                return True
+            return False
         if not isinstance(services, dict):
             return False
         return all(cls._compose_service_healthy(services, name) for name in services)
@@ -580,7 +614,10 @@ class SecurityScoreCalculator:
 
         if _service_defines_healthcheck({"healthcheck": merged}):
             return True
-        return external and "test" not in merged and not _is_true(merged.get("disable"))
+        if external and "test" not in merged and not _is_true(merged.get("disable")):
+            logger.debug(_UNKNOWN_COMPOSE_HEALTHCHECK)
+            return True
+        return False
 
     @staticmethod
     def _base_image_penalty(dockerfile_content: str) -> int:

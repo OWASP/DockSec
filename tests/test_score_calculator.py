@@ -505,7 +505,17 @@ class TestComposeConfigurationAxis(unittest.TestCase):
             "include:\n  - other.yaml\nservices: {}\n",
         ):
             with self.subTest(content=content):
-                self.assertEqual(self._compose_score(content), 75.0)
+                with self.assertLogs(
+                    "docksec.score_calculator", level="DEBUG"
+                ) as captured:
+                    self.assertEqual(self._compose_score(content), 75.0)
+                self.assertTrue(
+                    any(
+                        "deduction skipped" in line
+                        and "included/external files are not read" in line
+                        for line in captured.output
+                    )
+                )
 
     def test_compose_mixed_stack_deducts(self):
         """One healthy service does not cover another without a healthcheck."""
@@ -540,6 +550,22 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         for content, expected in cases.items():
             with self.subTest(content=content):
                 self.assertEqual(self._compose_score(content), expected)
+
+    def test_compose_extends_file_logs_skipped_healthcheck_deduction(self):
+        """extends.file is unread, so the missing-healthcheck deduction is skipped."""
+        content = (
+            "services:\n  web:\n    extends:\n"
+            "      file: common.yaml\n      service: base\n"
+        )
+        with self.assertLogs("docksec.score_calculator", level="DEBUG") as captured:
+            self.assertEqual(self._compose_score(content), 75.0)
+        self.assertTrue(
+            any(
+                "deduction skipped" in line
+                and "included/external files are not read" in line
+                for line in captured.output
+            )
+        )
 
     def test_compose_is_read_as_the_scanner_reads_it(self):
         """Defaults, duplicate keys and merge tags must not change the verdict."""
@@ -732,6 +758,20 @@ class TestDockerfileConfigurationAxis(unittest.TestCase):
             ),
             90.0,
         )
+
+    def test_include_prefix_with_from_and_healthcheck_is_judged_as_dockerfile(self):
+        """include: plus a line-start FROM/HEALTHCHECK is scored as a Dockerfile."""
+        prefix = ("include: x", "FROM python:3.12")
+        self.assertIsNone(
+            SecurityScoreCalculator._compose_yaml_data(
+                "\n".join((*prefix, "HEALTHCHECK CMD true", ""))
+            )
+        )
+        self.assertEqual(
+            self._healthcheck_score(*prefix, "HEALTHCHECK CMD true"),
+            75.0,
+        )
+        self.assertEqual(self._healthcheck_score(*prefix), 65.0)
 
     def test_dockerfile_with_colons_tabs_and_anchors_is_still_judged(self):
         """YAML parse failures must fall back to the Dockerfile HEALTHCHECK path."""
