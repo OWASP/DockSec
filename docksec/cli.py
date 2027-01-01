@@ -1396,7 +1396,12 @@ def _main_impl(audit_state: _AuditState) -> int:
             if run_ai and ai_file_content:
                 output.section("AI correlation and triage")
                 ai_findings, ai_ok = _run_ai_correlation(
-                    output, ai_file_content, ai_file_type, results, compose_data
+                    output,
+                    ai_file_content,
+                    ai_file_type,
+                    results,
+                    compose_data,
+                    redact=not args.no_redact,
                 )
                 if ai_ok is False:
                     audit_state.set_error("AI analysis failed")
@@ -1812,7 +1817,9 @@ def _complete_reply(result, provider):
     return result["parsed"]
 
 
-def _run_ai_correlation(output, file_content, file_type, results, compose_data=None):
+def _run_ai_correlation(
+    output, file_content, file_type, results, compose_data=None, redact=True
+):
     """Run the AI correlation pass over the scan output.
 
     Returns ``(ai_findings, ok)``. A model failure is reported and returns
@@ -1831,7 +1838,11 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
         structured = llm.with_structured_output(CorrelatedAnalysis, include_raw=True)
 
         context = ai_analysis.build_context(
-            file_content, file_type, results=results, compose_data=compose_data
+            file_content,
+            file_type,
+            results=results,
+            compose_data=compose_data,
+            redact=redact,
         )
         messages = ai_analysis.build_messages(context)
 

@@ -110,6 +110,60 @@ class TestContextAssembly(unittest.TestCase):
         self.assertIn("privileged=true", context)
         self.assertIn("POSTGRES_PASSWORD", context)
 
+    def test_compose_volume_sources_are_redacted_from_file_content(self):
+        secret = "CANARY_VOLUME_SECRET_987"
+        compose_content = (
+            "services:\n"
+            "  web:\n"
+            "    volumes:\n"
+            f'      - "{secret}:/run/secrets:ro"\n'
+        )
+        compose_data = {
+            "services": {
+                "web": {"volumes": [f"{secret}:/run/secrets:ro"]}
+            }
+        }
+
+        context = ai_analysis.build_context(
+            compose_content,
+            "docker-compose file",
+            {"json_data": [], "scan_mode": "compose"},
+            compose_data,
+        )
+
+        self.assertNotIn(secret, context)
+
+    def test_compose_volume_sources_are_redacted_from_topology(self):
+        secret = "CANARY_VOLUME_SECRET_987"
+        compose_data = {
+            "services": {
+                "web": {
+                    "volumes": [
+                        f"{secret}:/run/secrets:ro",
+                        {
+                            "type": "bind",
+                            "source": "/private/secret-data",
+                            "target": "/data",
+                            "read_only": True,
+                        },
+                    ],
+                }
+            }
+        }
+
+        context = ai_analysis.build_context(
+            "services: {}",
+            "docker-compose file",
+            {"json_data": [], "scan_mode": "compose"},
+            compose_data,
+        )
+
+        self.assertNotIn(secret, context)
+        self.assertNotIn("/private/secret-data", context)
+        self.assertIn("/run/secrets", context)
+        self.assertIn("/data", context)
+        self.assertIn("read_only", context)
+
     def test_quoted_false_is_not_sent_as_privileged(self):
         compose = {"services": {"web": {"image": "nginx", "privileged": "false"}}}
         context = ai_analysis.build_context(

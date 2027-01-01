@@ -490,6 +490,100 @@ def has_url_password(value: str) -> bool:
     return bool(url_password_hosts(value))
 
 
+
+def redact_volume_source(source: str) -> Tuple[str, int]:
+    """Mask literal sensitive-looking Compose volume sources."""
+    value = str(source)
+    if _is_placeholder(value) or not _SECRET_KEY.search(value):
+        return value, 0
+    if REDACTED in value:
+        return value, 0
+    return REDACTED, 1
+
+
+def redact_compose_volume_entry(entry):
+    """Return a sanitized copy of a Compose volume entry."""
+    if isinstance(entry, dict):
+        sanitized = dict(entry)
+        if "source" in sanitized and sanitized["source"] is not None:
+            sanitized["source"], _ = redact_volume_source(sanitized["source"])
+        return sanitized
+
+    value = str(entry)
+    quote = value[:1] if value[:1] in ("'", '"') else ""
+    inner = value[1:-1] if quote and value.endswith(quote) else value
+
+    # Compose short syntax is [SOURCE:]TARGET[:MODE].
+    parts = inner.rsplit(":", 2)
+    if len(parts) < 2:
+        return entry
+
+    source = parts[0]
+    sanitized_source, count = redact_volume_source(source)
+    if not count:
+        return entry
+
+    sanitized = ":".join([sanitized_source, *parts[1:]])
+    return f"{quote}{sanitized}{quote}" if quote else sanitized
+
+
+def redact_compose_volume_content(content: str) -> Tuple[str, int]:
+    """Redact sensitive sources in Compose short and long volume syntax."""
+    lines = content.splitlines(keepends=True)
+    count = 0
+    volumes_indent = None
+
+    for index, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        stripped = body.lstrip()
+        indent = len(body) - len(stripped)
+
+        if volumes_indent is not None and stripped and indent <= volumes_indent:
+            volumes_indent = None
+
+        if re.match(r"volumes\s*:\s*(?:#.*)?$", stripped):
+            volumes_indent = indent
+            continue
+
+        if volumes_indent is None or indent <= volumes_indent:
+            continue
+
+        # Long syntax: source: /path/to/source
+        match = re.match(
+            r"^(?P<prefix>\s*source\s*:\s*)(?P<quote>['\"]?)(?P<source>[^'\"]+?)(?P=quote)(?P<suffix>\s*(?:#.*)?)$",
+            body,
+        )
+        if match:
+            source, changed = redact_volume_source(match.group("source").strip())
+            if changed:
+                lines[index] = (
+                    f"{match.group('prefix')}{match.group('quote')}"
+                    f"{source}{match.group('quote')}{match.group('suffix')}"
+                    f"{line[len(body):]}"
+                )
+                count += changed
+            continue
+
+        # Short syntax: - SOURCE:TARGET[:MODE]
+        match = re.match(
+            r"^(?P<prefix>\s*-\s*)(?P<quote>['\"]?)(?P<value>.*?)(?P=quote)(?P<suffix>\s*(?:#.*)?)$",
+            body,
+        )
+        if not match:
+            continue
+
+        original = match.group("value")
+        sanitized = redact_compose_volume_entry(original)
+        if sanitized != original:
+            lines[index] = (
+                f"{match.group('prefix')}{match.group('quote')}"
+                f"{sanitized}{match.group('quote')}{match.group('suffix')}"
+                f"{line[len(body):]}"
+            )
+            count += 1
+
+    return "".join(lines), count
+
 def redact_content(content: str) -> Tuple[str, int]:
     """Mask secret-looking values in content. Returns (redacted_text, count)."""
     count = 0
@@ -559,4 +653,5 @@ def redact_content(content: str) -> Tuple[str, int]:
         lines.append(line)
 
     content, argument_count = _redact_arguments("\n".join(lines))
-    return content, count + argument_count
+    content, volume_count = redact_compose_volume_content(content)
+    return content, count + argument_count + volume_count

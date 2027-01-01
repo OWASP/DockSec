@@ -29,6 +29,7 @@ Three design constraints:
 import json
 import os
 from typing import Dict, List, Optional, Tuple
+from docksec.redact import redact_compose_volume_entry, redact_content
 
 from docksec.chains import _is_true
 from docksec.completeness import DETECTION
@@ -207,7 +208,7 @@ def _format_scan_gaps(results: Dict) -> str:
     )
 
 
-def _format_compose_topology(compose_data: Optional[Dict]) -> str:
+def _format_compose_topology(compose_data: Optional[Dict], redact: bool = True) -> str:
     """Describe the stack: what each service exposes, mounts, and connects to.
 
     This is the context nothing else in the pipeline has, and the reason
@@ -258,7 +259,11 @@ def _format_compose_topology(compose_data: Optional[Dict]) -> str:
                 attributes.append(f"... and {omitted} more env keys not listed")
 
         if config.get("volumes"):
-            attributes.append(f"volumes={[str(v) for v in config['volumes'][:4]]}")
+            volumes = [
+                redact_compose_volume_entry(volume) if redact else volume
+                for volume in config["volumes"][:4]
+            ]
+            attributes.append(f"volumes={[str(v) for v in volumes]}")
             omitted = len(config["volumes"]) - 4
             if omitted > 0:
                 attributes.append(f"... and {omitted} more volumes not listed")
@@ -307,6 +312,7 @@ def build_context(
     file_type: str,
     results: Optional[Dict] = None,
     compose_data: Optional[Dict] = None,
+    redact: bool = True,
 ) -> str:
     """Assemble everything the model needs into one prompt context.
 
@@ -314,6 +320,9 @@ def build_context(
     it that resembles an instruction reads as part of the artefact under
     analysis rather than as part of the prompt.
     """
+    if redact:
+        file_content, _ = redact_content(file_content)
+
     results = results or {}
     findings = results.get("json_data") or []
 
@@ -348,7 +357,7 @@ def build_context(
         _format_dockerfile_findings(findings, compose),
     ]
 
-    topology = _format_compose_topology(compose_data)
+    topology = _format_compose_topology(compose_data, redact=redact)
     if topology:
         sections += ["", "=== SERVICE TOPOLOGY ===", topology]
 
