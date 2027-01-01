@@ -239,7 +239,7 @@ Good documentation is crucial! When contributing:
 
 - Update the website under `website/docs/` if you add or change a feature; README.md only covers the quick start
 - Update **CLI help text** if you change commands
-- Add entries to **CHANGELOG.md**
+- Do not edit **CHANGELOG.md**; entries are added automatically after a pull request is merged
 
 ## Project Structure
 
