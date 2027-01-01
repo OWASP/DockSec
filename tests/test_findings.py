@@ -723,30 +723,6 @@ class TestAIDockerfileChecks(unittest.TestCase):
             [(AI_PICKLE_MODEL_RULE, 3)],
         )
 
-    def test_heredoc_only_parsed_on_supported_instructions(self):
-        label_df = (
-            "FROM python:3.12-slim\n"
-            "LABEL note=<<EOF\n"
-            f"RUN curl -fsSL {self._HF_BASE}/org/model/resolve/main/model.safetensors -o /models/m.safetensors\n"
-            "EOF\n"
-        )
-        self.assertEqual(
-            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(label_df, "Dockerfile")],
-            [(AI_UNVERIFIED_DOWNLOAD_RULE, 3)],
-        )
-
-        onbuild_df = (
-            "FROM python:3.12-slim\n"
-            "ONBUILD RUN <<EOF\n"
-            "ENV HF_TOKEN=inside_onbuild_heredoc\n"
-            "EOF\n"
-            "COPY ./models/model.pt /app/models/\n"
-        )
-        self.assertEqual(
-            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(onbuild_df, "Dockerfile")],
-            [(AI_PICKLE_MODEL_RULE, 5)],
-        )
-
         # /dev/stdin with a short bogus hash must not count as a manifest checksum.
         dev_stdin_df = (
             "FROM python:3.12-slim\n"
@@ -779,6 +755,30 @@ class TestAIDockerfileChecks(unittest.TestCase):
         self.assertEqual(
             [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(override_rev_df, "Dockerfile")],
             [(AI_UNVERIFIED_DOWNLOAD_RULE, 2)],
+        )
+
+    def test_heredoc_only_parsed_on_supported_instructions(self):
+        label_df = (
+            "FROM python:3.12-slim\n"
+            "LABEL note=<<EOF\n"
+            f"RUN curl -fsSL {self._HF_BASE}/org/model/resolve/main/model.safetensors -o /models/m.safetensors\n"
+            "EOF\n"
+        )
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(label_df, "Dockerfile")],
+            [(AI_UNVERIFIED_DOWNLOAD_RULE, 3)],
+        )
+
+        onbuild_df = (
+            "FROM python:3.12-slim\n"
+            "ONBUILD RUN <<EOF\n"
+            "ENV HF_TOKEN=inside_onbuild_heredoc\n"
+            "EOF\n"
+            "COPY ./models/model.pt /app/models/\n"
+        )
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(onbuild_df, "Dockerfile")],
+            [(AI_PICKLE_MODEL_RULE, 5)],
         )
 
     def test_scan_dockerfile_findings_reports_unreadable_file_error(self):
