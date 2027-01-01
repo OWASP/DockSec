@@ -7,6 +7,7 @@ secret-carrying Dockerfile.
 
 import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -104,11 +105,11 @@ class TestTrivyConfigParsing(unittest.TestCase):
         self.assertIsNone(parse_trivy_config_json(raw, "Dockerfile")[0]["Line"])
 
     def test_results_for_other_files_are_filtered_out(self):
-        """trivy config scans a directory, so it can report on files beside the
-        Dockerfile."""
+        """A Dockerfile of the same name in a subfolder is another file too."""
         payload = json.dumps({"Results": [
             {"Target": "Dockerfile", "Misconfigurations": [_misconfig("DS002")]},
             {"Target": "other.yaml", "Misconfigurations": [_misconfig("DS999")]},
+            {"Target": "services/api/Dockerfile", "Misconfigurations": [_misconfig("DS031")]},
         ]})
         findings = parse_trivy_config_json(payload, "Dockerfile", target_basename="Dockerfile")
         self.assertEqual([f["VulnerabilityID"] for f in findings], ["DS002"])
@@ -151,7 +152,7 @@ class TestUnreadableScannerOutput(unittest.TestCase):
             (run_hadolint, self.HADOLINT, 1, ["DL3002"]),
             (run_hadolint, "[]", 0, []),
             (run_trivy_config, self.TRIVY, 0, ["DS002"]),
-            (run_trivy_config, "{}", 0, []),
+            (run_trivy_config, _trivy_result([]), 0, []),
         ):
             with self.subTest(scan=scan.__name__, stdout=stdout):
                 ok, findings, error = self._run(scan, stdout, returncode)
@@ -159,11 +160,55 @@ class TestUnreadableScannerOutput(unittest.TestCase):
                 self.assertEqual([f["VulnerabilityID"] for f in findings], expected)
                 self.assertIsNone(error)
 
+    def test_dockerfile_trivy_did_not_read_is_a_failure(self):
+        """Trivy leaves out a file it cannot parse and still exits 0."""
+        other = _trivy_result([], target="services/api/Dockerfile")
+        for stdout in ("", "{}", '{"Results": null}', other):
+            with self.subTest(stdout=stdout):
+                ok, findings, error = self._run(run_trivy_config, stdout, 0)
+                self.assertFalse(ok)
+                self.assertEqual(findings, [])
+                self.assertIn("Trivy", error)
+
     def test_failed_scanner_is_not_reported_as_no_issues(self):
         for errors, said in (([], True), (["Hadolint failed"], False)):
             with self.subTest(errors=errors), patch("docksec.findings.ui") as ui:
                 report([], errors)
                 self.assertEqual(ui.success.called, said)
+
+
+class TestTrivyConfigCommand(unittest.TestCase):
+    """Trivy gets one file. With its folder, it reads every Dockerfile below."""
+
+    def _command(self, path, name):
+        result = subprocess.CompletedProcess([], 0, stdout=_trivy_result([], target=name), stderr="")
+        with patch("docksec.findings.subprocess.run", return_value=result) as run:
+            self.assertEqual(run_trivy_config(str(path)), (True, [], None))
+        return run.call_args.args[0]
+
+    def test_only_the_dockerfile_is_scanned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dockerfile = Path(folder).resolve() / "Dockerfile"
+            dockerfile.write_text("FROM scratch\n", encoding="utf-8")
+            self.assertEqual(self._command(dockerfile, "Dockerfile")[-1], str(dockerfile))
+
+    def test_name_is_not_used_as_a_pattern(self):
+        """The pattern is a regular expression, which "+" and "(" change."""
+        for name in ("Dockerfile+gpu", "Dockerfile(1)", "c++.build", "a,b"):
+            with self.subTest(name=name):
+                command = self._command(f"/repo/{name}", name)
+                self.assertEqual(command[command.index("--file-patterns") + 1], "dockerfile:.*")
+
+    def test_symbolic_link_is_resolved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dockerfile = Path(folder).resolve() / "Dockerfile.prod"
+            dockerfile.write_text("FROM scratch\n", encoding="utf-8")
+            link = dockerfile.with_name("Dockerfile")
+            try:
+                link.symlink_to(dockerfile)
+            except OSError:
+                self.skipTest("symbolic links are not available")
+            self.assertEqual(self._command(link, "Dockerfile.prod")[-1], str(dockerfile))
 
 
 class TestDeduplication(unittest.TestCase):
