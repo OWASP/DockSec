@@ -574,6 +574,32 @@ class TestAIDockerfileChecks(unittest.TestCase):
         self.assertEqual([f["VulnerabilityID"] for f in esc_findings], [AI_PICKLE_MODEL_RULE])
         self.assertEqual(esc_findings[0]["Line"], 3)
 
+    def test_non_heredoc_instruction_does_not_swallow_following_instructions(self):
+        dockerfile = (
+            "FROM alpine\n"
+            "LABEL note=<<EOF\n"
+            f"RUN curl -fsSL {self._HF_BASE}/org/model/resolve/main/model.safetensors -o /models/m.safetensors\n"
+            "EOF\n"
+        )
+        findings = check_ai_dockerfile_content(dockerfile, "Dockerfile")
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in findings],
+            [(AI_UNVERIFIED_DOWNLOAD_RULE, 3)],
+        )
+
+        # ONBUILD RUN still supports BuildKit heredocs.
+        onbuild = (
+            "FROM python:3.12-slim\n"
+            "ONBUILD RUN <<EOF\n"
+            "echo hi\n"
+            "EOF\n"
+            "COPY ./models/model.pt /app/models/\n"
+        )
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(onbuild, "Dockerfile")],
+            [(AI_PICKLE_MODEL_RULE, 5)],
+        )
+
     def test_edge_cases_bin_substrings_exec_run_partial_checksum_and_fallbacks(self):
         # Non-model .bin files containing 'llm' or 'weight' as substrings must not trigger.
         clean_bin = (

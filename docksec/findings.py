@@ -575,11 +575,17 @@ def _iter_dockerfile_instructions(
         # Strip quoted strings first and verify a closing delimiter exists ahead
         # so inline bit-shifts like `python3 -c "x = a << b"` cannot swallow the
         # rest of the Dockerfile.
-        heredoc_matches = [
-            (m.group(1), m.group(3))
-            for m in _HEREDOC_RE.finditer(logical)
-            if m.group(3)
-        ]
+        instruction_tokens = logical.split(None, 2)
+        keyword = instruction_tokens[0].upper() if instruction_tokens else ""
+        if keyword == "ONBUILD" and len(instruction_tokens) > 1:
+            keyword = instruction_tokens[1].upper()
+        heredoc_matches = []
+        if keyword in {"RUN", "COPY", "ADD"}:
+            heredoc_matches = [
+                (m.group(1), m.group(3))
+                for m in _HEREDOC_RE.finditer(logical)
+                if m.group(3)
+            ]
         if heredoc_matches:
             heredoc_body: List[str] = []
             for strip_tabs, delimiter in heredoc_matches:
