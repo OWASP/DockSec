@@ -384,11 +384,17 @@ class ReportGenerator:
     def _sarif_artifact_uri(self, results: Dict) -> str:
         """Resolve the file SARIF results should point at.
 
+        The path is relative to the working directory, normally the repository
+        root, so that ``services/api/Dockerfile`` is not taken for the
+        Dockerfile in the root. A file outside it is named without its folder.
         Falls back to the image name when there is no Dockerfile/compose file
         on disk (image-only scans), so results still have a valid location.
         """
         dockerfile_path = results.get("dockerfile_path")
         if dockerfile_path and not str(dockerfile_path).startswith("N/A"):
+            relative = self._relpath_posix(str(dockerfile_path), os.getcwd())
+            if relative and not relative.startswith("../"):
+                return relative
             return os.path.basename(str(dockerfile_path))
         return self.image_name or "docksec-scan"
 
