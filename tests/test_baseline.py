@@ -685,21 +685,22 @@ class TestProvenanceBaseline(unittest.TestCase):
             ("localhost:5000/api", "localhost"),
             ("ghcr.io/acme/api:42", "ghcr.io/acme/other"),
         ):
-            for version in (2, 3):
+            for version in (1, 2, 3):
                 with self.subTest(target=target, pkg=pkg, version=version), \
                         tempfile.TemporaryDirectory() as d:
                     root = os.path.realpath(d)
                     path = os.path.join(root, "baseline.json")
                     known = f"image-unsigned|{target}|{pkg}"
-                    saved = known if version == 2 else f"{known}|MEDIUM"
+                    saved = known if version in (1, 2) else f"{known}|MEDIUM"
+                    payload = {"fingerprints": [saved]} if version == 1 else {"version": version, "fingerprints": [saved]}
                     with open(path, "w") as f:
-                        json.dump({"version": version, "fingerprints": [saved]}, f)
+                        json.dump(payload, f)
                     with patch("docksec.baseline.ui.info") as info, \
                             patch("docksec.baseline.ui.warn") as warn:
                         loaded = baseline.load_baseline(path)
                     absolute = baseline._to_absolute(known, root)
                     self.assertEqual(
-                        loaded, [absolute if version == 2 else f"{absolute}|MEDIUM"]
+                        loaded, [absolute if version in (1, 2) else f"{absolute}|MEDIUM"]
                     )
                     warn.assert_not_called()
                     if version == 3:

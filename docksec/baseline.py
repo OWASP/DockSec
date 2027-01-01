@@ -212,12 +212,11 @@ def load_baseline(path: str) -> List[str]:
                 f"unchanged; review the findings and save it again with --update-baseline."
             )
         return entries
+    entries = [_to_absolute(entry, folder) for entry in saved]
     if version == 2:
-        entries = [_to_absolute(entry, folder) for entry in saved]
         upgraded = [_normalize_provenance_entry(entry) for entry in entries]
     else:
-        entries = saved
-        upgraded = [_upgrade(entry) for entry in saved]
+        upgraded = [_upgrade(entry) for entry in entries]
     if saved:
         stripped_tags = any(
             old != new and old.partition("|")[0] in _TAG_AGNOSTIC_PROVENANCE_RULES

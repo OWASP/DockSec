@@ -58,9 +58,12 @@ count as new:
 Not counted as new: another copy of an accepted package with the same CVE, a
 match that replaces an accepted one of the same rule in a Dockerfile (such as
 one secret in `ENV` instead of another), and a different tag or digest of a
-repository already baselined for `image-unsigned` (up to the accepted count, so
-per-build CI tags such as `ghcr.io/org/api:42` to `ghcr.io/org/api:43` do not
-break the ratchet).
+repository already baselined for `image-unsigned` (up to the accepted count).
+This avoids breaking the ratchet on per-build CI tags such as
+`ghcr.io/org/api:42` to `ghcr.io/org/api:43`, matching how DockSec already
+ignores image tags on Dockerfile `FROM` checks and Trivy image findings, with
+the trade-off that swapping to a different, unreviewed unsigned tag or digest
+of a baselined repository is also accepted up to that count.
 
 A baseline file from an older DockSec version (`"version": 2`, or no version)
 does not hold this information. It still works as before, and DockSec asks you to
