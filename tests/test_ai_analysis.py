@@ -164,6 +164,67 @@ class TestContextAssembly(unittest.TestCase):
         self.assertIn("/data", context)
         self.assertIn("read_only", context)
 
+    def test_compose_long_volume_source_is_redacted_from_file_content(self):
+        secret = "/private/secret-data"
+        compose_content = (
+            "services:\n"
+            "  web:\n"
+            "    volumes:\n"
+            "      - type: bind\n"
+            f"        source: {secret}\n"
+            "        target: /data\n"
+            "        read_only: true\n"
+        )
+        compose_data = {
+            "services": {
+                "web": {
+                    "volumes": [
+                        {
+                            "type": "bind",
+                            "source": secret,
+                            "target": "/data",
+                            "read_only": True,
+                        }
+                    ]
+                }
+            }
+        }
+
+        context = ai_analysis.build_context(
+            compose_content,
+            "docker-compose file",
+            {"json_data": [], "scan_mode": "compose"},
+            compose_data,
+        )
+
+        self.assertNotIn(secret, context)
+        self.assertIn("/data", context)
+        self.assertIn("read_only", context)
+
+    def test_compose_volume_redaction_can_be_disabled(self):
+        secret = "CANARY_VOLUME_SECRET_987"
+        compose_content = (
+            "services:\n"
+            "  web:\n"
+            "    volumes:\n"
+            f'      - "{secret}:/run/secrets:ro"\n'
+        )
+        compose_data = {
+            "services": {
+                "web": {"volumes": [f"{secret}:/run/secrets:ro"]}
+            }
+        }
+
+        context = ai_analysis.build_context(
+            compose_content,
+            "docker-compose file",
+            {"json_data": [], "scan_mode": "compose"},
+            compose_data,
+            redact=False,
+        )
+
+        self.assertIn(secret, context)
+
     def test_quoted_false_is_not_sent_as_privileged(self):
         compose = {"services": {"web": {"image": "nginx", "privileged": "false"}}}
         context = ai_analysis.build_context(
