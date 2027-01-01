@@ -290,9 +290,17 @@ def test_html_special_characters_are_escaped(tmp_path):
     output_path = rg.generate_html_report(results)
     with open(output_path) as f:
         content = f.read()
-    assert content.count("<script>") == 1
-    assert content.count("</script>") == 1
-    assert "&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;" in content
+    assert "<script>alert('xss')</script>" not in content.lower()
+
+    match = re.search(
+        r'<table class="vulnerability-table">.*?<tbody>(.*?)</tbody>',
+        content,
+        re.DOTALL,
+    )
+    assert match is not None
+    tbody = match.group(1)
+    assert "<script" not in tbody.lower()
+    assert "&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;" in tbody
 
 
 def test_html_handles_string_epss_gracefully(tmp_path):
@@ -428,9 +436,7 @@ def test_html_shows_score_rating_fixed_version_and_waivers(tmp_path):
     assert '<span class="fixed-version">1.0.2</span>' in content
     assert '<span class="no-fix">none yet</span>' in content
     assert "1 of 2 findings have a fixed version upstream" in content
-    assert (
-        "3 triaged finding(s) suppressed via ignore file .docksec-ignore.yml" in content
-    )
+    assert "3 triaged finding(s) suppressed via ignore file .docksec-ignore.yml" in content
 
 
 def test_html_waiver_note_shown_when_all_findings_suppressed(tmp_path):
@@ -655,7 +661,9 @@ def test_markdown_report_table_includes_fixed_versions(
     assert "1.1.0" in content
 
 
-def test_markdown_report_escapes_table_special_characters(tmp_path, sample_scan_info):
+def test_markdown_report_escapes_table_special_characters(
+    tmp_path, sample_scan_info
+):
     vulns = [
         {
             "VulnerabilityID": "CVE-2024-0001",
@@ -774,9 +782,7 @@ def test_generate_all_reports_markdown_is_opt_in(tmp_path):
 # ---------- SARIF REPORT TESTS ----------
 
 
-def test_sarif_report_file_is_created(
-    tmp_path, sample_vulnerabilities, sample_scan_info
-):
+def test_sarif_report_file_is_created(tmp_path, sample_vulnerabilities, sample_scan_info):
     rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
     results = make_results(sample_vulnerabilities, sample_scan_info)
     output_path = rg.generate_sarif_report(results, tool_version="1.2.3")
@@ -872,9 +878,7 @@ def test_sarif_report_uses_final_stage_severity_for_eol_rule(tmp_path):
 
 
 @pytest.mark.parametrize("higher_first", [False, True])
-def test_sarif_report_uses_highest_numeric_cvss_for_duplicate_cve(
-    tmp_path, higher_first
-):
+def test_sarif_report_uses_highest_numeric_cvss_for_duplicate_cve(tmp_path, higher_first):
     vulns = [
         {"VulnerabilityID": "CVE-2023-0001", "Severity": "MEDIUM", "CVSS": 4.2},
         {"VulnerabilityID": "CVE-2023-0001", "Severity": "CRITICAL", "CVSS": "10.0"},
@@ -1035,9 +1039,7 @@ def test_sarif_security_severity_validates_numeric_range(cvss, expected):
     assert ReportGenerator._sarif_security_severity(vuln) == expected
 
 
-def test_sarif_report_compose_rules_emit_numeric_security_severity(
-    tmp_path, sample_scan_info
-):
+def test_sarif_report_compose_rules_emit_numeric_security_severity(tmp_path, sample_scan_info):
     compose_findings = [
         {
             "VulnerabilityID": "compose-docker-socket-mount",
@@ -1072,14 +1074,8 @@ def test_sarif_report_compose_rules_emit_numeric_security_severity(
     with open(output_path) as f:
         doc = json.load(f)
     rules_by_id = {r["id"]: r for r in doc["runs"][0]["tool"]["driver"]["rules"]}
-    assert (
-        rules_by_id["compose-docker-socket-mount"]["properties"]["security-severity"]
-        == "9.0"
-    )
-    assert (
-        rules_by_id["compose-no-read-only-rootfs"]["properties"]["security-severity"]
-        == "5.0"
-    )
+    assert rules_by_id["compose-docker-socket-mount"]["properties"]["security-severity"] == "9.0"
+    assert rules_by_id["compose-no-read-only-rootfs"]["properties"]["security-severity"] == "5.0"
 
 
 # ---------- CYCLONEDX SBOM TESTS ----------
@@ -1087,14 +1083,12 @@ def test_sarif_report_compose_rules_emit_numeric_security_severity(
 
 def test_cyclonedx_report_writes_file_and_stamps_docksec(tmp_path):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
-    trivy_bom = json.dumps(
-        {
-            "bomFormat": "CycloneDX",
-            "specVersion": "1.5",
-            "metadata": {"tools": {"components": []}},
-            "components": [{"type": "library", "name": "openssl", "version": "1.1.1"}],
-        }
-    )
+    trivy_bom = json.dumps({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "metadata": {"tools": {"components": []}},
+        "components": [{"type": "library", "name": "openssl", "version": "1.1.1"}],
+    })
     path = rg.generate_cyclonedx_report(trivy_bom, tool_version="9.9.9")
     assert os.path.exists(path)
     assert path.endswith(".cdx.json")
@@ -1108,18 +1102,12 @@ def test_cyclonedx_report_writes_file_and_stamps_docksec(tmp_path):
 
 def test_cyclonedx_report_handles_1_4_tools_list(tmp_path):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
-    trivy_bom = json.dumps(
-        {
-            "bomFormat": "CycloneDX",
-            "specVersion": "1.4",
-            "metadata": {
-                "tools": [
-                    {"vendor": "aquasecurity", "name": "trivy", "version": "0.68"}
-                ]
-            },
-            "components": [],
-        }
-    )
+    trivy_bom = json.dumps({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.4",
+        "metadata": {"tools": [{"vendor": "aquasecurity", "name": "trivy", "version": "0.68"}]},
+        "components": [],
+    })
     path = rg.generate_cyclonedx_report(trivy_bom, tool_version="1.0")
     with open(path, encoding="utf-8") as f:
         written = json.load(f)
@@ -1164,23 +1152,12 @@ def test_spdx_report_rejects_invalid_json(tmp_path):
 def test_short_reports_list_the_most_urgent_findings_first(tmp_path, report):
     # Trivy orders by package name, so the worst findings can come last.
     vulns = [
-        {
-            "VulnerabilityID": f"CVE-2024-{1000 + i}",
-            "Severity": "HIGH",
-            "PkgName": "apt",
-        }
+        {"VulnerabilityID": f"CVE-2024-{1000 + i}", "Severity": "HIGH", "PkgName": "apt"}
         for i in range(60)
     ]
+    vulns.append({"VulnerabilityID": "CVE-2024-2000", "Severity": "CRITICAL", "PkgName": "zlib"})
     vulns.append(
-        {"VulnerabilityID": "CVE-2024-2000", "Severity": "CRITICAL", "PkgName": "zlib"}
-    )
-    vulns.append(
-        {
-            "VulnerabilityID": "CVE-2024-3000",
-            "Severity": "LOW",
-            "PkgName": "zstd",
-            "KEV": True,
-        }
+        {"VulnerabilityID": "CVE-2024-3000", "Severity": "LOW", "PkgName": "zstd", "KEV": True}
     )
     scan_order = list(vulns)
     rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
