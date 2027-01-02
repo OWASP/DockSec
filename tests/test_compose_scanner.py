@@ -936,8 +936,6 @@ def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
     "docker.sock:/var/run/docker.sock",
     "run/docker.sock:/s",
     "/tmp/harmless:/var/run/docker.sock",
-    "/run/user/1000/docker.sock/extra:/s",
-    "/run/user/not-a-uid/docker.sock:/s",
     "${XDG_RUNTIME_DIR:-/tmp}/docker.sock:/s",
     "${DOCKER_SOCK:-/tmp/docker.sock}:/s",
     "./fake.sock:/var/run/docker.sock",
@@ -2036,3 +2034,13 @@ def test_an_image_only_service_with_a_missing_image_is_tried_once(tmp_path, monk
 
     assert scanner.call_count == 1
     assert [entry["service"] for entry in results["failed_services"]] == ["app"]
+
+
+@pytest.mark.parametrize("volume", [
+    "/run/user/1000/docker.sock/extra:/s",
+    "/run/user/not-a-uid/docker.sock:/s",
+])
+def test_non_socket_run_user_paths_are_not_docker_socket_mounts(tmp_path, volume):
+    ids = _rule_ids(tmp_path, f"{{image: 'app:1', volumes: [{volume}]}}")
+    assert "compose-docker-socket-mount" not in ids
+    assert "compose-sensitive-host-mount" in ids
