@@ -151,6 +151,8 @@ class TrustPolicyEntry(BaseModel):
     def _check_subject_regexp(cls, value: str | None) -> str | None:
         if value is None:
             return None
+        # Catch syntax errors up front with stdlib re (cosign evaluates the
+        # wrapped pattern with Go RE2 at verification time).
         try:
             re.compile(f"^(?:{value})$")
         except re.error as exc:

@@ -117,8 +117,8 @@ def _load_project_config(args, output):
             setattr(args, attr, value)
 
     # output_dir and no_cache also have environment variable equivalents.
-    # Only apply the config file value when neither the CLI flag nor the
-    # environment variable was set, preserving CLI > env > file > default.
+    # Preserve CLI > env > file > default by checking the env var before
+    # falling back to the config file.
     if (
         file_config.output_dir is not None
         and getattr(args, "output_dir", None) is None
@@ -126,12 +126,15 @@ def _load_project_config(args, output):
     ):
         args.output_dir = file_config.output_dir
 
-    if (
-        file_config.no_cache is not None
-        and getattr(args, "no_cache", None) is None
-        and not os.getenv("DOCKSEC_USE_CACHE")
-    ):
-        args.no_cache = file_config.no_cache
+    # DOCKSEC_USE_CACHE has inverted polarity relative to no_cache and is read
+    # as (value.lower() == "true") in DockerSecurityScanner. Resolve args.no_cache
+    # from the env var's actual value so env > file holds for both true and false.
+    if getattr(args, "no_cache", None) is None:
+        env_use_cache = os.getenv("DOCKSEC_USE_CACHE")
+        if env_use_cache:
+            args.no_cache = env_use_cache.lower() != "true"
+        elif file_config.no_cache is not None:
+            args.no_cache = file_config.no_cache
 
     # A trust policy that is written down but never applied would be a false
     # sense of safety, so having one turns the check on.

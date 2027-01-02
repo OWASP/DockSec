@@ -420,11 +420,28 @@ class TestMergeIntoArgs:
         self.load(tmp_path, "severity: CRITICAL\n", self.blank_args())
         assert os.environ["DOCKSEC_DEFAULT_SEVERITY"] == "LOW"
 
-    def test_exported_use_cache_beats_the_file(self, tmp_path, monkeypatch):
+    def test_exported_use_cache_true_beats_file_no_cache_true(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DOCKSEC_USE_CACHE", "true")
         args = self.blank_args()
         self.load(tmp_path, "no_cache: true\n", args)
-        assert args.no_cache is None
+        assert args.no_cache is False
+
+    @pytest.mark.parametrize("env_value", ["false", "FALSE", "0"])
+    def test_exported_use_cache_false_beats_file_no_cache_false(
+        self, tmp_path, monkeypatch, env_value
+    ):
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", env_value)
+        args = self.blank_args()
+        self.load(tmp_path, "no_cache: false\n", args)
+        assert args.no_cache is True
+
+    def test_exported_use_cache_true_preserves_env_after_cli_sync(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "TRUE")
+        args = self.blank_args()
+        self.load(tmp_path, "no_cache: true\n", args)
+        if args.no_cache:
+            os.environ["DOCKSEC_USE_CACHE"] = "false"
+        assert os.environ["DOCKSEC_USE_CACHE"] == "TRUE"
 
     def test_exported_results_dir_beats_the_file(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DOCKSEC_RESULTS_DIR", str(tmp_path / "from-env"))
