@@ -122,12 +122,7 @@ class SecurityScoreCalculator:
             'overall': 0.0
         }
 
-        if results.get('scan_mode') == 'compose':
-            # dockerfile_path is the compose file. Only the Dockerfiles written
-            # inside it are read, because nothing else checks them.
-            dockerfile_content = '\n'.join(results.get('inline_dockerfiles', []))
-        else:
-            dockerfile_content = self._read_dockerfile(results.get('dockerfile_path', ''))
+        dockerfile_content = self._dockerfile_to_score(results)
         vulnerabilities = results.get('json_data', [])
         image_scan = results.get('image_scan', {})
         image_scan_failed = (
@@ -340,6 +335,21 @@ class SecurityScoreCalculator:
             apply(35.0)
 
         return ceiling
+
+    @classmethod
+    def _dockerfile_to_score(cls, results: Dict) -> str:
+        """The Dockerfile text of a scan.
+
+        For a compose scan dockerfile_path is the compose file, so only the
+        Dockerfiles written inside it are read: nothing else checks them. A
+        backslash at the end of one must not pull in the next FROM.
+        """
+        if results.get('scan_mode') == 'compose':
+            return '\n'.join(
+                text.rstrip().rstrip('\\')
+                for text in results.get('inline_dockerfiles', [])
+            )
+        return cls._read_dockerfile(results.get('dockerfile_path', ''))
 
     @staticmethod
     def _read_dockerfile(dockerfile_path: str) -> str:
@@ -593,7 +603,7 @@ class SecurityScoreCalculator:
         hadolint_output = results.get('dockerfile_scan', {}).get('output', '')
 
         if dockerfile_content is None:
-            dockerfile_content = self._read_dockerfile(results.get('dockerfile_path', ''))
+            dockerfile_content = self._dockerfile_to_score(results)
 
         content_lower = dockerfile_content.lower()
 

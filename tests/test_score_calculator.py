@@ -453,6 +453,13 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         self.assertEqual([s["configuration"] for s in scores], [100.0, 100.0, 55.0])
         self.assertEqual([s["overall"] for s in scores], [100.0, 100.0, 20.0])
 
+    def test_an_inline_dockerfile_does_not_run_into_the_next_one(self):
+        """A backslash on the last line must not hide the next FROM."""
+        for ending in ("\\", "\\\n"):
+            results = {**_results(), "scan_mode": "compose", "inline_dockerfiles": [
+                "FROM nginx:1.31.6-alpine\nRUN nginx -t " + ending, "FROM nginx:latest\n"]}
+            self.assertEqual(self.calc._calculate_config_score(results), 85.0)
+
 
 class TestDockerfileConfigurationAxis(unittest.TestCase):
     """The root and base image checks must read the Dockerfile as Docker does."""
