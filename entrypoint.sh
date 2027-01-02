@@ -1,6 +1,14 @@
 #!/bin/bash
 set -e
 
+# Fix-PR mode: exec the orchestrator instead of the normal scan. It reads
+# GITHUB_TOKEN (mapped in action.yml) plus the runner's GITHUB_* variables;
+# exec makes its exit code (0/2/3) the job's, with no fall-through below.
+
+if [ "${INPUT_OPEN_FIX_PR}" = "true" ]; then
+  exec python -m docksec.fix_pr
+fi
+
 # Set environment variables from inputs.
 # Only export values that were actually provided: exporting an empty string is
 # not the same as leaving a variable unset. An empty LLM_PROVIDER fails

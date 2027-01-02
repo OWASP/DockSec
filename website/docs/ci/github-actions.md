@@ -65,3 +65,5 @@ root of the repository, as the action does, so that the findings of
 
 The upload needs `security-events: write` in the job's permissions. Pin actions
 to a commit SHA in workflows you depend on.
+
+Note that DockSec can open a fix pull request on a schedule. See [Fix-PR mode](/docs/fix-pr-mode).

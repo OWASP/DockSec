@@ -63,6 +63,13 @@ inputs:
     description: 'Scan image without Dockerfile analysis'
     required: false
     default: 'false'
+  open_fix_pr:
+    description: 'Open or update a pull request containing the safe autofix subset (trusted events only)'
+    required: false
+    default: 'false'
+  github_token:
+    description: 'GITHUB_TOKEN for the fix-PR API calls (required when open_fix_pr is true)'
+    required: false
 
 runs:
   using: 'docker'
@@ -85,3 +92,7 @@ runs:
     INPUT_AI_ONLY: ${{ inputs.ai_only }}
     INPUT_SCAN_ONLY: ${{ inputs.scan_only }}
     INPUT_IMAGE_ONLY: ${{ inputs.image_only }}
+    INPUT_OPEN_FIX_PR: ${{ inputs.open_fix_pr }}
+    # Only the token is mapped: the GITHUB_* context variables come from the
+    # runner; mapping them would let a workflow override the guarded event name.
+    GITHUB_TOKEN: ${{ inputs.github_token }}

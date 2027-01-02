@@ -68,3 +68,5 @@ Review the diff and run your build before committing.
 many-stage builds and unusual BuildKit syntax may hit edit paths that have less
 coverage. Always review the diff, and always run your build before committing -
 which is why `--dry-run` exists and why the `.bak` is kept.
+
+To apply these fixes as a pull request in CI instead of editing your working tree, see [Fix-PR mode](/docs/fix-pr-mode).
