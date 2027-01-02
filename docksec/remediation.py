@@ -65,7 +65,7 @@ COMPOSE_FIXES = {
     "compose-host-namespace": "Remove 'pid: host' / 'ipc: host'",
     "compose-sensitive-host-mount": "Scope the bind mount to a specific subpath, read-only where possible",
     "compose-dangerous-capabilities": "Drop the added capability and grant least privilege",
-    "compose-plaintext-secret-env": "Move the value to a Docker secret and reference it with a _FILE variable",
+    "compose-plaintext-secret-env": "Move the value to a Docker secret and reference it with a _FILE variable, or use a build secret for build args",
     "compose-disabled-security-opt": "Remove the 'unconfined' security_opt entry",
     "compose-port-bound-all-interfaces": "Bind the port to 127.0.0.1, or use 'expose' for internal-only traffic",
     "compose-no-non-root-user": "Set a non-root 'user:' on the service",

@@ -1033,6 +1033,33 @@ def test_plaintext_secret_env_detects_url_passwords(tmp_path, env_block, expecte
         assert "hunter2" not in str(findings[0])
 
 
+@pytest.mark.parametrize(
+    "args, subjects",
+    [
+        ("{NPM_TOKEN: hunter2, NODE_ENV: production}", ["build.args.NPM_TOKEN"]),
+        ("[NPM_TOKEN=hunter2, NODE_ENV=production]", ["build.args.NPM_TOKEN"]),
+        ("{NPM_TOKEN: '${NPM_TOKEN:-hunter2}'}", ["build.args.NPM_TOKEN"]),
+        ("{PIP_INDEX_URL: 'https://ci:hunter2@pypi.example.com'}", ["build.args.PIP_INDEX_URL"]),
+        # The value comes from the shell.
+        ("{NPM_TOKEN: '${NPM_TOKEN}', DB_PASSWORD: }", []),
+        ("[NPM_TOKEN]", []),
+    ],
+)
+def test_plaintext_secret_env_covers_build_args(tmp_path, args, subjects):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  web:\n    build:\n      context: .\n      args: {args}\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    findings = [
+        f for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-plaintext-secret-env"
+    ]
+    assert [f["Subject"] for f in findings] == subjects
+    assert all(f["Severity"] == "HIGH" for f in findings)
+    assert "hunter2" not in str(findings)
+
+
 def test_a_refused_scanner_propagates_instead_of_failing_a_service(valid_compose_file, mocker):
     """A compromised Trivy is a refusal, not a per-service failure.
 

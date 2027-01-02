@@ -59,6 +59,8 @@ logger = get_custom_logger(__name__)
 #      credentials in ENV and in a compose environment
 #  17: end-of-life base images in the Dockerfiles of compose services are
 #      scored, as in a single-file scan
+#  18: plaintext secrets in the build args of a compose service are scored like
+#      those in its environment
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -66,7 +68,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 17
+SCORE_VERSION = 18
 
 
 class SecurityScoreCalculator:
