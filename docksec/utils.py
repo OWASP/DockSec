@@ -1,7 +1,9 @@
+import contextlib
 import logging
 import sys
 import os
-from typing import Union, List, Optional, Dict
+import tempfile
+from typing import Iterator, Union, List, Optional, Dict
 
 # All LLM providers are optional: the core (scan-only) install ships without
 # the AI dependency stack. Install AI support with: pip install "docksec[ai]"
@@ -88,6 +90,28 @@ def get_custom_logger(name: str = 'Docksec', user_facing: bool = False):
     logger.propagate = False
 
     return logger
+
+
+@contextlib.contextmanager
+def temporary_file(text: str, suffix: str) -> Iterator[str]:
+    """Yield the path of a file with this text, and delete it afterwards.
+
+    mkstemp makes it readable only by the current user, so it may hold
+    credentials. It is closed before use, which Windows needs for another
+    process to open it.
+    """
+    try:
+        handle, path = tempfile.mkstemp(prefix="docksec-", suffix=suffix)
+    except FileNotFoundError as exc:
+        # Callers take FileNotFoundError from a scanner call as a missing scanner.
+        raise OSError(f"Could not create a temporary file: {exc}") from exc
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            f.write(text)
+        yield path
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
 
 
 logger = get_custom_logger(name=__name__)

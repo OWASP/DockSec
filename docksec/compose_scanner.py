@@ -685,6 +685,7 @@ class ComposeOrchestrator:
         # Images scanned without an OS package list, so a clean result proves
         # nothing about their OS packages.
         no_os_inventory: List[Dict[str, str]] = []
+        hidden_findings: List[Dict] = []
         # Read again by the end-of-life check, which runs after the scan.
         service_dockerfiles: List[Dict[str, Optional[str]]] = []
         
@@ -845,6 +846,7 @@ class ComposeOrchestrator:
                                 f['Image'] = image_name
                         all_findings.extend(res['json_data'])
 
+                hidden_findings.extend(res.get('hidden_findings') or [])
                 scanned = res['image_scan']
                 if scanned.get('success') and scanned.get('os_package_inventory') is False:
                     no_os_inventory.append({"service": service_name, "image": image_name})
@@ -879,6 +881,7 @@ class ComposeOrchestrator:
             'image_name': "Multiple Services",
             'missing_dockerfiles': missing_dockerfiles,
             'no_os_inventory': no_os_inventory,
+            'hidden_findings': hidden_findings,
             'service_dockerfiles': service_dockerfiles,
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',

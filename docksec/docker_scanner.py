@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from docksec import completeness as completeness_mod
 from docksec import output as ui  # aliased; a local var named `output` is used below
+from docksec import trivy_settings
 from docksec.config import RESULTS_DIR
 from docksec.errors import CompromisedScannerError  # re-exported for callers of this module
 from docksec.enums import Severity
@@ -391,6 +392,8 @@ class DockerSecurityScanner:
         # None = unknown until a Trivy JSON report is parsed; reset on
         # every scan_image_json call so scans never inherit stale state.
         self._os_package_inventory = None
+        # What .trivyignore removed from the last Trivy JSON report.
+        self._hidden_findings: List[Dict] = []
         
         # Scoring is deterministic. It used to ask a model to "Score Docker
         # security 1-100" from a count summary, which meant two runs over
@@ -521,10 +524,12 @@ class DockerSecurityScanner:
             return f"unreadable:{self.dockerfile_path}"
 
     def _cache_extra(self, extra: str = "") -> str:
-        """Add the scan mode to a cache key. An --offline scan can use an old
-        Trivy database, so an online scan must not reuse its results."""
+        """Add the scan mode and Trivy's own settings to a cache key. An
+        --offline scan can use an old Trivy database, so an online scan must not
+        reuse its results. A .trivyignore in one directory must not decide the
+        result of a scan from another."""
         mode = "offline" if getattr(self, 'offline', False) else "online"
-        return f"{extra}|{mode}"
+        return f"{extra}|{mode}|{trivy_settings.fingerprint()}"
 
     def run_image_only_scan(self, severity: str = "CRITICAL,HIGH") -> Dict:
         """
@@ -580,6 +585,7 @@ class DockerSecurityScanner:
         else:
             # Findings only come from this run, so without it nothing was checked.
             results['image_scan']['success'] = False
+        results['hidden_findings'] = list(getattr(self, '_hidden_findings', []))
         # Recorded even when the JSON pass failed after parsing the
         # report, so a confirmed flag is never lost on this path.
         results['image_scan']['os_package_inventory'] = getattr(
@@ -633,8 +639,10 @@ class DockerSecurityScanner:
         missing_tools = []
         
         for tool in self.required_tools:
+            # Trivy reads trivy.yaml even to print its version.
+            run = trivy_settings.run if tool == 'trivy' else subprocess.run
             try:
-                completed = subprocess.run(
+                completed = run(
                     [tool, '--version'],
                     capture_output=True,
                     text=True,
@@ -720,6 +728,25 @@ class DockerSecurityScanner:
         
         return filtered_vulnerabilities
     
+    @staticmethod
+    def _ignored_vulnerabilities(scan_results: Dict) -> List[Dict]:
+        """List the vulnerabilities Trivy left out, and the file that names them."""
+        ignored = {}
+        for result in scan_results.get("Results") or []:
+            for entry in result.get("ExperimentalModifiedFindings") or []:
+                # DockSec does not report secrets or licenses of an image.
+                if entry.get("Type") != "vulnerability":
+                    continue
+                finding = entry.get("Finding") or {}
+                # Trivy can list the same finding more than once.
+                key = tuple(finding.get(name) for name in (
+                    "VulnerabilityID", "PkgName", "InstalledVersion", "PkgPath"))
+                ignored[key] = {
+                    "VulnerabilityID": finding.get("VulnerabilityID"),
+                    "HiddenBy": entry.get("Source") or "Trivy settings",
+                }
+        return list(ignored.values())
+
     def scan_image_json(self, severity: str = "CRITICAL,HIGH") -> Tuple[bool, Optional[List[Dict]]]:
         """
         Scan Docker image using Trivy and return the results as structured data (compact).
@@ -740,6 +767,7 @@ class DockerSecurityScanner:
         # an early return or failure from leaking a previous scan's value
         # into this scan's results.
         self._os_package_inventory = None
+        self._hidden_findings = []
         logger.info(f"Starting Trivy JSON scan for image: {self.image_name}")
         
         try:
@@ -768,12 +796,13 @@ class DockerSecurityScanner:
                     '--severity', severity,
                     '--no-progress',
                     '--skip-version-check',
+                    '--show-suppressed',
                 ]
                 if getattr(self, 'offline', False):
                     trivy_cmd += ['--offline-scan', '--skip-db-update']
                 trivy_cmd.append(self.image_name)
 
-                result = subprocess.run(
+                result = trivy_settings.run_scan(
                     trivy_cmd,
                     capture_output=True,
                     text=True,
@@ -786,7 +815,9 @@ class DockerSecurityScanner:
             
             stderr = result.stderr or ""
             if not result.stdout and (result.returncode != 0 or 'error' in stderr.lower()):
-                ui.error(f"Trivy scan failed: {stderr[:200] or f'exit code {result.returncode}'}")
+                # The reason is at the end, after the progress messages.
+                reason = stderr.strip()[-400:] or f'exit code {result.returncode}'
+                ui.error(f"Trivy scan failed: {reason}")
                 return False, None
             
             if not result.stdout:
@@ -804,6 +835,7 @@ class DockerSecurityScanner:
             self._os_package_inventory = completeness_mod.has_os_package_inventory(
                 response
             )
+            self._hidden_findings = self._ignored_vulnerabilities(response)
             filtered_results = self._filter_scan_results(response)
             
             # Print compact summary
@@ -856,7 +888,7 @@ class DockerSecurityScanner:
                 trivy_cmd += ['--offline-scan', '--skip-db-update']
             trivy_cmd.append(self.image_name)
 
-            result = subprocess.run(
+            result = trivy_settings.run_scan(
                 trivy_cmd,
                 capture_output=True,
                 text=True,
@@ -959,7 +991,7 @@ class DockerSecurityScanner:
         cmd.append(self.image_name)
 
         try:
-            result = subprocess.run(
+            result = trivy_settings.run_scan(
                 cmd,
                 capture_output=True,
                 text=True,
@@ -1009,6 +1041,9 @@ class DockerSecurityScanner:
             dockerfile_fp = self._dockerfile_fingerprint()
             if ignored_dockerfile_ids:
                 dockerfile_fp = f"{dockerfile_fp or ''}:ignored={','.join(sorted(ignored_dockerfile_ids))}"
+            if self.dockerfile_path:
+                from docksec.findings import hadolint_fingerprint
+                dockerfile_fp = f"{dockerfile_fp}:{hadolint_fingerprint(self.dockerfile_path)}"
             dockerfile_fp = self._cache_extra(dockerfile_fp)
             cached = self.cache.get(cache_id, severity, extra=dockerfile_fp)
             if cached:
@@ -1028,6 +1063,7 @@ class DockerSecurityScanner:
                 'skipped': True
             },
             'json_data': [],
+            'hidden_findings': [],
             'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             'image_name': self.image_name or "N/A",
             'dockerfile_path': self.dockerfile_path
@@ -1044,6 +1080,7 @@ class DockerSecurityScanner:
                 self.dockerfile_path,
                 offline=getattr(self, 'offline', False),
                 ignored_ids=ignored_dockerfile_ids,
+                hidden=results['hidden_findings'],
             )
             findings_mod.report(dockerfile_findings, dockerfile_errors)
 
@@ -1081,6 +1118,7 @@ class DockerSecurityScanner:
             else:
                 results['image_scan']['success'] = False
                 scan_status = False
+            results['hidden_findings'].extend(getattr(self, '_hidden_findings', []))
             # Recorded even when the JSON pass failed after parsing
             # the report, so a confirmed flag is never lost.
             results['image_scan']['os_package_inventory'] = getattr(

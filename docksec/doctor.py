@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from docksec import output
+from docksec import output, trivy_settings
 from docksec.enums import LLMProvider
 from docksec.project_config import (
     ConfigFileError,
@@ -70,8 +70,10 @@ def is_docker_permission_error(stderr: str) -> bool:
 
 def _run(command: List[str]) -> Optional[subprocess.CompletedProcess]:
     """Run a tool, returning None when it cannot be started or hangs."""
+    # The settings of a scan, so doctor checks the same Trivy database.
+    run = trivy_settings.run if command[0] == "trivy" else subprocess.run
     try:
-        return subprocess.run(
+        return run(
             command, capture_output=True, text=True, timeout=30, check=False
         )
     except (OSError, subprocess.SubprocessError):
