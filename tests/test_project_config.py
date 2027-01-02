@@ -629,7 +629,26 @@ class TestMergeIntoArgs:
         args = self.blank_args(no_cache=True, output_dir=str(tmp_path / "from-cli"))
         self.load(tmp_path, "no_cache: false\noutput_dir: ./from-file\n", args)
         assert args.no_cache is True
+        assert os.environ["DOCKSEC_USE_CACHE"] == "false"
         assert args.output_dir == str(tmp_path / "from-cli")
+
+    def test_direct_scanner_rejects_invalid_use_cache_env(self, tmp_path, monkeypatch):
+        from docksec import docker_scanner
+
+        dockerfile = write(tmp_path / "Dockerfile", "FROM alpine:3.19\n")
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "ture")
+
+        class _NoToolCheckScanner(docker_scanner.DockerSecurityScanner):
+            def _check_tools(self):
+                return []
+
+        with pytest.raises(ValueError, match="Invalid DOCKSEC_USE_CACHE"):
+            _NoToolCheckScanner(
+                dockerfile_path=dockerfile,
+                image_name=None,
+                scan_only=True,
+                offline=True,
+            )
 
     def test_formats_list_becomes_a_comma_string(self, tmp_path):
         args = self.blank_args()

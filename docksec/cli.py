@@ -43,32 +43,17 @@ def get_version() -> str:
 
     return "unknown"
 
-def _parse_use_cache_env() -> Optional[bool]:
-    """Parse DOCKSEC_USE_CACHE when set and non-empty.
-
-    Returns True or False for 'true'/'false' (case-insensitive), None when
-    unset or blank, and raises ValueError for unrecognized values so typos
-    fail fast with exit 2 instead of silently disabling the cache.
-    """
-    raw = os.getenv("DOCKSEC_USE_CACHE")
-    if raw is None:
-        return None
-    normalized = raw.strip().lower()
-    if not normalized:
-        return None
-    if normalized == "true":
-        return True
-    if normalized == "false":
-        return False
-    raise ValueError(
-        f"Invalid DOCKSEC_USE_CACHE value {raw!r}. Valid values: true, false"
-    )
-
-
 def _resolve_no_cache(args, file_no_cache: Optional[bool], output) -> None:
-    """Resolve no_cache using CLI > DOCKSEC_USE_CACHE > .docksec.yml > default."""
+    """Resolve no_cache using CLI > DOCKSEC_USE_CACHE > .docksec.yml > default.
+
+    Syncs DOCKSEC_USE_CACHE="false" immediately when caching is disabled so
+    every downstream DockerSecurityScanner (including Compose per-service
+    scanners) observes the resolved setting on every execution path.
+    """
+    from docksec.config import parse_use_cache_env
+
     try:
-        env_use_cache = _parse_use_cache_env()
+        env_use_cache = parse_use_cache_env()
     except ValueError as exc:
         output.error(str(exc))
         sys.exit(2)
@@ -78,6 +63,9 @@ def _resolve_no_cache(args, file_no_cache: Optional[bool], output) -> None:
             args.no_cache = not env_use_cache
         elif file_no_cache is not None:
             args.no_cache = file_no_cache
+
+    if getattr(args, "no_cache", None):
+        os.environ["DOCKSEC_USE_CACHE"] = "false"
 
 
 def _load_project_config(args, output):
@@ -934,12 +922,6 @@ def _main_impl(audit_state: _AuditState) -> int:
     # Set compact output mode if requested
     if args.compact_output:
         os.environ["DOCKSEC_COMPACT_OUTPUT"] = "true"
-
-    # --no-cache (or DOCKSEC_USE_CACHE / .docksec.yml no_cache resolved in
-    # _load_project_config): DockerSecurityScanner (and every per-service
-    # scanner in compose runs) reads DOCKSEC_USE_CACHE at construction time.
-    if args.no_cache:
-        os.environ["DOCKSEC_USE_CACHE"] = "false"
 
     if args.verbose and not os.getenv("DOCKSEC_LOG_LEVEL"):
         os.environ["DOCKSEC_LOG_LEVEL"] = "INFO"
