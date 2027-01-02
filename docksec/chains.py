@@ -309,7 +309,15 @@ def _normalize_posix_path(path: str) -> str:
 
 
 def _mounts_docker_socket(entry) -> bool:
-    """Return True if the host source is a Docker socket."""
+    """Return True if the host source is a Docker socket.
+
+    Unresolvable bare variables (``$VAR`` / ``${VAR}``) cannot be expanded
+    statically and are matched by variable-name heuristic (names ending in
+    ``DOCKER_SOCK`` or ``DOCKER_SOCKET``). Interpolations with defaults
+    (``${VAR:-default}``) are evaluated against their fallback value, and
+    variable-prefixed paths (``${VAR}/...``) are normalized against known
+    Docker socket locations (including ``XDG_RUNTIME_DIR`` and ``HOME``).
+    """
     parsed = _parse_volume(entry)
     if not parsed:
         return False
@@ -326,6 +334,12 @@ def _mounts_docker_socket(entry) -> bool:
             ) is not None
         )
 
+    def resolve_relative_to_root(rel_path: str) -> bool:
+        rel_prefix = re.match(r"^(?:(?:\.\./)+|\./)", rel_path)
+        if not rel_prefix:
+            return False
+        return is_known_path("/" + rel_path[rel_prefix.end():])
+
     # 1. Explicit home-directory tilde handling (~/.docker/run/docker.sock)
     if source.startswith("~/"):
         rel_home = posixpath.normpath(source[2:].lstrip("/"))
@@ -341,7 +355,9 @@ def _mounts_docker_socket(entry) -> bool:
         resolved = posixpath.join(default_val, suffix) if suffix else default_val
         if resolved.startswith("~/"):
             return posixpath.normpath(resolved[2:].lstrip("/")) == ".docker/run/docker.sock"
-        return is_known_path(resolved)
+        if resolved.startswith("/"):
+            return is_known_path(resolved)
+        return resolve_relative_to_root(resolved)
 
     # 3. Unresolvable bare variable ($VAR or ${VAR}) or ${VAR}/... subpath
     var_prefix = re.fullmatch(
@@ -353,23 +369,23 @@ def _mounts_docker_socket(entry) -> bool:
         suffix = var_prefix.group(3)
         if suffix is None:
             # Bare variable such as ${DOCKER_SOCK} or $DOCKER_HOST_SOCK
-            return var_name.upper().endswith(("DOCKER_SOCK", "DOCKER_SOCKET"))
+            upper = var_name.upper()
+            return "DOCKER" in upper and upper.endswith(("SOCK", "SOCKET"))
         norm_suffix = posixpath.normpath(suffix.lstrip("/"))
         if norm_suffix.startswith(".."):
-            return False
+            return resolve_relative_to_root(norm_suffix)
         if var_name == "XDG_RUNTIME_DIR":
             return re.fullmatch(r"(?:[^/]+/)*docker\.sock", norm_suffix) is not None
-        return norm_suffix == "docker.sock" or norm_suffix.endswith("/docker.sock")
+        if var_name == "HOME" and norm_suffix == ".docker/run/docker.sock":
+            return True
+        return is_known_path("/" + norm_suffix)
 
     # 4. Absolute host paths
     if source.startswith("/"):
         return is_known_path(source)
 
     # 5. Relative traversal (../...) and explicit current-dir (./run/docker.sock)
-    rel_prefix = re.match(r"^(?:(?:\.\./)+|\./)", source)
-    if not rel_prefix:
-        return False
-    return is_known_path("/" + source[rel_prefix.end():])
+    return resolve_relative_to_root(source)
 
 
 

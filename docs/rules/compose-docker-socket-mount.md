@@ -77,3 +77,5 @@ ignores:
 
 - Implementation: [`docksec/compose_scanner.py`](../../docksec/compose_scanner.py)
 - [All compose rules](README.md) - [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)
+
+Unresolvable bare variables (such as `$DOCKER_SOCK` or `${DOCKER_HOST_SOCK}`) are matched by variable-name heuristic (`*DOCKER_SOCK` / `*DOCKER_SOCKET`), while `${VAR:-default}` and `${VAR}/...` paths are normalized against known socket locations.
