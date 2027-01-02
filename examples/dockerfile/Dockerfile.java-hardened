@@ -13,15 +13,15 @@ FROM eclipse-temurin:21.0.5_11-jre-alpine@sha256:3d29f8bf05ccc8b1ad0d2e1c1f8a4e5
 
 WORKDIR /opt/app
 
-RUN addgroup -S app && adduser -S -G app app
+RUN addgroup -g 10001 app && adduser -u 10001 -S -G app app
 
-COPY --from=build --chown=app:app /build/target/app.jar ./app.jar
+COPY --from=build --chown=10001:10001 /build/target/app.jar ./app.jar
 
-USER app
+USER 10001
 
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
-  CMD wget -q -O /dev/null http://127.0.0.1:8080/actuator/health || exit 1
+  CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health"]
 
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
