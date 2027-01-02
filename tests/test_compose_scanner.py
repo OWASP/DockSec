@@ -1255,6 +1255,106 @@ def test_expand_compose_defaults_variants():
     assert expand_compose_defaults("$${VAR:-default}") == "$${VAR:-default}"
 
 
+@pytest.mark.parametrize(
+    "default_value",
+    ["@dmin123", "#admin123", "!secret", "&anchor", "*alias", "|pipe", ">gt", "[arr", "%pct", "`tick"],
+)
+def test_variable_defaults_with_yaml_indicator_chars_are_parsed_and_flagged(tmp_path, default_value):
+    """Issue #685: YAML indicator chars in defaults must not break parsing or drop secrets."""
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    image: python:3.12-slim\n"
+        "    privileged: true\n"
+        "    environment:\n"
+        f"      DB_PASSWORD: ${{DB_PASSWORD:-{default_value}}}\n",
+        encoding="utf-8",
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    assert scanner.data["services"]["app"]["environment"]["DB_PASSWORD"] == default_value
+
+    findings = scanner.scan()
+    ids = {f["VulnerabilityID"] for f in findings}
+    assert "compose-privileged" in ids
+    assert "compose-plaintext-secret-env" in ids
+    assert default_value not in str(findings)
+
+    topology = cli._load_compose_topology(str(compose))
+    assert topology["services"]["app"]["environment"]["DB_PASSWORD"] == default_value
+
+
+def test_variable_defaults_preserve_plain_scalar_types_and_expand_keys(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    image: python:3.12-slim\n"
+        "    privileged: ${PRIVILEGED:-true}\n"
+        "    read_only: ${RO:-false}\n"
+        "    environment:\n"
+        "      DB_PORT: ${DB_PORT:-5432}\n"
+        '      QUOTED_PORT: "${DB_PORT:-5432}"\n'
+        "      RATIO: ${RATIO:-1.5}\n"
+        "      EMPTY_OPT: ${EMPTY_OPT:-null}\n"
+        "      ${ENV_KEY:-CUSTOM_FLAG}: yes\n",
+        encoding="utf-8",
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    app = scanner.data["services"]["app"]
+    assert app["privileged"] is True
+    assert app["read_only"] is False
+    env = app["environment"]
+    assert env["DB_PORT"] == 5432 and isinstance(env["DB_PORT"], int)
+    assert env["QUOTED_PORT"] == "5432" and isinstance(env["QUOTED_PORT"], str)
+    assert env["RATIO"] == 1.5
+    assert env["EMPTY_OPT"] is None
+    assert env["CUSTOM_FLAG"] == "yes"
+
+
+def test_variable_defaults_structured_yaml12_and_key_line_data(tmp_path):
+    """Structured defaults, YAML 1.2 scalars, and CommentedMap .lc line metadata survive expansion."""
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    image: python:3.12-slim\n"
+        "    cap_add: ${CAPS:-[SYS_ADMIN]}\n"
+        "    ports: ${PORTS:-[8080:8080]}\n"
+        "    environment:\n"
+        "      HEX_VAL: ${HEX_VAL:-0x10}\n"
+        "      OCT_VAL: ${OCT_VAL:-0o10}\n"
+        "      INF_VAL: ${INF_VAL:-.inf}\n"
+        "      NAN_VAL: ${NAN_VAL:-.nan}\n"
+        "      ${ENV_KEY:-CUSTOM_FLAG}: yes\n",
+        encoding="utf-8",
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    app = scanner.data["services"]["app"]
+    assert app["cap_add"] == ["SYS_ADMIN"]
+    assert app["ports"] == ["8080:8080"]
+    env = app["environment"]
+    assert env["HEX_VAL"] == 0x10
+    assert env["OCT_VAL"] == 0o10
+    assert env["INF_VAL"] == float("inf")
+    import math
+    assert math.isnan(env["NAN_VAL"])
+    assert env["CUSTOM_FLAG"] == "yes"
+    # Line metadata for renamed dict key is preserved.
+    assert "CUSTOM_FLAG" in env.lc.data
+
+    from docksec.compose_scanner import _resolve_plain_scalar
+    assert _resolve_plain_scalar("foo #bar") == "foo #bar"
+    assert _resolve_plain_scalar("a: b") == "a: b"
+
+    findings = scanner.scan()
+    ids = {f["VulnerabilityID"] for f in findings}
+    assert "compose-dangerous-capabilities" in ids
+
+
 def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
     """Issue #421: a default written in the file is the value Compose uses."""
     literal = (

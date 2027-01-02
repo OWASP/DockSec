@@ -110,17 +110,129 @@ def _expand_defaults(text: str) -> str:
 
 
 def expand_compose_defaults(text: str) -> str:
-    """Expand Compose variable defaults in the text of a Compose file.
+    """Expand Compose variable defaults in a single string value.
 
-    Compose interpolates the file before parsing it as YAML, so expanding the
-    defaults at that point keeps a value's type as written: ``${RO:-true}``
-    becomes a boolean and ``${DB_PORT:-5432}`` a number, as a literal would.
     DockSec has no environment to read and does not read .env or the shell, so
     only a default written in the file is used: the same file gives the same
     result on every machine. A variable without a default and the ``:?`` /
     ``:+`` forms stay as written, and so does ``$$``, a literal dollar sign.
     """
     return _expand_defaults(text)
+
+
+_SCALAR_YAML = YAML()
+_SCALAR_YAML.preserve_quotes = True
+
+_NON_COLLECTION_INDICATORS = ('@', '#', '!', '&', '*', '|', '>', '%', '`', "'", '"')
+
+
+def _resolve_plain_scalar(value: str):
+    """Resolve YAML 1.2 scalar types and flow collections for an expanded plain value.
+
+    Delegates to ``ruamel.yaml`` so hex (``0x10``), octal, ``.inf``, ``.nan``,
+    timestamps, booleans, ints, floats, nulls, and flow lists/mappings like
+    ``ports: ${P:-[80]}`` or ``cap_add: ${CAPS:-[SYS_ADMIN]}`` match YAML
+    parsing. Strings starting with non-collection YAML indicator characters
+    (e.g. ``@``, ``#``, ``!``, ``&``) or containing inline `` #`` stay literal
+    strings instead of breaking parsing or being truncated as comments.
+    """
+    stripped = value.strip()
+    if not stripped:
+        return value
+    if stripped[0] in _NON_COLLECTION_INDICATORS or ' #' in value:
+        return value
+    try:
+        parsed = _SCALAR_YAML.load(value)
+    except Exception:
+        return value
+    if isinstance(parsed, list):
+        if stripped.startswith('[') and stripped.endswith(']'):
+            return parsed
+        return value
+    if isinstance(parsed, dict):
+        if stripped.startswith('{') and stripped.endswith('}'):
+            return parsed
+        return value
+    return parsed
+
+
+def _is_quoted_scalar(value: str) -> bool:
+    """Return True when ``value`` is a quoted ``ruamel.yaml`` scalar string."""
+    return type(value).__name__ in (
+        "SingleQuotedScalarString",
+        "DoubleQuotedScalarString",
+        "LiteralScalarString",
+        "FoldedScalarString",
+    )
+
+
+def expand_compose_defaults_in_data(value):
+    """Expand Compose variable defaults in already-parsed YAML values.
+
+    Parsing YAML first matches Docker Compose and ensures defaults that start
+    with YAML indicator characters (such as ``@``, ``#``, ``!``, ``&``, ``*``,
+    ``|``, ``>``, ``[``, ``%``, or a backtick) are preserved as literal strings
+    instead of breaking YAML parsing or being dropped as comments.
+
+    Plain (unquoted) scalars whose value changed after expansion are re-typed
+    for ``bool``, ``int``, ``float``, and ``null`` so ``${RO:-true}`` becomes
+    ``True`` and ``${DB_PORT:-5432}`` becomes ``5432``.
+
+    Mutates mappings and sequences in place so ``ruamel.yaml`` round-trip line
+    number metadata (``.lc``) is preserved.
+    """
+    if isinstance(value, str):
+        expanded = _expand_defaults(value)
+        if expanded != value and not _is_quoted_scalar(value):
+            return _resolve_plain_scalar(expanded)
+        return expanded
+    if isinstance(value, dict):
+        keys = list(value.keys())
+        has_changed_key = any(
+            isinstance(k, str) and _expand_defaults(k) != k for k in keys
+        )
+        if has_changed_key:
+            old_lc_data = (
+                value.lc.data
+                if hasattr(value, "lc") and hasattr(value.lc, "data")
+                else None
+            )
+            items = []
+            seen_keys = set()
+            for k in keys:
+                new_key = _expand_defaults(k) if isinstance(k, str) else k
+                new_val = expand_compose_defaults_in_data(value[k])
+                lc_entry = old_lc_data.get(k) if old_lc_data is not None else None
+                try:
+                    if new_key in seen_keys:
+                        logger.warning(
+                            "Compose key expansion collision for %r (from %r); later value wins",
+                            new_key,
+                            k,
+                        )
+                    seen_keys.add(new_key)
+                except TypeError:
+                    pass
+                items.append((new_key, new_val, lc_entry))
+            value.clear()
+            new_lc_data = (
+                value.lc.data
+                if hasattr(value, "lc") and hasattr(value.lc, "data")
+                else None
+            )
+            for new_key, new_val, lc_entry in items:
+                value[new_key] = new_val
+                if new_lc_data is not None and lc_entry is not None:
+                    new_lc_data[new_key] = lc_entry
+        else:
+            for key in keys:
+                value[key] = expand_compose_defaults_in_data(value[key])
+        return value
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            value[index] = expand_compose_defaults_in_data(item)
+        return value
+    return value
 
 
 class ComposeScanner:
@@ -136,7 +248,7 @@ class ComposeScanner:
         try:
             with open(self.compose_path, 'r', encoding='utf-8') as f:
                 text = f.read()
-            self.data = self.yaml.load(expand_compose_defaults(text))
+            self.data = expand_compose_defaults_in_data(self.yaml.load(text))
             if not isinstance(self.data, dict):
                 logger.error("Invalid compose file: not a dictionary")
                 return False
