@@ -73,7 +73,10 @@ options:
                         provided, auto-detects in current directory.
   --ai-only             Run only AI-based recommendations (requires
                         Dockerfile)
-  --scan-only           Run only Dockerfile/image scanning (requires --image)
+  --scan-only           Run only Dockerfile/image scanning, skipping AI
+                        analysis (no API key needed); works for a Dockerfile,
+                        image, or Compose file (use --image-only for image-
+                        only scans)
   --image-only          Scan only the Docker image without Dockerfile analysis
   --provider {openai,anthropic,google,ollama}
                         LLM provider to use (default: openai, can also set

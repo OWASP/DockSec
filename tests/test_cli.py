@@ -80,6 +80,15 @@ class TestCLI(unittest.TestCase):
                 # Check that help was printed (sys.exit called for help)
                 mock_exit.assert_called()
     
+    def test_scan_only_help_does_not_require_image(self):
+        """--scan-only works on a Dockerfile alone; its help must not say otherwise (#364)."""
+        from docksec.cli import build_parser
+
+        help_text = build_parser().format_help()
+        entry = help_text.rsplit('--scan-only', 1)[1].split('--image-only', 1)[0]
+        self.assertNotIn('requires --image', entry)
+        self.assertIn('no API key', entry)
+
     @patch('sys.argv', ['docksec', 'Dockerfile', '-o', 'out.txt'])
     def test_removed_output_flag_is_rejected(self):
         """The unused -o/--output flag was removed; argparse must reject it."""
