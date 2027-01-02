@@ -143,3 +143,34 @@ def test_fix_plan_names_no_image_for_a_single_image_scan():
     text = _capture(output.fix_plan, build_plan([finding]))
     command_line = next(line for line in text.splitlines() if "apk add" in line)
     assert command_line.strip() == "> apk add --no-cache busybox=1.37.0-r35"
+
+
+def test_fix_plan_names_service_and_file_of_dockerfile_edits_in_compose_runs():
+    """Two Dockerfiles hitting the same rule were one unattributed line (#763)."""
+    from docksec.remediation import build_plan
+
+    text = _capture(output.fix_plan, build_plan([
+        {
+            "VulnerabilityID": "DS002", "Severity": "HIGH", "Line": 12,
+            "Target": target, "PkgName": "dockerfile",
+        }
+        for target in ("web (web/Dockerfile)", "api (api/Dockerfile)")
+    ], dockerfile_path="docker-compose.yml"))
+    assert "docker-compose.yml" not in text
+    assert "(web, web/Dockerfile, line 12)" in text
+    assert "(api, api/Dockerfile, line 12)" in text
+    assert text.count("Add a non-root USER before CMD/ENTRYPOINT") == 2
+    assert "resolves all 2 finding(s)" in text
+
+
+def test_fix_plan_keeps_single_dockerfile_edits_to_line_numbers():
+    from docksec.remediation import build_plan
+
+    text = _capture(output.fix_plan, build_plan([
+        {
+            "VulnerabilityID": "DS002", "Severity": "HIGH", "Line": 7,
+            "Target": "Dockerfile", "PkgName": "dockerfile",
+        }
+    ], dockerfile_path="Dockerfile"))
+    assert "[HIGH] Add a non-root USER before CMD/ENTRYPOINT (line 7)" in text
+    assert "Dockerfile, line" not in text
