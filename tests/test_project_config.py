@@ -463,14 +463,20 @@ class TestMergeIntoArgs:
         [
             ("no_cache: true\n", "true", [], True),
             ("no_cache: true\n", "TRUE", [], True),
+            ("no_cache: true\n", " TRUE ", [], True),
             ("no_cache: false\n", "false", [], False),
             ("no_cache: false\n", "FALSE", [], False),
+            ("no_cache: false\n", " FALSE ", [], False),
             ("no_cache: true\n", "", [], False),
+            ("no_cache: true\n", "   ", [], False),
             ("no_cache: false\n", "", [], True),
+            ("no_cache: false\n", "   ", [], True),
             ("no_cache: true\n", None, [], False),
             ("no_cache: false\n", None, [], True),
             ("no_cache: false\n", "true", ["--no-cache"], False),
             (None, "false", ["--no-config"], False),
+            (None, "", ["--no-config"], True),
+            (None, "   ", ["--no-config"], True),
             (None, None, ["--no-config"], True),
         ],
     )
@@ -513,6 +519,8 @@ class TestMergeIntoArgs:
             cli.main()
 
         assert observed == [expected_use_cache]
+        if yaml_text == "no_cache: false\n" and env_value is None and not cli_flags:
+            assert "DOCKSEC_USE_CACHE" not in os.environ
 
     def test_cli_main_rejects_invalid_use_cache_env_without_config_file(
         self, tmp_path, monkeypatch, capsys
@@ -600,6 +608,15 @@ class TestMergeIntoArgs:
         args = self.blank_args()
         self.load(tmp_path, "output_dir: ./from-file\n", args)
         assert args.output_dir is None
+
+    @pytest.mark.parametrize("env_value", ["", "   "])
+    def test_blank_results_dir_env_falls_back_to_file(
+        self, tmp_path, monkeypatch, env_value
+    ):
+        monkeypatch.setenv("DOCKSEC_RESULTS_DIR", env_value)
+        args = self.blank_args()
+        self.load(tmp_path, "output_dir: ./from-file\n", args)
+        assert args.output_dir == "./from-file"
 
     def test_output_dir_from_file_is_applied_when_env_unset(self, tmp_path):
         args = self.blank_args()

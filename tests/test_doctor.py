@@ -186,6 +186,10 @@ def test_results_dir_precedence(monkeypatch, tmp_path):
     env = doctor.check_results_dir(config)
     assert str(tmp_path / "env") in env.message
 
+    monkeypatch.setenv("DOCKSEC_RESULTS_DIR", "   ")
+    blank_env = doctor.check_results_dir(config)
+    assert str(tmp_path / "file") in blank_env.message
+
     monkeypatch.delenv("DOCKSEC_RESULTS_DIR", raising=False)
     from_file = doctor.check_results_dir(config)
     assert str(tmp_path / "file") in from_file.message

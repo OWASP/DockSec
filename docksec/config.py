@@ -59,7 +59,7 @@ BASE_DIR: str = os.path.abspath(os.path.dirname(__file__))
 # it, so importing docksec.config never touches the filesystem.
 # Users can customize by setting: export DOCKSEC_RESULTS_DIR=/custom/path
 DEFAULT_RESULTS_DIR: str = os.path.join(os.path.expanduser("~"), ".docksec", "results")
-RESULTS_DIR: str = os.getenv("DOCKSEC_RESULTS_DIR") or DEFAULT_RESULTS_DIR
+RESULTS_DIR: str = (os.getenv("DOCKSEC_RESULTS_DIR") or "").strip() or DEFAULT_RESULTS_DIR
 TEMPLATES_DIR: str = os.path.join(BASE_DIR, "templates")
 
 

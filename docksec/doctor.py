@@ -256,7 +256,7 @@ def check_results_dir(
     # Same precedence as a scan in cli.py: CLI flag > env var > config file > default.
     path = os.path.abspath(
         output_dir
-        or os.getenv("DOCKSEC_RESULTS_DIR")
+        or (os.getenv("DOCKSEC_RESULTS_DIR") or "").strip()
         or file_config.output_dir
         or os.path.join(os.path.expanduser("~"), ".docksec", "results")
     )

@@ -411,7 +411,9 @@ class DockerSecurityScanner:
         
         # Initialize cache
         self.cache = ScanResultsCache(self.RESULTS_DIR)
-        self.use_cache = os.getenv("DOCKSEC_USE_CACHE", "true").lower() == "true"
+        self.use_cache = (
+            (os.getenv("DOCKSEC_USE_CACHE") or "").strip() or "true"
+        ).lower() == "true"
 
         # A compose stack routinely names images the user has never pulled, and
         # refusing to fetch them reports every service as unscanned. Pulling is
