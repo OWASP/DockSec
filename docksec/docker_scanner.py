@@ -2,6 +2,7 @@ import os
 import json
 import subprocess
 import hashlib
+import math
 from copy import deepcopy
 from typing import List, Tuple, Dict, Optional
 from datetime import datetime
@@ -22,19 +23,25 @@ class ScanResultsCache:
     """Isolate raw scans from per-run filtering, EPSS and service tags."""
     
     def _load_cache(self) -> Dict:
-        """Load cache from disk."""
-        if os.path.exists(self.cache_file):
-            try:
-                with open(self.cache_file, 'r') as f:
-                    return json.load(f)
-            except (json.JSONDecodeError, IOError):
-                return {}
-        return {}
+        """Load cache from disk, discarding anything that is not a cache record."""
+        if not os.path.exists(self.cache_file):
+            return {}
+        try:
+            with open(self.cache_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {
+            key: entry for key, entry in data.items()
+            if isinstance(entry, dict)
+        }
     
     def _save_cache(self) -> None:
         """Save cache to disk."""
         try:
-            with open(self.cache_file, 'w') as f:
+            with open(self.cache_file, 'w', encoding='utf-8') as f:
                 json.dump(self.cache, f, indent=2)
         except IOError as e:
             logger.warning(f"Failed to save cache: {e}")
@@ -49,6 +56,8 @@ class ScanResultsCache:
         self.cache = self._load_cache()
         try:
             self.ttl_hours = float(os.getenv("DOCKSEC_CACHE_TTL_HOURS", self.DEFAULT_TTL_HOURS))
+            if not math.isfinite(self.ttl_hours):
+                self.ttl_hours = self.DEFAULT_TTL_HOURS
         except ValueError:
             self.ttl_hours = self.DEFAULT_TTL_HOURS
 
@@ -77,7 +86,7 @@ class ScanResultsCache:
         """
         key = self.get_key(image_id, severity, extra)
         entry = self.cache.get(key)
-        if entry is None:
+        if not isinstance(entry, dict):
             return None
         if self._is_expired(entry):
             del self.cache[key]
@@ -103,6 +112,9 @@ class ScanResultsCache:
         keys_to_delete = []
         
         for key, entry in self.cache.items():
+            if not isinstance(entry, dict):
+                keys_to_delete.append(key)
+                continue
             try:
                 entry_time = datetime.fromisoformat(entry.get("timestamp", ""))
                 if entry_time < cutoff:
@@ -122,6 +134,16 @@ class ScanResultsCache:
 # (GHSA-69fq-xp46-6x23, CVE-2026-33634). A security scanner must not be the way an
 # attacker gets into a pipeline, so these are refused rather than run.
 COMPROMISED_TRIVY_VERSIONS = frozenset({"0.69.4", "0.69.5", "0.69.6"})
+
+
+# What the Docker CLI prints when it cannot reach the daemon. Docker 29 says
+# "failed to connect to the docker API", earlier versions "Cannot connect to the
+# Docker daemon". Compared in lower case.
+_DOCKER_NOT_REACHABLE = (
+    "permission denied",
+    "cannot connect to the docker daemon",
+    "failed to connect to the docker api",
+)
 
 
 # The version token, suffix included, so a release candidate is judged as the
@@ -383,7 +405,6 @@ class DockerSecurityScanner:
             os.makedirs(self.RESULTS_DIR, exist_ok=True)
         except Exception as e:
             logger.error(f"Failed to create results directory {self.RESULTS_DIR}: {e}")
-            # Fallback is handled in config.py, but this is a safety check
         
         # Initialize output mode for console display
         self.compact_output = os.getenv("DOCKSEC_COMPACT_OUTPUT", "false").lower() == "true"
@@ -425,9 +446,9 @@ class DockerSecurityScanner:
                     shell=False  # Explicitly disable shell for security
                 )
             except subprocess.CalledProcessError as e:
-                # Check if the error is due to permission issues
+                # A daemon that cannot be reached says nothing about the image.
                 error_output = e.stderr.lower() if e.stderr else ""
-                if "permission denied" in error_output or "cannot connect to the docker daemon" in error_output:
+                if any(message in error_output for message in _DOCKER_NOT_REACHABLE):
                     raise ValueError(
                         f"Unable to access Docker. This may require elevated permissions.\n"
                         f"Possible solutions:\n"
@@ -499,6 +520,12 @@ class DockerSecurityScanner:
         except OSError:
             return f"unreadable:{self.dockerfile_path}"
 
+    def _cache_extra(self, extra: str = "") -> str:
+        """Add the scan mode to a cache key. An --offline scan can use an old
+        Trivy database, so an online scan must not reuse its results."""
+        mode = "offline" if getattr(self, 'offline', False) else "online"
+        return f"{extra}|{mode}"
+
     def run_image_only_scan(self, severity: str = "CRITICAL,HIGH") -> Dict:
         """
         Run image-only security scan without Dockerfile analysis.
@@ -514,8 +541,9 @@ class DockerSecurityScanner:
 
         # Check cache first (keyed by image digest so rebuilt tags miss)
         cache_id = self._cache_image_id() if self.use_cache else None
+        cache_extra = self._cache_extra()
         if self.use_cache:
-            cached = self.cache.get(cache_id, severity)
+            cached = self.cache.get(cache_id, severity, extra=cache_extra)
             if cached:
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
                 ui.detail("Tip: use --no-cache (or DOCKSEC_USE_CACHE=false) to bypass the cache")
@@ -560,7 +588,7 @@ class DockerSecurityScanner:
 
         # Cache results, but never a failed scan: the next run has to try again.
         if self.use_cache and results['image_scan']['success']:
-            self.cache.set(cache_id, results, severity)
+            self.cache.set(cache_id, results, severity, extra=cache_extra)
 
         # Print final summary
         if not results['image_scan']['success']:
@@ -666,10 +694,10 @@ class DockerSecurityScanner:
         """
         filtered_vulnerabilities = []
         
-        for result in scan_results.get("Results", []):
+        for result in scan_results.get("Results") or []:
             target = result.get("Target", "")
             
-            for vulnerability in result.get('Vulnerabilities', []):
+            for vulnerability in result.get('Vulnerabilities') or []:
                 description = vulnerability.get("Description", "")
                 if description and len(description) > 150:
                     description = description[:150] + "..."
@@ -684,7 +712,7 @@ class DockerSecurityScanner:
                     "Title": vulnerability.get("Title"),
                     "Description": description,
                     "Status": vulnerability.get("Status"),
-                    "CVSS": vulnerability.get("CVSS", {}).get("nvd", {}).get("V3Score"),
+                    "CVSS": ((vulnerability.get("CVSS") or {}).get("nvd") or {}).get("V3Score"),
                     "PrimaryURL": vulnerability.get("PrimaryURL")
                 }
                 
@@ -981,6 +1009,7 @@ class DockerSecurityScanner:
             dockerfile_fp = self._dockerfile_fingerprint()
             if ignored_dockerfile_ids:
                 dockerfile_fp = f"{dockerfile_fp or ''}:ignored={','.join(sorted(ignored_dockerfile_ids))}"
+            dockerfile_fp = self._cache_extra(dockerfile_fp)
             cached = self.cache.get(cache_id, severity, extra=dockerfile_fp)
             if cached:
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
@@ -1099,7 +1128,7 @@ class DockerSecurityScanner:
 
         return report_paths
     
-    def _calculate_local_score(self, results: Dict) -> float:
+    def _calculate_local_score(self, results: Dict) -> Optional[float]:
         """
         Calculate a security score locally without any LLM call.
         Used when scan_only=True. Mirrors the weighted logic in SecurityScoreCalculator.
@@ -1113,7 +1142,7 @@ class DockerSecurityScanner:
         # (docksec.output.score); this method only computes the value.
         return breakdown['overall']
 
-    def get_security_score(self, results: Dict) -> float:
+    def get_security_score(self, results: Dict) -> Optional[float]:
         """
         Calculate the security score from scan results.
 
@@ -1125,6 +1154,6 @@ class DockerSecurityScanner:
             results: The scan results to calculate the score from
 
         Returns:
-            The calculated security score
+            The calculated security score, or None when nothing was checked
         """
         return self._calculate_local_score(results)

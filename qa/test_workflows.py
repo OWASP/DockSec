@@ -9,6 +9,23 @@ def _rule_ids(res):
     return {v.get("VulnerabilityID") for v in json.loads(res.out)["vulnerabilities"]}
 
 
+def test_only_the_given_dockerfile_is_scanned(run, workspace):
+    """The insecure Dockerfile in the folder below is another service's. The names
+    hold characters that are special in a regular expression."""
+    clean = "FROM alpine:3.20\nUSER 1000\nHEALTHCHECK CMD true\n"
+    insecure = (workspace / "Dockerfile").read_text()
+    for name in ("Dockerfile", "Dockerfile+gpu"):
+        service = workspace / "repo" / "services" / "api" / name
+        service.parent.mkdir(parents=True, exist_ok=True)
+        service.write_text(insecure)
+        (workspace / "repo" / name).write_text(clean)
+        root = run([f"repo/{name}"] + LOCAL + ["--json", "--incomplete-policy", "fail"])
+        assert root.code == 0, root.describe()
+        assert not {"DS002", "DS026", "DS031"} & _rule_ids(root), root.describe()
+        below = run([f"repo/services/api/{name}"] + LOCAL + ["--json"])
+        assert "DS031" in _rule_ids(below), below.describe()
+
+
 def test_a_waiver_suppresses_a_finding(run, workspace):
     first = run([INSECURE] + LOCAL + ["--json", "--no-epss", "--no-kev"])
     assert "DS031" in _rule_ids(first), first.describe()

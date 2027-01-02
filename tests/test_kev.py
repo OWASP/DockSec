@@ -4,11 +4,12 @@ KEV is confirmed exploitation in the wild, so it outranks an EPSS
 prediction. No test here makes a network call.
 """
 
+import http.client
 import json
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from docksec import kev
 
@@ -151,6 +152,19 @@ class TestFetchAndCache(unittest.TestCase):
             )
             self.assertTrue(available)
             self.assertEqual(catalog, CATALOG)
+
+    def test_a_cut_off_response_is_unavailable(self):
+        response = MagicMock()
+        response.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"{", 100)
+        with patch("urllib.request.urlopen", return_value=response):
+            self.assertEqual(kev.load_catalog(), ({}, False))
+
+    def test_a_cache_that_is_not_text_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(kev._cache_path(tmp), "wb") as handle:
+                handle.write(b"\xff\xfe")
+            with patch("docksec.kev._fetch_feed", return_value=CATALOG):
+                self.assertEqual(kev.load_catalog(cache_dir=tmp), (CATALOG, True))
 
     def test_offline_without_cache_is_unavailable(self):
         with tempfile.TemporaryDirectory() as tmp:

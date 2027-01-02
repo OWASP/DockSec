@@ -35,14 +35,14 @@ def _compare(name: str, actual: str) -> None:
     actual = actual.rstrip("\n") + "\n"
     if os.getenv("DOCKSEC_UPDATE_GOLDEN"):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(actual)
+        path.write_text(actual, encoding="utf-8")
         return
     if not path.exists():
         raise AssertionError(
             f"missing golden file {path}. Record it with "
             f"DOCKSEC_UPDATE_GOLDEN=1 pytest {__file__}"
         )
-    expected = path.read_text()
+    expected = path.read_text(encoding="utf-8")
     if expected != actual:
         raise AssertionError(
             f"{name} changed.\n\n--- expected\n{expected}\n--- actual\n{actual}\n"

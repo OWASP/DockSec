@@ -310,3 +310,40 @@ def test_ignore_file_from_config_is_found_from_a_subfolder(monkeypatch, tmp_path
     result = doctor.check_ignore_file(config)
 
     assert result.status == doctor.OK, result
+
+
+def test_run_checks_stays_readonly_when_default_results_dir_is_missing(monkeypatch, tmp_path):
+    """Running doctor must not create ~/.docksec/results or ./docksec_results."""
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    fake_tools(monkeypatch, installed=False)
+    # Remove docksec.config so check_ignore_file exercises a fresh import path.
+    for mod in ("docksec.ignore", "docksec.utils", "docksec.config"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
+
+    first = {r.name: r for r in doctor.run_checks()}
+    second = {r.name: r for r in doctor.run_checks()}
+
+    assert first["Results directory"].status == doctor.WARN
+    assert second["Results directory"].status == doctor.WARN
+    assert not (fake_home / ".docksec").exists()
+    assert not (tmp_path / "docksec_results").exists()
+
+
+def test_doctor_with_output_dir_does_not_crash_on_readonly_home_and_cwd(
+    monkeypatch, tmp_path
+):
+    """doctor --output-dir works even when HOME and CWD cannot be written to."""
+    writable_out = tmp_path / "reports"
+    writable_out.mkdir()
+    fake_tools(monkeypatch, installed=False)
+    for mod in ("docksec.ignore", "docksec.utils", "docksec.config"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
+
+    def fail_makedirs(*args, **kwargs):
+        raise PermissionError("Read-only file system")
+
+    monkeypatch.setattr("os.makedirs", fail_makedirs)
+    results = {r.name: r for r in doctor.run_checks(output_dir=str(writable_out))}
+    assert results["Results directory"].status == doctor.OK

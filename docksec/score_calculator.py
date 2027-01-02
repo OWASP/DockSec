@@ -7,10 +7,11 @@ compliance report both depend on that number.
 """
 
 import re
-from typing import Dict
+from typing import Dict, Optional
 from docksec.dockerfile import final_user
 from docksec.enums import Severity
-from docksec.provenance import DockerfileError, find_base_images
+from docksec.provenance import DockerfileError, _instructions, find_base_images
+from docksec.redact import is_secret_env_key
 from docksec.utils import get_custom_logger
 
 # Initialize logger
@@ -41,6 +42,25 @@ logger = get_custom_logger(__name__)
 #      no longer does
 #  10: Dockerfile findings of compose services with only `build:` are counted
 #      like all others, and a clean Dockerfile in a compose scan costs nothing
+#  11: the Dockerfile of a compose service with `build:` and `image:` is scored
+#      also when the image cannot be scanned
+#  12: a failed scan is not a measured axis, and there is no score when nothing
+#      was checked, so a failed image scan no longer scores 100
+#  13: the ADD check reads whole instructions, so a continuation or heredoc
+#      line that starts with "add" no longer costs 5 points
+#  14: credential-looking ENV names match as segments (MAX_TOKENS is not a
+#      secret); concatenated and plural credential names still match; every
+#      key=value pair on a multi-key or continued ENV line is inspected,
+#      including quoted keys and whitespace around '='
+#  15: EXPOSE and ENV checks read whole instructions, so a heredoc line that
+#      starts with EXPOSE or ENV no longer costs points, and a leading UTF-8
+#      BOM no longer hides them
+#  16: names that end in PASS, PASSPHRASE or PASSCODE, such as DB_PASS, are
+#      credentials in ENV and in a compose environment
+#  17: end-of-life base images in the Dockerfiles of compose services are
+#      scored, as in a single-file scan
+#  18: plaintext secrets in the build args of a compose service are scored like
+#      those in its environment
 #
 # Priority tiers are not a scoring input: EPSS and CISA KEV annotation run
 # before scoring in the CLI and set Priority (KEV forces Fix Now), but the
@@ -48,7 +68,7 @@ logger = get_custom_logger(__name__)
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 10
+SCORE_VERSION = 18
 
 
 class SecurityScoreCalculator:
@@ -70,12 +90,12 @@ class SecurityScoreCalculator:
         """
         logger.debug("Initializing SecurityScoreCalculator (deterministic)")
 
-    def calculate_score(self, results: Dict) -> float:
-        """Return the overall score for a scan result."""
+    def calculate_score(self, results: Dict) -> Optional[float]:
+        """Return the overall score, or None when nothing was checked."""
         return self.get_score_breakdown(results)['overall']
 
     
-    def get_score_breakdown(self, results: Dict) -> Dict[str, float]:
+    def get_score_breakdown(self, results: Dict) -> Dict:
         """
         Get a detailed breakdown of the security score by category.
         
@@ -87,7 +107,8 @@ class SecurityScoreCalculator:
                 - 'dockerfile': Score for Dockerfile quality (0-100)
                 - 'vulnerabilities': Score for vulnerability severity (0-100)
                 - 'configuration': Score for security configuration (0-100)
-                - 'overall': Overall security score (0-100)
+                - 'overall': Overall security score (0-100), or None when a
+                  scan failed and nothing else was checked
         """
         logger.info("Calculating detailed score breakdown")
 
@@ -100,7 +121,11 @@ class SecurityScoreCalculator:
 
         dockerfile_content = self._read_dockerfile(results.get('dockerfile_path', ''))
         vulnerabilities = results.get('json_data', [])
-        image_scan_skipped = results.get('image_scan', {}).get('skipped', False)
+        image_scan = results.get('image_scan', {})
+        image_scan_failed = (
+            not image_scan.get('skipped') and image_scan.get('success') is False
+        )
+        image_not_scanned = image_scan.get('skipped') or image_scan_failed
         dockerfile_measured = self._dockerfile_was_scanned(results)
 
         # Dockerfile lint axis. Only scored when a Dockerfile was actually
@@ -115,7 +140,7 @@ class SecurityScoreCalculator:
         # scan ran and legitimately found nothing.
         if vulnerabilities:
             breakdown['vulnerabilities'] = self._calculate_vulnerability_score(vulnerabilities)
-        elif image_scan_skipped:
+        elif image_not_scanned:
             breakdown['vulnerabilities'] = None
         else:
             breakdown['vulnerabilities'] = 100.0
@@ -124,6 +149,17 @@ class SecurityScoreCalculator:
         # misconfiguration findings, so a compose-only scan is still scored on
         # its configuration rather than defaulting to a clean 100.
         breakdown['configuration'] = self._calculate_config_score(results, dockerfile_content)
+
+        # A failed scan with no Dockerfile or compose file to read has checked
+        # nothing at all. The configuration axis would still be a full 100.
+        if (
+            (image_scan_failed or results.get('dockerfile_scan_errors'))
+            and breakdown['dockerfile'] is None
+            and breakdown['vulnerabilities'] is None
+            and not dockerfile_content
+            and results.get('scan_mode') != 'compose'
+        ):
+            breakdown['configuration'] = None
 
         # Weighted average over the axes that were actually measured. Weights
         # are renormalized across the measured set so an unmeasured axis is
@@ -137,14 +173,14 @@ class SecurityScoreCalculator:
                 value * weights[key] for key, value in measured.items()
             ) / total_weight
         else:
-            breakdown['overall'] = 0.0
+            breakdown['overall'] = None
 
         # Severity ceilings. A weighted average can rate a stack "fair" while it
         # ships an unambiguous compromise - a mounted Docker socket, a
         # privileged container, a plaintext password. These cap the overall
         # score so the headline number cannot contradict the findings list.
         ceiling = self._severity_ceiling(vulnerabilities, dockerfile_content)
-        if ceiling is not None:
+        if ceiling is not None and breakdown['overall'] is not None:
             breakdown['overall'] = min(breakdown['overall'], ceiling)
 
         # Unmeasured axes are reported as 0.0 rather than None so the payload
@@ -155,7 +191,8 @@ class SecurityScoreCalculator:
             if breakdown[key] is None:
                 breakdown[key] = 0.0
 
-        breakdown['overall'] = round(breakdown['overall'], 1)
+        if breakdown['overall'] is not None:
+            breakdown['overall'] = round(breakdown['overall'], 1)
         logger.info(f"Score breakdown: {breakdown}")
         return breakdown
 
@@ -167,7 +204,8 @@ class SecurityScoreCalculator:
         accumulated, so a compose run with no buildable services reports
         skipped=True. A missing dockerfile_path means there was nothing to lint.
         An empty/comment-only Dockerfile (DOCKERFILE_EMPTY) short-circuits
-        before Hadolint/Trivy run, so it was not linted either.
+        before Hadolint/Trivy run, so it was not linted either. Nor was one
+        whose scanner failed without any finding: its silence proves nothing.
         """
         scan = results.get('dockerfile_scan', {})
         if scan.get('skipped'):
@@ -177,6 +215,10 @@ class SecurityScoreCalculator:
             return False
         if 'linted' in scan:
             return bool(scan['linted'])
+        if results.get('dockerfile_scan_errors') and not any(
+            f.get('PkgName') == 'dockerfile' for f in results.get('json_data') or []
+        ):
+            return False
         return not any(
             f.get('VulnerabilityID') == 'DOCKERFILE_EMPTY'
             for key in ('dockerfile_findings', 'json_data')
@@ -305,6 +347,18 @@ class SecurityScoreCalculator:
 
     _SENSITIVE_PORTS = frozenset({'22', '23', '3306', '5432', '27017', '6379', '9200'})
     _MAX_EXPANDED_PORT_RANGE = 1024
+    _ENV_INSTRUCTION = re.compile(r"^\s*ENV\s+(.*)$", re.IGNORECASE)
+    # Quoted or bare key, optional whitespace around '=', quoted or non-empty
+    # unquoted value. Covers ENV "DB_PASSWORD"=x and ENV DB_PASSWORD =x.
+    _ENV_ASSIGN = re.compile(
+        r'["\']?([A-Za-z_][A-Za-z0-9_.-]*)["\']?\s*=\s*'
+        r'("(?:\\.|[^"\\])*"|\'[^\']*\'|[^\s]+)'
+    )
+    # Old line-regex shape: an identifier, then '=' or space, then a value.
+    # Used only when _ENV_ASSIGN and space-form parsing find no keys.
+    _ENV_FALLBACK = re.compile(
+        r'["\']?([A-Za-z_][A-Za-z0-9_.-]*)["\']?\s*[=\s]\s*\S+'
+    )
 
     @classmethod
     def _exposed_ports(cls, dockerfile_content: str) -> set[str]:
@@ -316,21 +370,7 @@ class SecurityScoreCalculator:
         overlap against ``_SENSITIVE_PORTS`` to avoid unbounded allocation.
         """
         ports: set[str] = set()
-        logical_lines: list[str] = []
-        current = ""
-        for raw_line in dockerfile_content.splitlines():
-            stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if stripped.endswith("\\"):
-                current += stripped[:-1] + " "
-            else:
-                logical_lines.append(current + stripped)
-                current = ""
-        if current:
-            logical_lines.append(current)
-
-        for line in logical_lines:
+        for line in cls._dockerfile_logical_lines(dockerfile_content):
             match = re.match(r"^EXPOSE\s+(.*)$", line, re.IGNORECASE)
             if not match:
                 continue
@@ -363,16 +403,82 @@ class SecurityScoreCalculator:
         return ports
 
     @staticmethod
-    def _has_exposed_credentials(dockerfile_content: str) -> bool:
-        """Check whether the Dockerfile sets a credential-looking ENV var."""
+    def _dockerfile_logical_lines(dockerfile_content: str) -> list[str]:
+        """Join continued Dockerfile lines into logical instructions.
+
+        Delegates to :func:`docksec.provenance._instructions` so heredoc
+        bodies are skipped and a leading UTF-8 BOM is stripped. An unclosed
+        heredoc cannot be split that way; fall back to backslash joining so
+        EXPOSE and ENV before the error are still scored.
+        """
+        try:
+            return [text for _, text in _instructions(dockerfile_content)]
+        except DockerfileError as e:
+            logger.debug(
+                "Could not split Dockerfile instructions, using line joining: %s",
+                e,
+            )
+            logical_lines: list[str] = []
+            current = ""
+            for raw_line in dockerfile_content.lstrip("\ufeff").splitlines():
+                stripped = raw_line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if stripped.endswith("\\"):
+                    current += stripped[:-1].rstrip() + " "
+                    continue
+                logical_lines.append(current + stripped)
+                current = ""
+            if current:
+                logical_lines.append(current.rstrip())
+            return logical_lines
+
+    @classmethod
+    def _env_assigned_keys(cls, rest: str) -> list[str]:
+        """Keys on one ENV remainder that have a value.
+
+        Equals-form pairs are always collected, including quoted keys and
+        whitespace around ``=``. Space-form ``KEY value`` is used when the
+        first token is not already ``key=value``. If that still yields
+        nothing, fall back to the previous line-regex shape so unusual
+        quoting or spacing cannot skip the credential check.
+        """
+        keys: list[str] = []
+        for assign in cls._ENV_ASSIGN.finditer(rest):
+            if assign.group(2):
+                keys.append(assign.group(1))
+        first = rest.split(None, 1)[0]
+        if "=" not in first.strip("\"'"):
+            parts = rest.split(None, 1)
+            if len(parts) == 2 and parts[1].strip():
+                keys.append(parts[0].strip("\"'"))
+        if keys:
+            return keys
+        return [match.group(1) for match in cls._ENV_FALLBACK.finditer(rest)]
+
+    @classmethod
+    def _has_exposed_credentials(cls, dockerfile_content: str) -> bool:
+        """Check whether the Dockerfile sets a credential-looking ENV var.
+
+        Every ``key=value`` pair on an ``ENV`` instruction is inspected,
+        including multi-key lines (``ENV A=1 DB_PASSWORD=hunter2``),
+        backslash-continued lines, quoted keys (``ENV "DB_PASSWORD"=x``),
+        and whitespace around ``=`` (``ENV DB_PASSWORD =x``). Space-form
+        ``ENV KEY value`` is also handled. Quantity knobs such as
+        ``MAX_TOKENS`` are excluded by :func:`is_secret_env_key`.
+        """
         if not dockerfile_content:
             return False
-        credential_pattern = re.compile(
-            r'^\s*ENV\s+\S*(?:PASSWORD|SECRET|API_KEY|TOKEN|PASSWD|PRIVATE_KEY|AUTH_KEY|ACCESS_KEY)\S*'
-            r'\s*[=\s]\s*\S+',
-            re.MULTILINE | re.IGNORECASE,
-        )
-        return bool(credential_pattern.search(dockerfile_content))
+        for line in cls._dockerfile_logical_lines(dockerfile_content):
+            match = cls._ENV_INSTRUCTION.match(line)
+            if not match:
+                continue
+            rest = match.group(1).strip()
+            if not rest:
+                continue
+            if any(is_secret_env_key(key) for key in cls._env_assigned_keys(rest)):
+                return True
+        return False
 
     @staticmethod
     def _runs_as_root(dockerfile_content: str) -> bool:
@@ -408,6 +514,20 @@ class SecurityScoreCalculator:
             if tag in ('', 'latest'):
                 penalty = max(penalty, 15 if tag else 10)
         return penalty
+
+    @staticmethod
+    def _uses_add(dockerfile_content: str) -> bool:
+        """Whether the Dockerfile has an ADD instruction.
+
+        A continuation or heredoc line that starts with "add" is part of another
+        instruction. ONBUILD ADD runs in a later build, so it is not counted.
+        """
+        try:
+            instructions = _instructions(dockerfile_content)
+        except DockerfileError as e:
+            logger.debug("Could not read the ADD instructions: %s", e)
+            return False
+        return any(text.upper().split()[:1] == ["ADD"] for _, text in instructions)
 
     # Compose misconfiguration rules that describe a configuration weakness, and
     # the points each deducts from the configuration axis. Keyed by rule ID so a
@@ -543,7 +663,7 @@ class SecurityScoreCalculator:
         # make its behaviour harder to audit. COPY is always preferred for
         # local file copies (Hadolint DL3020).
         # ------------------------------------------------------------------
-        if dockerfile_content and re.search(r'^\s*ADD\s+', dockerfile_content, re.MULTILINE | re.IGNORECASE):
+        if self._uses_add(dockerfile_content):
             logger.debug("Config score: ADD used instead of COPY (-5)")
             score -= 5
 

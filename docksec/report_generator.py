@@ -16,12 +16,13 @@ import csv
 import json
 import math
 import os
+import posixpath
 import re
 import warnings
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
-from docksec import output
+from docksec import completeness, output
 from docksec.config import RESULTS_DIR, TEMPLATES_DIR
 from docksec.enums import Severity
 from docksec.score_calculator import SCORE_VERSION
@@ -81,12 +82,12 @@ class ReportGenerator:
             
         logger.info(f"ReportGenerator initialized. Reports will be saved to: {self.results_dir}")
 
-    def set_analysis_score(self, score: float) -> None:
+    def set_analysis_score(self, score: Optional[float]) -> None:
         """
         Set the security analysis score for reports.
 
         Args:
-            score: Security score (0-100)
+            score: Security score (0-100), or None when nothing was checked
         """
         self.analysis_score = score
         logger.debug(f"Analysis score set to: {score}")
@@ -178,6 +179,7 @@ class ReportGenerator:
 
         vulnerabilities = results.get("json_data", [])
         artifact_uri = self._sarif_artifact_uri(results)
+        base_dir, compose_prefix = self._sarif_compose_context(results)
 
         rules: Dict[str, Dict] = {}
         sarif_results = []
@@ -185,7 +187,17 @@ class ReportGenerator:
             rule_id = str(vuln.get("VulnerabilityID") or "UNKNOWN")
             if rule_id not in rules:
                 rules[rule_id] = self._sarif_rule(rule_id, vuln)
-            sarif_results.append(self._sarif_result(rule_id, vuln, artifact_uri))
+            else:
+                self._sarif_merge_rule(rules[rule_id], vuln)
+            sarif_results.append(
+                self._sarif_result(
+                    rule_id,
+                    vuln,
+                    artifact_uri,
+                    base_dir=base_dir,
+                    compose_prefix=compose_prefix,
+                )
+            )
 
         sarif_doc = {
             "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
@@ -204,6 +216,21 @@ class ReportGenerator:
                 }
             ],
         }
+
+        # Without this, a failed scan and a clean one are the same file.
+        gaps = self._detection_gaps(results)
+        if gaps:
+            sarif_doc["runs"][0]["invocations"] = [{
+                "executionSuccessful": False,
+                "toolExecutionNotifications": [
+                    {
+                        "descriptor": {"id": gap["code"]},
+                        "level": "error",
+                        "message": {"text": gap["message"]},
+                    }
+                    for gap in gaps
+                ],
+            }]
 
         try:
             with open(output_file, "w") as f:
@@ -321,14 +348,53 @@ class ReportGenerator:
             output.error(f"Failed to save SBOM: {e}")
             return ""
 
+    @staticmethod
+    def _relpath_posix(target_path: str, base_dir: str) -> Optional[str]:
+        """Return ``target_path`` relative to ``base_dir`` in POSIX form, or None."""
+        try:
+            rel = os.path.relpath(os.path.abspath(target_path), os.path.abspath(base_dir))
+        except ValueError:
+            return None
+        return posixpath.normpath(rel.replace("\\", "/"))
+
+    @staticmethod
+    def _sarif_compose_context(results: Dict) -> Tuple[Optional[str], str]:
+        """Return ``(base_dir, compose_prefix)`` derived deterministically from ``dockerfile_path``.
+
+        ``base_dir`` is the absolute directory of the scanned file (used to turn
+        absolute service Dockerfile paths into relative ones). ``compose_prefix``
+        is the normalized relative POSIX directory of ``dockerfile_path`` when it
+        was given as a relative subdirectory path (for example ``deploy`` for
+        ``deploy/docker-compose.yml``), or ``""`` otherwise.
+        """
+        dockerfile_path = results.get("dockerfile_path")
+        if not dockerfile_path or str(dockerfile_path).startswith("N/A"):
+            return None, ""
+        raw = str(dockerfile_path).strip()
+        base_dir = os.path.dirname(os.path.abspath(raw))
+        is_windows_abs = bool(re.match(r"^[A-Za-z]:[/\\]", raw)) or raw.startswith("\\\\")
+        if is_windows_abs or raw.startswith("/") or os.path.isabs(raw):
+            return base_dir, ""
+        norm = posixpath.normpath(raw.replace("\\", "/"))
+        prefix = posixpath.dirname(norm)
+        if not prefix or prefix in (".", "..") or prefix.startswith("../") or ":" in prefix:
+            return base_dir, ""
+        return base_dir, prefix
+
     def _sarif_artifact_uri(self, results: Dict) -> str:
         """Resolve the file SARIF results should point at.
 
+        The path is relative to the working directory, normally the repository
+        root, so that ``services/api/Dockerfile`` is not taken for the
+        Dockerfile in the root. A file outside it is named without its folder.
         Falls back to the image name when there is no Dockerfile/compose file
         on disk (image-only scans), so results still have a valid location.
         """
         dockerfile_path = results.get("dockerfile_path")
         if dockerfile_path and not str(dockerfile_path).startswith("N/A"):
+            relative = self._relpath_posix(str(dockerfile_path), os.getcwd())
+            if relative and not relative.startswith("../"):
+                return relative
             return os.path.basename(str(dockerfile_path))
         return self.image_name or "docksec-scan"
 
@@ -375,25 +441,46 @@ class ReportGenerator:
     @staticmethod
     def _sarif_rule(rule_id: str, vuln: Dict) -> Dict:
         """Build the SARIF rule (reportingDescriptor) for one finding type."""
-        # Left out when there is none, because GitHub expects a number here.
-        score = ReportGenerator._sarif_security_severity(vuln)
         rule = {
             "id": rule_id,
             "name": rule_id,
             "shortDescription": {"text": vuln.get("Title") or rule_id},
             "fullDescription": {"text": vuln.get("Description") or vuln.get("Title") or rule_id},
-            "defaultConfiguration": {"level": ReportGenerator._sarif_level(vuln.get("Severity"))},
-            "properties": {"security-severity": score} if score else {},
         }
+        ReportGenerator._sarif_merge_rule(rule, vuln)
         primary_url = vuln.get("PrimaryURL")
         if primary_url:
             rule["helpUri"] = primary_url
-        if vuln.get("KEV"):
-            rule["properties"]["tags"] = ["kev", "known-exploited"]
         return rule
 
     @staticmethod
-    def _sarif_result(rule_id: str, vuln: Dict, artifact_uri: str) -> Dict:
+    def _sarif_merge_rule(rule: Dict, vuln: Dict) -> None:
+        """Keep the highest score and its level, and collect KEV tags."""
+        score = ReportGenerator._sarif_security_severity(vuln)
+        current_score = rule.get("properties", {}).get("security-severity")
+        if "defaultConfiguration" not in rule or (
+            score and (current_score is None or float(score) > float(current_score))
+        ):
+            rule["defaultConfiguration"] = {
+                "level": ReportGenerator._sarif_level(vuln.get("Severity")),
+            }
+            if score:
+                rule.setdefault("properties", {})["security-severity"] = score
+        if vuln.get("KEV"):
+            rule.setdefault("properties", {}).setdefault(
+                "tags", ["kev", "known-exploited"]
+            )
+        # Rules without a score or KEV tag still carry an empty properties object.
+        rule.setdefault("properties", {})
+
+    @staticmethod
+    def _sarif_result(
+        rule_id: str,
+        vuln: Dict,
+        artifact_uri: str,
+        base_dir: Optional[str] = None,
+        compose_prefix: str = "",
+    ) -> Dict:
         """Build one SARIF result for a finding."""
         pkg = vuln.get("PkgName")
         version = vuln.get("InstalledVersion")
@@ -401,10 +488,12 @@ class ReportGenerator:
         if pkg:
             message = f"{message} ({pkg}{'@' + version if version else ''})"
 
-        region = ReportGenerator._sarif_region(vuln.get("Target"), vuln.get("Line"))
+        resolved_uri, region = ReportGenerator._sarif_location(
+            vuln, artifact_uri, base_dir=base_dir, compose_prefix=compose_prefix
+        )
         location = {
             "physicalLocation": {
-                "artifactLocation": {"uri": artifact_uri},
+                "artifactLocation": {"uri": resolved_uri},
             }
         }
         if region:
@@ -447,6 +536,101 @@ class ReportGenerator:
         return result
 
     @staticmethod
+    def _is_valid_line(line) -> bool:
+        """Return True when ``line`` is a positive integer (excluding booleans)."""
+        return isinstance(line, int) and not isinstance(line, bool) and line > 0
+
+    @staticmethod
+    def _extract_service_target_path(target) -> Optional[str]:
+        """Extract the inner path from a compose per-service target ``service (path)``."""
+        if not target:
+            return None
+        text = str(target)
+        service, sep, rest = text.partition(" (")
+        if not service or not sep or not rest.endswith(")"):
+            return None
+        if any(ch.isspace() for ch in service):
+            return None
+        inner = rest[:-1].strip()
+        return inner or None
+
+    @staticmethod
+    def _normalize_sarif_uri(
+        path_str: str,
+        base_dir: Optional[str] = None,
+        compose_prefix: str = "",
+    ) -> Optional[str]:
+        """Normalize a Dockerfile path to a safe repo-relative POSIX SARIF URI.
+
+        Returns None when the path cannot be resolved safely inside ``base_dir``
+        (for example, parent traversal, an absolute path outside the workspace,
+        or a non-path target such as an image reference with a colon).
+        """
+        raw = path_str.strip()
+        if not raw or "://" in raw:
+            return None
+
+        is_windows_abs = bool(re.match(r"^[A-Za-z]:[/\\]", raw)) or raw.startswith("\\\\")
+        is_posix_abs = raw.startswith("/")
+
+        if is_windows_abs or is_posix_abs or os.path.isabs(raw):
+            if not base_dir or (is_windows_abs and os.name != "nt"):
+                return None
+            posix_rel = ReportGenerator._relpath_posix(raw, base_dir)
+            if posix_rel is None:
+                return None
+            if compose_prefix:
+                posix_rel = posixpath.normpath(f"{compose_prefix}/{posix_rel}")
+        else:
+            posix_rel = posixpath.normpath(raw.replace("\\", "/"))
+            if compose_prefix and not posix_rel.startswith(f"{compose_prefix}/"):
+                posix_rel = posixpath.normpath(f"{compose_prefix}/{posix_rel}")
+
+        if (
+            posix_rel in ("", ".", "..")
+            or posix_rel.startswith("../")
+            or posix_rel.startswith("/")
+            or ":" in posix_rel
+        ):
+            return None
+        return posix_rel
+
+    @staticmethod
+    def _sarif_location(
+        vuln: Dict,
+        artifact_uri: str,
+        base_dir: Optional[str] = None,
+        compose_prefix: str = "",
+    ) -> Tuple[str, Optional[Dict]]:
+        """Resolve the SARIF artifact URI and optional region for one finding.
+
+        Compose per-service Dockerfile findings rewrite ``Target`` to
+        ``<service> (<dockerfile_path>)`` while retaining the Dockerfile's line
+        number. Anchor those findings to the normalized repo-relative Dockerfile
+        URI rather than the compose file, or omit the mismatched region if the
+        path cannot be safely resolved relative to the workspace.
+        """
+        target = vuln.get("Target")
+        line = vuln.get("Line")
+
+        if vuln.get("PkgName") == "dockerfile":
+            inner_path = ReportGenerator._extract_service_target_path(target)
+            if inner_path is not None:
+                resolved_uri = ReportGenerator._normalize_sarif_uri(
+                    inner_path, base_dir=base_dir, compose_prefix=compose_prefix
+                )
+                if resolved_uri is not None:
+                    region = (
+                        {"startLine": line}
+                        if ReportGenerator._is_valid_line(line)
+                        else None
+                    )
+                    return resolved_uri, region
+                return artifact_uri, None
+
+        return artifact_uri, ReportGenerator._sarif_region(target, line)
+
+    @staticmethod
     def _sarif_region(target, line=None) -> Optional[Dict]:
         """Build a SARIF region for a finding, when its position is known.
 
@@ -457,17 +641,27 @@ class ReportGenerator:
           cannot annotate the pull request line that caused it.
         - a compose ``Target`` of the form ``file:service:line``.
 
-        Trivy image-vulnerability targets carry a package path rather than a
-        line number, so those correctly produce no region.
+        Image references with numeric tags (e.g. ``postgres:16`` or
+        ``localhost:5000/app:16``) and Trivy package targets produce no region.
         """
-        if isinstance(line, int) and line > 0:
+        if ReportGenerator._is_valid_line(line):
             return {"startLine": line}
         if not target:
             return None
-        parts = str(target).rsplit(":", 1)
-        if len(parts) == 2 and parts[1].isdigit():
-            return {"startLine": max(1, int(parts[1]))}
-        return None
+        parts = str(target).split(":")
+        if len(parts) != 3:
+            return None
+        filename, service, line_str = parts
+        if not filename or not service or not line_str.isdigit():
+            return None
+        if any(ch in service for ch in ("/", "\\", "@")) or any(
+            ch.isspace() for ch in service
+        ):
+            return None
+        line_num = int(line_str)
+        if line_num <= 0:
+            return None
+        return {"startLine": line_num}
 
     def generate_csv_report(self, results: Dict) -> str:
         """
@@ -504,7 +698,7 @@ class ReportGenerator:
                 "KEVDueDate": "KEV Due Date",
             }
 
-            with open(output_file, "w", newline="") as csvfile:
+            with open(output_file, "w", newline="", encoding="utf-8") as csvfile:
                 writer = csv.DictWriter(
                     csvfile, fieldnames=list(header_mapping.values())
                 )
@@ -609,8 +803,19 @@ class ReportGenerator:
                 "Dockerfile:", results.get("dockerfile_path", "N/A")
             )
             pdf.multi_cell_with_title("Scan Date:", results.get("timestamp", ""))
-            pdf.multi_cell_with_title("Analysis Score:", str(self.analysis_score))
+            pdf.multi_cell_with_title(
+                "Analysis Score:",
+                "N/A" if self.analysis_score is None else str(self.analysis_score),
+            )
             pdf.ln(5)
+
+            gaps = self._detection_gaps(results)
+            if gaps:
+                pdf.add_section_header("Incomplete Scan")
+                pdf.set_font("helvetica", "", 10)
+                for gap in gaps:
+                    pdf.multi_cell(0, 5, gap["message"], new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+                pdf.ln(5)
 
             # AI Dockerfile Analysis (if available)
             if "ai_findings" in results:
@@ -734,7 +939,12 @@ class ReportGenerator:
 
                 if results["dockerfile_scan"]["success"]:
                     pdf.set_font("helvetica", "", 10)
-                    pdf.cell(0, 7, "No Dockerfile linting issues found.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+                    lint_result = (
+                        "The Dockerfile was not fully checked."
+                        if results.get("dockerfile_scan_errors")
+                        else "No Dockerfile linting issues found."
+                    )
+                    pdf.cell(0, 7, lint_result, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
                 else:
                     pdf.set_font("helvetica", "", 10)
                     pdf.cell(0, 7, "Dockerfile linting issues:", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -755,9 +965,11 @@ class ReportGenerator:
             unrated_note = self._unrated_note(results)
 
             pdf.set_font("helvetica", "", 10)
-            if not vulnerabilities and not unrated_note:
+            if not vulnerabilities and (gaps or not unrated_note):
                 pdf.cell(
-                    0, 7, "No vulnerabilities found.",
+                    0, 7,
+                    "No vulnerabilities listed, but the scan is incomplete." if gaps
+                    else "No vulnerabilities found.",
                     new_x=XPos.LMARGIN, new_y=YPos.NEXT,
                 )
             elif vulnerabilities:
@@ -885,6 +1097,8 @@ class ReportGenerator:
                 suppressed_count=results.get("suppressed_count"),
                 ignore_file=results.get("ignore_file"),
                 unrated_note=self._unrated_note(results),
+                gaps=self._detection_gaps(results),
+                dockerfile_unchecked=bool(results.get("dockerfile_scan_errors")),
             )
 
             # Save the HTML file
@@ -935,6 +1149,14 @@ class ReportGenerator:
                 "**Analysis Score:** "
                 f"{self.analysis_score if self.analysis_score is not None else 'N/A'}",
                 "",
+            ]
+            gaps = self._detection_gaps(results)
+            for gap in gaps:
+                lines.extend([
+                    f"> **Incomplete scan:** {self._escape_markdown(gap['message'])}",
+                    "",
+                ])
+            lines += [
                 "## Severity Summary",
                 "",
                 "| Severity | Count |",
@@ -948,7 +1170,7 @@ class ReportGenerator:
                     lines.append(f"| {severity} | {count} |")
             unrated_note = self._unrated_note(results)
             empty = (
-                "No vulnerabilities listed" if unrated_note
+                "No vulnerabilities listed" if unrated_note or gaps
                 else "No vulnerabilities found"
             )
             if not any(severity_counts.values()):
@@ -1058,6 +1280,23 @@ class ReportGenerator:
             .replace("|", "\\|")
             .replace("\n", " ")
         )
+
+    @staticmethod
+    def _detection_gaps(results: Dict) -> List[Dict]:
+        """What the scan could not check, so findings may be missing.
+
+        The CLI records this before it writes reports. Other callers may not,
+        so it is derived here when the results say whether the image scan ran.
+        """
+        record = results.get("completeness")
+        if record is None and "image_scan" in results:
+            record = completeness.build(
+                results, dockerfile_errors=results.get("dockerfile_scan_errors")
+            ).to_dict()
+        return [
+            gap for gap in (record or {}).get("gaps", [])
+            if gap.get("impact") == completeness.DETECTION
+        ]
 
     @staticmethod
     def _unrated_note(results: Dict) -> str:

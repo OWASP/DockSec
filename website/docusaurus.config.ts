@@ -1,18 +1,36 @@
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import type * as Preset from '@docusaurus/preset-classic';
 import type {Config} from '@docusaurus/types';
 import {themes as prismThemes} from 'prism-react-renderer';
 
-/** Shown in the navbar and on the install card. Bump on release. */
-const latestVersion = '2026.12.29';
+const packageMetadata = readFileSync(join(__dirname, '..', 'pyproject.toml'), 'utf8');
+const latestVersion = packageMetadata.match(/^version = "([^"]+)"$/m)?.[1];
+if (!latestVersion) {
+  throw new Error('Cannot read the DockSec release version from pyproject.toml.');
+}
+
+type MarkdownNode = {type: string; value?: string; children?: MarkdownNode[]};
+
+function remarkReleaseVersion() {
+  return (tree: MarkdownNode) => {
+    function substitute(node: MarkdownNode) {
+      if ((node.type === 'code' || node.type === 'inlineCode') && node.value) {
+        node.value = node.value.replaceAll('DOCKSEC_RELEASE_VERSION', latestVersion!);
+      }
+      node.children?.forEach(substitute);
+    }
+    substitute(tree);
+  };
+}
 
 const config: Config = {
   title: 'OWASP DockSec',
   tagline: 'Which container findings actually matter, and what to do about them',
   favicon: 'img/docksec-mark.png',
 
-  // The site is served from GitHub Pages. owasp.org/DockSec/ can later be
-  // pointed here as a redirect, the way owasp.org/cve-lite-cli/ is - that
-  // needs no rebuild, because the canonical URL does not change.
+  customFields: {latestVersion},
+
   url: 'https://owasp.github.io',
   baseUrl: '/DockSec/',
   organizationName: 'OWASP',
@@ -42,6 +60,7 @@ const config: Config = {
       {
         docs: {
           sidebarPath: './sidebars.ts',
+          remarkPlugins: [remarkReleaseVersion],
           editUrl: 'https://github.com/OWASP/DockSec/tree/main/website/',
           showLastUpdateTime: true,
         },
@@ -89,8 +108,8 @@ const config: Config = {
         name: 'description',
         content:
           'OWASP DockSec ranks Docker and Compose findings by real exploitation likelihood (EPSS), ' +
-          'detects cross-service exploit chains, and emits copy-and-run fixes. Runs entirely on ' +
-          'your own infrastructure, with no API key required.',
+          'detects cross-service exploit chains, and suggests fixes. Local scans do not require ' +
+          'an AI provider or API key.',
       },
       {
         name: 'keywords',

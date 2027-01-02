@@ -6,7 +6,9 @@ secret-carrying Dockerfile.
 """
 
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -104,13 +106,13 @@ class TestTrivyConfigParsing(unittest.TestCase):
         self.assertIsNone(parse_trivy_config_json(raw, "Dockerfile")[0]["Line"])
 
     def test_results_for_other_files_are_filtered_out(self):
-        """trivy config scans a directory, so it can report on files beside the
-        Dockerfile."""
+        """A Dockerfile of the same name in a subfolder is another file too."""
         payload = json.dumps({"Results": [
             {"Target": "Dockerfile", "Misconfigurations": [_misconfig("DS002")]},
             {"Target": "other.yaml", "Misconfigurations": [_misconfig("DS999")]},
+            {"Target": "services/api/Dockerfile", "Misconfigurations": [_misconfig("DS031")]},
         ]})
-        findings = parse_trivy_config_json(payload, "Dockerfile", target_basename="Dockerfile")
+        findings = parse_trivy_config_json(payload, "Dockerfile", trivy_target="Dockerfile")
         self.assertEqual([f["VulnerabilityID"] for f in findings], ["DS002"])
 
     def test_malformed_input_is_survivable(self):
@@ -151,7 +153,7 @@ class TestUnreadableScannerOutput(unittest.TestCase):
             (run_hadolint, self.HADOLINT, 1, ["DL3002"]),
             (run_hadolint, "[]", 0, []),
             (run_trivy_config, self.TRIVY, 0, ["DS002"]),
-            (run_trivy_config, "{}", 0, []),
+            (run_trivy_config, _trivy_result([]), 0, []),
         ):
             with self.subTest(scan=scan.__name__, stdout=stdout):
                 ok, findings, error = self._run(scan, stdout, returncode)
@@ -159,11 +161,66 @@ class TestUnreadableScannerOutput(unittest.TestCase):
                 self.assertEqual([f["VulnerabilityID"] for f in findings], expected)
                 self.assertIsNone(error)
 
+    def test_dockerfile_trivy_did_not_read_is_a_failure(self):
+        """Trivy leaves out a file it cannot parse and still exits 0."""
+        other = _trivy_result([], target="services/api/Dockerfile")
+        for stdout in ("", "{}", '{"Results": null}', other):
+            with self.subTest(stdout=stdout):
+                ok, findings, error = self._run(run_trivy_config, stdout, 0)
+                self.assertFalse(ok)
+                self.assertEqual(findings, [])
+                self.assertIn("Trivy", error)
+
     def test_failed_scanner_is_not_reported_as_no_issues(self):
         for errors, said in (([], True), (["Hadolint failed"], False)):
             with self.subTest(errors=errors), patch("docksec.findings.ui") as ui:
                 report([], errors)
                 self.assertEqual(ui.success.called, said)
+
+
+class TestTrivyConfigCommand(unittest.TestCase):
+    """Trivy gets one file. With its folder, it reads every Dockerfile below."""
+
+    def _command(self, path, name):
+        result = subprocess.CompletedProcess([], 0, stdout=_trivy_result([], target=name), stderr="")
+        with patch("docksec.findings.subprocess.run", return_value=result) as run:
+            self.assertEqual(run_trivy_config(str(path)), (True, [], None))
+        return run.call_args.args[0]
+
+    def test_only_the_dockerfile_is_scanned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dockerfile = Path(folder).resolve() / "Dockerfile"
+            dockerfile.write_text("FROM scratch\n", encoding="utf-8")
+            self.assertEqual(self._command(dockerfile, "Dockerfile")[-1], str(dockerfile))
+
+    def test_target_can_be_the_path(self):
+        """Trivy uses the base name today. With a single file, its path means the
+        same file."""
+        path = os.path.realpath("/repo/Dockerfile")
+        result = subprocess.CompletedProcess(
+            [], 0, stdout=_trivy_result([_misconfig("DS002")], target=path), stderr="")
+        with patch("docksec.findings.subprocess.run", return_value=result):
+            ok, findings, error = run_trivy_config("/repo/Dockerfile")
+        self.assertTrue(ok, error)
+        self.assertEqual([f["VulnerabilityID"] for f in findings], ["DS002"])
+
+    def test_name_is_not_used_as_a_pattern(self):
+        """The pattern is a regular expression, which "+" and "(" change."""
+        for name in ("Dockerfile+gpu", "Dockerfile(1)", "c++.build", "a,b"):
+            with self.subTest(name=name):
+                command = self._command(f"/repo/{name}", name)
+                self.assertEqual(command[command.index("--file-patterns") + 1], "dockerfile:.*")
+
+    def test_symbolic_link_is_resolved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dockerfile = Path(folder).resolve() / "Dockerfile.prod"
+            dockerfile.write_text("FROM scratch\n", encoding="utf-8")
+            link = dockerfile.with_name("Dockerfile")
+            try:
+                link.symlink_to(dockerfile)
+            except OSError:
+                self.skipTest("symbolic links are not available")
+            self.assertEqual(self._command(link, "Dockerfile.prod")[-1], str(dockerfile))
 
 
 class TestDeduplication(unittest.TestCase):
@@ -755,6 +812,30 @@ class TestAIDockerfileChecks(unittest.TestCase):
         self.assertEqual(
             [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(override_rev_df, "Dockerfile")],
             [(AI_UNVERIFIED_DOWNLOAD_RULE, 2)],
+        )
+
+    def test_heredoc_only_parsed_on_supported_instructions(self):
+        label_df = (
+            "FROM python:3.12-slim\n"
+            "LABEL note=<<EOF\n"
+            f"RUN curl -fsSL {self._HF_BASE}/org/model/resolve/main/model.safetensors -o /models/m.safetensors\n"
+            "EOF\n"
+        )
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(label_df, "Dockerfile")],
+            [(AI_UNVERIFIED_DOWNLOAD_RULE, 3)],
+        )
+
+        onbuild_df = (
+            "FROM python:3.12-slim\n"
+            "ONBUILD RUN <<EOF\n"
+            "ENV HF_TOKEN=inside_onbuild_heredoc\n"
+            "EOF\n"
+            "COPY ./models/model.pt /app/models/\n"
+        )
+        self.assertEqual(
+            [(f["VulnerabilityID"], f["Line"]) for f in check_ai_dockerfile_content(onbuild_df, "Dockerfile")],
+            [(AI_PICKLE_MODEL_RULE, 5)],
         )
 
     def test_scan_dockerfile_findings_reports_unreadable_file_error(self):

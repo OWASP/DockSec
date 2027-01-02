@@ -28,10 +28,11 @@ declares and Dependabot never sees.
 
 ## Concretely
 
-Scanning `node:18` produces 2,200 findings, almost all in Debian packages:
+Scanning `node:18` with DockSec 2026.12.29.1 on 2026-12-29 reported 3,218
+CRITICAL and HIGH findings, almost all in Debian packages:
 `linux-libc-dev`, `libssl`, `perl`, `libsqlite3`. Your `package.json` declares
 none of them. Dependabot's only available move is to suggest a different base
-image tag; it cannot tell you which of those 2,200 matter, and it has no
+image tag; it cannot tell you which of those 3,218 matter, and it has no
 view of how your Compose services combine: it updates their image tags.
 
 Equally, DockSec will not open a pull request when your `express` dependency

@@ -55,7 +55,7 @@ pipeline {
 }
 ```
 
-Pin the tag (`ghcr.io/owasp/docksec:2026.12.29`) rather than using `latest` in CI, so
+Pin the tag (`ghcr.io/owasp/docksec:DOCKSEC_RELEASE_VERSION`) rather than using `latest` in CI, so
 a scan result does not change because of a release you did not choose.
 
 ## Publishing results

@@ -347,6 +347,29 @@ class TestDockerSecurityScanner(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir)
 
+    def test_scan_results_cache_non_finite_ttl_uses_default(self):
+        """Non-finite TTL values must not crash cache lookups."""
+        from docksec.docker_scanner import ScanResultsCache
+        import tempfile
+        import os
+
+        original = os.environ.get("DOCKSEC_CACHE_TTL_HOURS")
+        try:
+            for value in ("nan", "inf", "-inf"):
+                with self.subTest(ttl=value), tempfile.TemporaryDirectory() as folder:
+                    os.environ["DOCKSEC_CACHE_TTL_HOURS"] = value
+                    cache = ScanResultsCache(folder)
+
+                    self.assertEqual(cache.ttl_hours, cache.DEFAULT_TTL_HOURS)
+
+                    cache.set("sha256:test", {"json_data": []})
+                    self.assertIsNotNone(cache.get("sha256:test"))
+        finally:
+            if original is None:
+                os.environ.pop("DOCKSEC_CACHE_TTL_HOURS", None)
+            else:
+                os.environ["DOCKSEC_CACHE_TTL_HOURS"] = original
+
     def test_scan_results_cache_persistence(self):
         """Test ScanResultsCache persistence to disk."""
         from docksec.docker_scanner import ScanResultsCache
@@ -390,6 +413,62 @@ class TestDockerSecurityScanner(unittest.TestCase):
             self.assertEqual(cache.cache, {})
         finally:
             shutil.rmtree(temp_dir)
+
+    def test_scan_results_cache_ignores_valid_json_that_is_not_an_object(self):
+        """A cache file holding non-object JSON is treated as empty."""
+        from docksec.docker_scanner import ScanResultsCache
+
+        for content in ("[]", "null", "123", '"text"'):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as temp_dir:
+                cache_file = os.path.join(temp_dir, ".docksec_cache.json")
+                with open(cache_file, 'w', encoding='utf-8') as f:
+                    f.write(content)
+
+                cache = ScanResultsCache(temp_dir)
+                self.assertEqual(cache.cache, {})
+                self.assertIsNone(cache.get("test:latest"))
+                cache.set("test:latest", {"ok": True})
+
+                reloaded = ScanResultsCache(temp_dir)
+                self.assertEqual(reloaded.get("test:latest")["results"], {"ok": True})
+
+    def test_scan_results_cache_drops_non_object_entries(self):
+        """Only dict cache entries are kept when loading a cache file."""
+        from docksec.docker_scanner import ScanResultsCache
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            key = ScanResultsCache(temp_dir).get_key("img:1", "HIGH")
+            payload = {
+                key: {
+                    "image": "img:1",
+                    "severity": "HIGH",
+                    "timestamp": datetime.now().isoformat(),
+                    "results": {"ok": True},
+                },
+                "list-entry": [],
+                "string-entry": "not a cache record",
+            }
+            with open(os.path.join(temp_dir, ".docksec_cache.json"), "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+
+            cache = ScanResultsCache(temp_dir)
+            self.assertEqual(list(cache.cache), [key])
+            self.assertEqual(cache.get("img:1", "HIGH")["results"], {"ok": True})
+            cache.clear_old(days=-1)
+            self.assertEqual(cache.cache, {})
+
+    def test_scan_results_cache_get_ignores_non_object_entry(self):
+        """A malformed in-memory cache entry is treated as a miss and cleared."""
+        from docksec.docker_scanner import ScanResultsCache
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache = ScanResultsCache(temp_dir)
+            key = cache.get_key("img:1", "HIGH")
+            cache.cache[key] = ["not", "a", "dict"]
+            self.assertIsNone(cache.get("img:1", "HIGH"))
+            cache.clear_old()
+            self.assertEqual(cache.cache, {})
     
     def test_scan_results_cache_clear_old(self):
         """Test clearing old cache entries."""
@@ -568,6 +647,56 @@ class TestDockerSecurityScanner(unittest.TestCase):
         # A complete result with findings is still cached: the third run scans nothing.
         self.assertEqual(cached["json_data"], [finding])
         self.assertEqual(mock_findings.call_count, 2)
+
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image', return_value=(True, "ok"))
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json')
+    def test_online_scan_does_not_reuse_an_offline_result(self, mock_json, _image):
+        """An --offline scan can use an old Trivy database, so it can miss findings."""
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        finding = {"VulnerabilityID": "CVE-2026-0001", "Severity": "CRITICAL"}
+        for method in ("run_image_only_scan", "run_full_scan"):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+                scanner.image_name = "test:latest"
+                scanner.dockerfile_path = None
+                scanner.use_cache = True
+                scanner.cache = ScanResultsCache(folder)
+                scanner._cache_image_id = Mock(return_value="sha256:abc")
+                mock_json.reset_mock()
+                mock_json.side_effect = [(True, []), (True, [finding])]
+
+                found = []
+                for offline in (True, False, True, False):
+                    scanner.offline = offline
+                    found.append(getattr(scanner, method)()["json_data"])
+
+                self.assertEqual(found, [[], [finding], [], [finding]])
+                # Each mode still reuses its own result.
+                self.assertEqual(mock_json.call_count, 2)
+
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image', return_value=(True, "ok"))
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json')
+    def test_result_cached_without_a_scan_mode_is_not_reused(self, mock_json, _image):
+        """Such an entry may come from an --offline scan run before the upgrade."""
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        finding = {"VulnerabilityID": "CVE-2026-0001", "Severity": "CRITICAL"}
+        mock_json.return_value = (True, [finding])
+        old_keys = {"run_image_only_scan": "", "run_full_scan": "no-dockerfile"}
+        for method, old_extra in old_keys.items():
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+                scanner.image_name = "test:latest"
+                scanner.dockerfile_path = None
+                scanner.use_cache = True
+                scanner.cache = ScanResultsCache(folder)
+                scanner._cache_image_id = Mock(return_value="sha256:abc")
+                scanner.cache.set("sha256:abc", {"json_data": []}, "CRITICAL,HIGH", extra=old_extra)
+
+                results = getattr(scanner, method)()
+
+                self.assertEqual(results["json_data"], [finding])
 
     @patch('docksec.findings.scan_dockerfile_findings')
     @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
@@ -955,6 +1084,41 @@ class TestCompromisedScannerRelease(unittest.TestCase):
             with self.assertRaises(CompromisedScannerError):
                 DockerSecurityScanner(None, "alpine:3.20")
         self.assertEqual(calls.count("trivy"), 1, "one probe per tool, not two")
+
+
+class TestFilterScanResultsNullFields(unittest.TestCase):
+    """JSON null fields in Trivy output must not crash result filtering."""
+
+    def _scanner(self):
+        return object.__new__(DockerSecurityScanner)
+
+    def test_null_results_and_vulnerabilities(self):
+        scanner = self._scanner()
+        self.assertEqual(scanner._filter_scan_results({"Results": None}), [])
+        self.assertEqual(
+            scanner._filter_scan_results(
+                {"Results": [{"Target": "img", "Vulnerabilities": None}]}
+            ),
+            [],
+        )
+
+    def test_null_cvss_and_nvd(self):
+        scanner = self._scanner()
+        for cvss in (None, {"nvd": None}):
+            filtered = scanner._filter_scan_results(
+                {
+                    "Results": [
+                        {
+                            "Target": "img",
+                            "Vulnerabilities": [
+                                {"VulnerabilityID": "CVE-2024-0001", "CVSS": cvss}
+                            ],
+                        }
+                    ]
+                }
+            )
+            self.assertEqual(len(filtered), 1)
+            self.assertIsNone(filtered[0]["CVSS"])
 
 
 if __name__ == '__main__':

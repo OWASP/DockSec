@@ -10,6 +10,9 @@ within 90 days. Support dates come from [endoflife.date](https://endoflife.date)
 A tag can name two releases, and each is checked: `python:3.11-slim-bookworm` runs Python 3.11 on
 Debian 12, and `node:18-alpine3.20` runs Node.js 18 on Alpine 3.20.
 
+In a Compose scan, the Dockerfile of every service with a `build:` is checked. `build.target` decides
+which stage ships.
+
 A build stage that does not ship in the final image is reported one level lower: MEDIUM past end
 of life, LOW within 90 days.
 
@@ -45,9 +48,10 @@ upgrade. Record the decision as a waiver with an expiry, so it is revisited.
 
 ## How images are mapped
 
-Only official Docker Hub images with an endoflife.date product are checked, such as `python`,
+Only Docker Official Images with an endoflife.date product are checked, such as `python`,
 `node`, `debian`, `ubuntu`, `alpine`, `golang`, `postgres`, `redis`, `nginx`, `ruby`, `php` and
-`eclipse-temurin`. `ARG` defaults declared before the first `FROM` are substituted. A `--build-arg`
+`eclipse-temurin`. They are recognized on Docker Hub and on Amazon ECR Public
+(`public.ecr.aws/docker/library/python`), where Docker publishes the same images. `ARG` defaults declared before the first `FROM` are substituted. A `--build-arg`
 given at build time is not known to DockSec, so the default is checked.
 
 These are skipped and counted in the coverage notes, rather than guessed at:

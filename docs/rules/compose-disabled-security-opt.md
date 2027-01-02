@@ -4,7 +4,7 @@
 
 ## What it catches
 
-`security_opt` sets `apparmor:unconfined` or `seccomp:unconfined`.
+`security_opt` sets `apparmor:unconfined`, `seccomp:unconfined` or `systempaths=unconfined`.
 
 ## Example
 
@@ -22,6 +22,9 @@ Docker's default seccomp profile blocks around 44 syscalls that container worklo
 need and that have been used in kernel exploits. AppArmor adds file and capability restrictions on
 top. Setting either to `unconfined` removes a layer that costs nothing when it is working, and turns
 a kernel vulnerability that would have been blocked into one that is reachable.
+
+Docker also hides some paths under `/proc` and `/sys`, such as `/proc/kcore`, and makes others
+read-only, such as `/proc/sys`. `systempaths=unconfined` removes both protections.
 
 ## How to fix it
 

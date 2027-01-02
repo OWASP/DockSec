@@ -148,7 +148,7 @@
             "number",
             "null"
           ],
-          "description": "Security score, 0 to 100. Null when no score was calculated."
+          "description": "Security score, 0 to 100. Null when no score was calculated, for example because the only scan failed."
         },
         "score_version": {
           "type": "integer",

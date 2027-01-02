@@ -6,12 +6,22 @@ anything, and must not depend on a release still being published.
 
 import hashlib
 import io
+import os
+import subprocess
 import tarfile
 import urllib.error
 import urllib.request
 import zipfile
 
+import pytest
+
 from docksec import setup_external_tools as installer
+
+
+@pytest.fixture(autouse=True)
+def _own_path(monkeypatch):
+    """Give each test its own PATH, because main() changes it."""
+    monkeypatch.setenv("PATH", "existing-dir")
 
 
 class _FakeResponse(io.BytesIO):
@@ -239,6 +249,51 @@ def test_a_windows_zip_without_the_exe_is_a_failed_install(
     assert "trivy.exe is missing from the archive" in capsys.readouterr().err
 
 
+def test_trivy_checksum_mismatch_is_refused(monkeypatch, tmp_path, capsys):
+    _no_tool_installed(monkeypatch, "Linux", "x86_64")
+    asset = f"trivy_{installer.TRIVY_VERSION}_Linux-64bit.tar.gz"
+    tag = f"v{installer.TRIVY_VERSION}"
+    checksums = f"trivy_{installer.TRIVY_VERSION}_checksums.txt"
+    _serve(
+        monkeypatch,
+        {
+            _url(asset, "aquasecurity/trivy", tag): _tar_gz("trivy", b"tampered"),
+            _url(checksums, "aquasecurity/trivy", tag): (
+                f"{'0' * 64}  {asset}".encode()
+            ),
+        },
+    )
+
+    assert installer.install_trivy(tmp_path) is False
+
+    assert list(tmp_path.iterdir()) == []
+    assert f"refusing {asset}" in capsys.readouterr().err
+
+
+def test_pinned_trivy_is_not_downloaded(monkeypatch, tmp_path):
+    version = f"Version: {installer.TRIVY_VERSION}"
+    monkeypatch.setattr(installer, "tool_version", lambda command: version)
+    requested = _serve(monkeypatch, {})
+
+    assert installer.install_trivy(tmp_path) is True
+
+    assert requested == []
+
+
+def test_another_trivy_version_is_replaced_by_the_pinned_one(
+    monkeypatch, tmp_path, capsys
+):
+    _no_tool_installed(monkeypatch, "Linux", "x86_64")
+    monkeypatch.setattr(installer, "tool_version", lambda command: "Version: 0.1.0")
+    asset = f"trivy_{installer.TRIVY_VERSION}_Linux-64bit.tar.gz"
+    _serve_trivy(monkeypatch, asset, _tar_gz("trivy", b"pinned"))
+
+    assert installer.install_trivy(tmp_path) is True
+
+    assert (tmp_path / "trivy").read_bytes() == b"pinned"
+    assert "Version: 0.1.0 is installed but not" in capsys.readouterr().out
+
+
 def test_a_corrupt_archive_fails_the_install(monkeypatch, tmp_path, capsys):
     """A payload that is not an archive fails the install, not crashes."""
     _no_tool_installed(monkeypatch, "Linux", "aarch64")
@@ -365,6 +420,36 @@ def test_tool_version_of_a_missing_binary_is_empty(monkeypatch):
     assert installer.tool_version("hadolint") == ""
 
 
+def test_tool_version_returns_the_printed_version(monkeypatch):
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="Version: 1.2.3\n")
+
+    monkeypatch.setattr(installer.subprocess, "run", fake_run)
+
+    assert installer.tool_version("trivy") == "Version: 1.2.3"
+    assert commands == [["trivy", "--version"]]
+
+
+def test_published_hashes_skips_lines_that_are_not_checksums(monkeypatch):
+    digest = "a" * 64
+    listing = f"# release checksums\n\nshort  trivy.zip\n{digest}  trivy.tar.gz\n"
+    _serve(monkeypatch, {"https://example.test/sums": listing.encode()})
+
+    hashes = installer._published_hashes("https://example.test/sums")
+
+    assert hashes == {"trivy.tar.gz": digest}
+
+
+def test_install_dir_uses_the_system_bin_when_writable(monkeypatch):
+    monkeypatch.setattr(installer, "get_os_type", lambda: "linux")
+    monkeypatch.setattr(installer.os, "access", lambda path, mode: True)
+
+    assert installer.install_dir() == installer.Path("/usr/local/bin")
+
+
 def test_install_dir_falls_back_to_the_user_bin(monkeypatch, tmp_path):
     monkeypatch.setattr(installer, "get_os_type", lambda: "linux")
     monkeypatch.setattr(installer.Path, "home", lambda: tmp_path)
@@ -432,3 +517,59 @@ def test_main_keeps_going_when_hadolint_fails(monkeypatch, tmp_path, capsys):
 
     assert attempted == ["hadolint", "trivy"]
     assert "no route to host" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("system", "hint"),
+    [
+        ("Windows", "SetEnvironmentVariable"),
+        ("Linux", "export PATH="),
+        ("Darwin", "export PATH="),
+    ],
+)
+def test_main_puts_the_install_dir_on_path_for_this_process(
+    monkeypatch, tmp_path, capsys, system, hint
+):
+    """The tools are found right away, without a new terminal."""
+    seen = []
+
+    def record_path(target):
+        seen.append(os.environ["PATH"].split(os.pathsep))
+        return True
+
+    monkeypatch.setattr(installer.platform, "system", lambda: system)
+    monkeypatch.setattr(installer, "install_dir", lambda: tmp_path)
+    monkeypatch.setattr(installer, "install_hadolint", record_path)
+    monkeypatch.setattr(installer, "install_trivy", record_path)
+
+    assert installer.main() == 0
+
+    assert seen == [[str(tmp_path), "existing-dir"]] * 2
+    assert hint in capsys.readouterr().out
+
+
+def test_main_leaves_path_alone_when_the_install_dir_is_on_it(
+    monkeypatch, tmp_path, capsys
+):
+    path = os.pathsep.join(["existing-dir", str(tmp_path)])
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setattr(installer, "install_dir", lambda: tmp_path)
+    monkeypatch.setattr(installer, "install_hadolint", lambda target: True)
+    monkeypatch.setattr(installer, "install_trivy", lambda target: True)
+
+    assert installer.main() == 0
+
+    assert os.environ["PATH"] == path
+    assert "is not on PATH" not in capsys.readouterr().out
+
+
+def test_main_does_not_add_an_empty_path_entry(monkeypatch, tmp_path):
+    """An empty entry means the current directory on Linux and macOS."""
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(installer, "install_dir", lambda: tmp_path)
+    monkeypatch.setattr(installer, "install_hadolint", lambda target: True)
+    monkeypatch.setattr(installer, "install_trivy", lambda target: True)
+
+    assert installer.main() == 0
+
+    assert os.environ["PATH"] == str(tmp_path)

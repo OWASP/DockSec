@@ -1,5 +1,6 @@
 import Link from '@docusaurus/Link';
 import React, {useCallback, useState} from 'react';
+import ProjectStats from './ProjectStats';
 import styles from './Hero.module.css';
 
 const INSTALL_COMMAND = 'pip install docksec';
@@ -9,7 +10,7 @@ const TRUST_SIGNALS = [
   'OWASP Lab Project',
   'MIT licensed',
   'No API key required',
-  'No telemetry, ever',
+  'No DockSec usage telemetry',
 ];
 
 export default function Hero(): React.ReactElement {
@@ -35,15 +36,19 @@ export default function Hero(): React.ReactElement {
         <span className={styles.badge}>An OWASP Foundation Project</span>
 
         <h1 className={styles.title}>
-          2,200 findings.
+          3,218 critical and high findings.
           <br />
-          <span className={styles.accent}>Nine CVEs in Fix Now.</span>
+          <span className={styles.accent}>38 in Fix Now.</span>
         </h1>
 
         <p className={styles.subtitle}>
           DockSec ranks container findings using severity and predicted
           exploitation likelihood, detects cross-service exploit chains, and tells you
-          the command to run. Entirely on your own infrastructure.
+          what to fix first. Scans run locally. Optional AI analysis and some
+          scanner or advisory lookups use the network.
+        </p>
+        <p className={styles.privacy}>
+          <Link to="/docs/privacy">See what leaves your machine</Link>
         </p>
 
         <div className={styles.actions}>
@@ -70,6 +75,8 @@ export default function Hero(): React.ReactElement {
             </span>
           </button>
         </div>
+
+        <ProjectStats />
 
         <ul className={styles.trustRow}>
           {TRUST_SIGNALS.map((signal) => (

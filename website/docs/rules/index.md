@@ -12,8 +12,8 @@ guidance on fixing or suppressing the finding.
 
 | Rule | Severity | What it catches |
 | --- | --- | --- |
-| [compose-dangerous-capabilities](compose-dangerous-capabilities.md) | CRITICAL | `cap_add` includes `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, or `ALL`. |
-| [compose-disabled-security-opt](compose-disabled-security-opt.md) | HIGH | `security_opt` sets `apparmor:unconfined` or `seccomp:unconfined`. |
+| [compose-dangerous-capabilities](compose-dangerous-capabilities.md) | CRITICAL | `cap_add` includes `SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`, `SYS_RAWIO`, `DAC_READ_SEARCH`, or `ALL`. |
+| [compose-disabled-security-opt](compose-disabled-security-opt.md) | HIGH | `security_opt` sets `apparmor:unconfined`, `seccomp:unconfined` or `systempaths=unconfined`. |
 | [compose-docker-socket-mount](compose-docker-socket-mount.md) | CRITICAL | A service bind-mounts `/var/run/docker.sock`. |
 | [compose-env-file-secret-risk](compose-env-file-secret-risk.md) | MEDIUM | A service uses `env_file:`. |
 | [compose-host-namespace](compose-host-namespace.md) | CRITICAL | A service sets `pid: host` or `ipc: host`. |

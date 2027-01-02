@@ -6,6 +6,7 @@ date is fixed so the expected severities do not drift as time passes.
 """
 
 import contextlib
+import http.client
 import json
 import os
 import tempfile
@@ -88,6 +89,21 @@ class TestAcceptance(_DockerfileTestCase):
                     self.assertEqual(findings[0]["Severity"], expected[0])
                     self.assertIn(expected[1], findings[0]["Title"])
 
+    def test_a_release_name_gives_the_same_finding_as_its_number(self):
+        cases = {
+            "ubuntu:trusty": ("ubuntu:14.04", "ubuntu 14.04"),
+            "debian:wheezy": ("debian:7", "debian 7"),
+            "centos:centos7": ("centos:7", "centos 7"),
+        }
+        for by_name, (by_number, release) in cases.items():
+            for reference in (by_name, by_number):
+                with self.subTest(reference=reference):
+                    findings, summary = self.scan(f"FROM {reference}\n")
+
+                    self.assertEqual([f["Severity"] for f in findings], ["HIGH"])
+                    self.assertIn(release, findings[0]["Title"])
+                    self.assertEqual(summary["skipped"], {})
+
     def test_a_major_only_tag_is_checked_against_its_newest_cycle(self):
         findings, summary = self.scan("FROM python:3-slim\n")
 
@@ -122,6 +138,19 @@ class TestAcceptance(_DockerfileTestCase):
         self.assertTrue(REQUIRED_FINDING_KEYS.issubset(findings[0]))
         self.assertEqual(findings[0]["PkgName"], "dockerfile")
         self.assertIsNone(findings[0]["FixedVersion"])
+
+
+    def test_an_official_image_from_ecr_public_gives_the_same_finding(self):
+        hub, _ = self.scan("FROM python:3.8-slim-buster\n")
+        mirror = "public.ecr.aws/docker/library/python:3.8-slim-buster"
+        found, summary = self.scan(f"FROM {mirror}\n")
+
+        self.assertEqual(summary["skipped"], {})
+        self.assertEqual([f["Severity"] for f in found], [f["Severity"] for f in hub])
+        self.assertIn(mirror, found[0]["Title"])
+        self.assertEqual(
+            eol.releases_for(mirror), eol.releases_for("python:3.8-slim-buster")
+        )
 
 
 class TestSeverity(_DockerfileTestCase):
@@ -184,6 +213,10 @@ class TestSeverity(_DockerfileTestCase):
             "python": "RUN python3 <<EOF\nfrom os import path\nEOF\n",
             "sql": "RUN psql <<-'SQL'\n\tSELECT id\n\tFROM users;\n\tSQL\n",
             "copy": "COPY <<EOF /app/main.py\nfrom flask import Flask\nEOF\n",
+            "escaped": "RUN cat <<\\EOF\nFROM scratch\nEOF\n",
+            "redirect": "RUN cat <<EOF>/tmp/a\nFROM scratch\nEOF\n",
+            "arith": "RUN echo $(( 1<<8 ))\n",
+            "comment": "RUN echo ok # <<EOF\n",
         }
         for name, heredoc in cases.items():
             with self.subTest(heredoc=name):
@@ -263,10 +296,22 @@ class TestTagMapping(unittest.TestCase):
                 eol.Release("python", version="3.11"),
                 eol.Release("debian", codename="bookworm"),
             ],
+            "ubuntu:mantic-20240530": [eol.Release("ubuntu", codename="mantic")],
+            "centos:centos7.9.2009": [eol.Release("centos", version="7.9.2009")],
             "docker.io/library/redis:7.2.4": [eol.Release("redis", version="7.2.4")],
             "eclipse-temurin:17-jre-jammy": [
                 eol.Release("eclipse-temurin", version="17"),
                 eol.Release("ubuntu", codename="jammy"),
+            ],
+            "eclipse-temurin:21-jre-alpine-3.20": [
+                eol.Release("eclipse-temurin", version="21"),
+                eol.Release("alpine-linux", version="3.20"),
+            ],
+            "python:buster": [eol.Release("debian", codename="buster")],
+            "redis:alpine3.18": [eol.Release("alpine-linux", version="3.18")],
+            "nginx:alpine3.17-slim": [eol.Release("alpine-linux", version="3.17")],
+            "eclipse-temurin:21-jre-alpine": [
+                eol.Release("eclipse-temurin", version="21"),
             ],
         }
         for reference, expected in cases.items():
@@ -279,9 +324,14 @@ class TestTagMapping(unittest.TestCase):
             "ghcr.io/acme/base:1.0": eol.SKIP_REGISTRY,
             "localhost:5000/python:3.8": eol.SKIP_REGISTRY,
             "bitnami/python:3.8": eol.SKIP_REGISTRY,
+            "public.ecr.aws/docker/python:3.8": eol.SKIP_REGISTRY,
+            "public.ecr.aws/acme/library/python:3.8": eol.SKIP_REGISTRY,
+            "public.ecr.aws/lambda/python:3.8": eol.SKIP_REGISTRY,
+            "public.ecr.aws/docker/library/python@sha256:0123abcd": eol.SKIP_DIGEST_ONLY,
             "acme-internal:1.0": eol.SKIP_UNKNOWN_IMAGE,
             "python": eol.SKIP_NO_VERSION,
             "node:lts-alpine": eol.SKIP_NO_VERSION,
+            "centos:latest": eol.SKIP_NO_VERSION,
         }
         for reference, reason in cases.items():
             with self.subTest(reference=reference):
@@ -353,6 +403,17 @@ class TestDockerfileParsing(unittest.TestCase):
 
         self.assertEqual(images, [])
         self.assertEqual(unresolved, 1)
+
+    def test_bare_arg_redeclaration_preserves_previous_default(self):
+        images, unresolved = eol.parse_base_images(
+            "ARG PY_VER=3.9\nARG PY_VER\nFROM python:${PY_VER}\n"
+        )
+
+        self.assertEqual(
+            [(image.reference, image.line, image.final) for image in images],
+            [("python:3.9", 3, True)],
+        )
+        self.assertEqual(unresolved, 0)
 
 
 class TestOfflineAndFailures(_DockerfileTestCase):
@@ -434,10 +495,12 @@ class TestFetch(unittest.TestCase):
         with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
             self.assertIsNone(eol._fetch_releases("python"))
 
-        response = MagicMock()
-        response.__enter__.return_value.read.return_value = b"not json"
-        with patch("urllib.request.urlopen", return_value=response):
-            self.assertIsNone(eol._fetch_releases("python"))
+        for answer in (b"not json", b"[1]", b'{"result": [1]}', http.client.IncompleteRead(b"{", 100)):
+            response = MagicMock()
+            response.__enter__.return_value.read.side_effect = [answer]
+            with self.subTest(answer=answer), \
+                 patch("urllib.request.urlopen", return_value=response):
+                self.assertIsNone(eol._fetch_releases("python"))
 
     def test_an_empty_release_list_is_a_failed_lookup_and_is_not_cached(self):
         response = MagicMock()
@@ -457,6 +520,14 @@ class TestFetch(unittest.TestCase):
                 json.dump({"python": {"releases": [], "fetched_at": time.time()}}, handle)
 
             self.assertEqual(eol._load_cache(cache_dir), {})
+
+    def test_a_damaged_cache_is_ignored(self):
+        entry = {"releases": [{"name": "3.12"}], "fetched_at": "x"}
+        for content in (b"\xff\xfe", json.dumps({"python": entry}).encode()):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as cache_dir:
+                with open(eol._cache_path(cache_dir), "wb") as handle:
+                    handle.write(content)
+                self.assertEqual(eol._load_cache(cache_dir), {})
 
     def test_releases_are_read_from_the_v1_response(self):
         payload = (FIXTURES / "python.json").read_bytes()
@@ -548,6 +619,125 @@ class TestCliWiring(_DockerfileTestCase):
         results = self._main(["--config", config])
 
         self.assertEqual(results["json_data"], [])
+
+
+class TestComposeServices(_DockerfileTestCase):
+    """The Dockerfile of a compose service is checked like a single one."""
+
+    def _stack(self, dockerfiles, target=None):
+        """One service per Dockerfile, named by its folder."""
+        lines = ["services:"]
+        for name, content in dockerfiles.items():
+            folder = Path(self._tmp.name) / name
+            folder.mkdir()
+            (folder / "Dockerfile").write_text(content, encoding="utf-8")
+            lines += [f"  {name}:", "    build:", f"      context: ./{name}"]
+            lines += [f"      target: {target}"] if target else []
+        lines += ["  db:", "    image: postgres:16", ""]
+        path = Path(self._tmp.name) / "compose.yml"
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return str(path)
+
+    def _main(self, compose, *extra_argv):
+        from docksec.cli import main
+
+        scan = {
+            "json_data": [],
+            "dockerfile_scan": {"skipped": False, "success": True, "output": ""},
+            "image_scan": {"skipped": True, "success": True, "output": ""},
+        }
+        argv = ["docksec", "-c", compose, "--scan-only", "--json", "--no-config"]
+        with (
+            patch("sys.argv", [*argv, *extra_argv]),
+            patch("docksec.compose_scanner.DockerSecurityScanner") as service_scanner,
+            patch("docksec.docker_scanner.DockerSecurityScanner") as cls,
+            patch("docksec.eol.date") as fake_date,
+            patch("docksec.ignore.find_default_ignore_file", return_value=None),
+        ):
+            fake_date.today.return_value = TODAY
+            fake_date.fromisoformat = date.fromisoformat
+            service_scanner.return_value.run_full_scan.side_effect = (
+                lambda *_, **__: {**scan, "json_data": []}
+            )
+            service_scanner.return_value.run_image_only_scan.side_effect = (
+                lambda *_, **__: {**scan, "json_data": []}
+            )
+            scanner = cls.return_value
+            scanner.get_security_score.return_value = 90.0
+            scanner.generate_all_reports.return_value = {}
+            scanner.RESULTS_DIR = self.cache_dir
+            code = 0
+            with patch("builtins.print"):
+                try:
+                    main()
+                except SystemExit as exc:
+                    code = exc.code or 0
+        results = scanner.generate_all_reports.call_args.args[0]
+        found = [f for f in results["json_data"] if f["VulnerabilityID"] == eol.RULE_ID]
+        return found, results, code
+
+    def test_an_end_of_life_base_image_is_reported_and_gated(self):
+        compose = self._stack({"web": "FROM python:3.8-slim\nUSER app\n"})
+
+        (finding,), results, code = self._main(compose, "--fail-on", "high")
+
+        self.assertEqual(finding["Severity"], "HIGH")
+        self.assertEqual(finding["Line"], 1)
+        service, _, path = finding["Target"].partition(" ")
+        self.assertEqual(service, "web")
+        self.assertTrue(path.endswith(os.path.join("web", "Dockerfile)")))
+        self.assertEqual(results["eol_check"]["checked"], 1)
+        self.assertEqual(code, 1)
+
+    def test_offline_and_no_eol_skip_the_lookup(self):
+        compose = self._stack({"web": "FROM python:3.8-slim\n"})
+        for flag in ("--offline", "--no-eol"):
+            with self.subTest(flag=flag):
+                self.fetch.reset_mock()
+
+                found, results, _ = self._main(compose, flag)
+
+                self.fetch.assert_not_called()
+                self.assertEqual(found, [])
+                self.assertFalse(results["eol_check"]["enabled"])
+
+    def test_the_build_target_decides_which_stage_ships(self):
+        content = (
+            "FROM python:3.8-slim AS dev\nUSER app\n"
+            "FROM python:3.13-slim AS prod\nUSER app\n"
+        )
+        for target, severity in (("dev", "HIGH"), ("0", "HIGH"), ("prod", "MEDIUM"),
+                                 (None, "MEDIUM"), ("missing", "MEDIUM")):
+            with self.subTest(target=target):
+                (finding,), _ = self.scan(content, build_target=target)
+                self.assertEqual(finding["Severity"], severity)
+        (finding,), _, _ = self._main(self._stack({"web": content}, target="dev"))
+        self.assertEqual(finding["Severity"], "HIGH")
+
+    def test_one_unreadable_dockerfile_does_not_hide_the_others(self):
+        compose = self._stack({
+            "broken": "FROM python:3.8-slim\nRUN <<EOF\necho hi\n",
+            "web": "FROM python:3.8-slim\n",
+        })
+
+        (finding,), results, _ = self._main(compose)
+
+        self.assertTrue(finding["Target"].startswith("web ("))
+        self.assertEqual(
+            results["eol_check"]["failed_products"], ["the base images of broken"]
+        )
+
+    def test_a_product_is_looked_up_once_also_when_it_fails(self):
+        compose = self._stack({
+            "a": "FROM python:3.8-slim\n", "b": "FROM python:3.13-slim\n",
+        })
+        self.fetch.side_effect = lambda product: None
+
+        found, results, _ = self._main(compose)
+
+        self.assertEqual(found, [])
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertEqual(results["eol_check"]["failed_products"], ["python"])
 
 
 class TestCompleteness(unittest.TestCase):

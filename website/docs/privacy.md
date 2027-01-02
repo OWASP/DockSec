@@ -70,6 +70,10 @@ Image scan results are cached for 24 hours (override with
 tag such as a reused `:latest` always gets a fresh scan. `--no-cache` (or
 `DOCKSEC_USE_CACHE=false`) bypasses the cache for a run.
 
+Online and `--offline` scans are cached separately, so an online scan never
+reuses an offline result. If you replace the Trivy database by hand, use
+`--no-cache` for the next offline scan.
+
 ## Pulling images that are not local
 
 Scanning an image that is not present locally pulls it first. A compose stack

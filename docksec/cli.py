@@ -144,7 +144,9 @@ def _apply_disabled_rules(results, disabled_rules, output, audit_state=None):
     output, and the --fail-on gate, so a disabled rule is invisible everywhere.
     Matching is case-insensitive on VulnerabilityID, consistent with waivers.
     """
-    if not disabled_rules or not results.get("json_data"):
+    if not disabled_rules or (
+        not results.get("json_data") and not results.get("dockerfile_findings")
+    ):
         if audit_state is not None:
             audit_state.update(disabled_rule_ids=[])
         return 0
@@ -153,13 +155,20 @@ def _apply_disabled_rules(results, disabled_rules, output, audit_state=None):
     kept = []
     removed = 0
     removed_ids = set()
-    for finding in results["json_data"]:
+    for finding in results.get("json_data") or []:
         rule_id = str(finding.get("VulnerabilityID", "")).lower()
         if rule_id in disabled:
             removed += 1
             removed_ids.add(str(finding.get("VulnerabilityID", "")))
         else:
             kept.append(finding)
+
+    if results.get("dockerfile_findings"):
+        results["dockerfile_findings"] = [
+            finding
+            for finding in results["dockerfile_findings"]
+            if str(finding.get("VulnerabilityID", "")).lower() not in disabled
+        ]
 
     # Recorded for the audit log even when nothing matched, so a run can
     # prove which rules were switched off and what they suppressed.
@@ -674,6 +683,9 @@ def main() -> None:
             f"{type(exc).__name__}: run failed", only_if_empty=True
         )
         final_code = _write_audit_record(audit_state, 3)
+        # Say why, on the terminal only: the record must not carry the text.
+        from docksec import output
+        output.error(f"{type(exc).__name__}: {exc}")
         sys.exit(final_code if final_code != 0 else 3)
     if code in (2, 3):
         audit_state.set_error(
@@ -1004,6 +1016,10 @@ def _main_impl(audit_state: _AuditState) -> int:
     if args.image_only and args.scan_only:
         output.error("--image-only and --scan-only cannot be used together (use --image-only for image-only scanning)")
         return 2
+
+    if args.ai_only and args.scan_only:
+        output.error("--ai-only and --scan-only cannot be used together")
+        return 2
     
     # Validate Dockerfile requirement
     if not args.image_only and not args.compose and not args.dockerfile:
@@ -1223,15 +1239,25 @@ def _main_impl(audit_state: _AuditState) -> int:
             # Only product names are sent; a failed lookup is recorded as a
             # detection gap rather than failing the scan.
             eol_summary = None
-            if not run_compose_analysis and not args.image_only and args.dockerfile:
+            service_dockerfiles = results.get("service_dockerfiles") or []
+            if service_dockerfiles or (
+                not run_compose_analysis and not args.image_only and args.dockerfile
+            ):
                 from docksec import eol as eol_mod
                 eol_enabled = not args.no_eol and not args.offline
                 try:
-                    eol_findings, eol_summary = eol_mod.scan(
-                        args.dockerfile,
-                        cache_dir=scanner.RESULTS_DIR,
-                        enabled=eol_enabled,
-                    )
+                    if run_compose_analysis:
+                        eol_findings, eol_summary = eol_mod.scan_services(
+                            service_dockerfiles,
+                            cache_dir=scanner.RESULTS_DIR,
+                            enabled=eol_enabled,
+                        )
+                    else:
+                        eol_findings, eol_summary = eol_mod.scan(
+                            args.dockerfile,
+                            cache_dir=scanner.RESULTS_DIR,
+                            enabled=eol_enabled,
+                        )
                 except Exception as exc:
                     # An advisory, network-fed check must not abort the scan.
                     from docksec.utils import get_custom_logger
@@ -1294,6 +1320,10 @@ def _main_impl(audit_state: _AuditState) -> int:
                 })
                 if suppressed_count:
                     results["json_data"] = kept_findings
+                    if results.get("dockerfile_findings"):
+                        results["dockerfile_findings"], _, _ = apply_ignores(
+                            results["dockerfile_findings"], ignore_entries
+                        )
                     # Recorded so the reports and JSON payload can state that
                     # findings were waived rather than silently absent.
                     results["suppressed_count"] = suppressed_count
@@ -1435,11 +1465,11 @@ def _main_impl(audit_state: _AuditState) -> int:
                 output.section("Advanced scan (Docker Scout)")
                 scanner.advanced_scan()
 
-            # A compose run whose services could not be scanned must not report
-            # success: the summary and score describe only the static rules, and
-            # exiting 0 would let CI pass on a scan that never inspected the
-            # images. Exit 3 (tool/runtime error) rather than 1, since this is a
-            # scan that did not complete, not a policy violation.
+            # A compose run whose services could not be fully scanned must not
+            # report success: findings may be missing, and exiting 0 would let CI
+            # pass on a scan that never inspected an image or a Dockerfile. Exit 3
+            # (tool/runtime error) rather than 1, since this is a scan that did
+            # not complete, not a policy violation.
             failed_services = _failed_service_names(results.get("failed_services"))
             scan_ok = not failed_services
 
@@ -1489,9 +1519,8 @@ def _main_impl(audit_state: _AuditState) -> int:
                     "One or more services could not be scanned"
                 )
                 output.error(
-                    f"{scope} service(s) could not be scanned: "
-                    f"{', '.join(failed_services)}. Results cover the compose "
-                    f"file's static rules only."
+                    f"{scope} service(s) could not be fully scanned: "
+                    f"{', '.join(failed_services)}. Findings may be missing."
                 )
 
             if unverified_images:
@@ -1745,6 +1774,31 @@ def _apply_autofix(output, args, results, audit_state=None):
     return True
 
 
+def _compose_yaml():
+    """Return a safe YAML loader that reads Compose's own tags.
+
+    ``!reset`` removes a value and ``!override`` replaces the one from an earlier
+    file. In a single file they read as null and as the value written there.
+    """
+    from ruamel.yaml import YAML
+    from ruamel.yaml.constructor import SafeConstructor
+
+    class ComposeConstructor(SafeConstructor):
+        def construct_object(self, node, deep=False):
+            if node.tag == "!reset":
+                return None
+            if node.tag == "!override":
+                # Give the node the tag it would have without "!override".
+                # A plain scalar has the style None, or '' with ruamel's C parser.
+                plain = not getattr(node, "style", None)
+                node.tag = self.resolver.resolve(type(node), node.value, (plain, False))
+            return super().construct_object(node, deep=deep)
+
+    yaml = YAML(typ="safe")
+    yaml.Constructor = ComposeConstructor
+    return yaml
+
+
 def _load_compose_topology(compose_path):
     """Parse the compose file for its service topology.
 
@@ -1753,17 +1807,59 @@ def _load_compose_topology(compose_path):
     the analysis degrades to per-service reasoning.
     """
     try:
-        from ruamel.yaml import YAML
-
         from docksec.compose_scanner import expand_compose_defaults
 
         with open(compose_path, "r", encoding="utf-8") as handle:
             text = handle.read()
-        return YAML(typ="safe").load(expand_compose_defaults(text))
+        return _compose_yaml().load(expand_compose_defaults(text))
     except Exception as exc:  # noqa: BLE001 - topology is optional context
         from docksec.utils import get_custom_logger
         get_custom_logger(__name__).debug(f"Could not parse compose topology: {exc}")
         return None
+
+
+# What each provider reports when the model finished its answer. "completed" is
+# the OpenAI Responses API; the others are chat finish, stop, and done reasons.
+_FINISHED_REASONS = (
+    "stop", "end_turn", "tool_use", "tool_calls", "function_call", "stop_sequence",
+    "completed",
+    # Spellings used by OpenAI-compatible servers.
+    "eos", "eos_token", "end_of_turn", "complete",
+)
+
+
+def _complete_reply(result, provider):
+    """Return the parsed analysis, or raise if the model did not finish it.
+
+    LangChain repairs JSON that was cut off, so a partial reply parses and looks
+    like a model that found less. Only the provider's own stop reason tells them
+    apart. The Anthropic and Google APIs always state one on a finished reply.
+    Some OpenAI-compatible servers send none, so that is accepted for OpenAI.
+    Ollama marks a finished reply with "done", so a stream that stopped before
+    that is not one. Every reason present has to say finished: a second field, or
+    the Responses API's "incomplete_details", must not be hidden by the first.
+    """
+    from docksec.enums import LLMProvider
+
+    metadata = result["raw"].response_metadata
+    keys = ("finish_reason", "stop_reason", "done_reason", "status")
+    reasons = [str(metadata[key]) for key in keys if metadata.get(key)]
+    if provider == LLMProvider.OLLAMA:
+        unconfirmed = not metadata.get("done")
+    else:
+        unconfirmed = not reasons and provider != LLMProvider.OPENAI
+    unfinished = [value for value in reasons if value.lower() not in _FINISHED_REASONS]
+    details = metadata.get("incomplete_details")
+    if details:
+        unfinished.append(details.get("reason") or "incomplete")
+    if unconfirmed or unfinished:
+        reason = next(iter(unfinished or reasons), None)
+        raise ValueError(f"The model did not finish its reply (stop reason: {reason})")
+    if result["parsing_error"]:
+        raise result["parsing_error"]
+    if result["parsed"] is None:
+        raise ValueError("The model returned no analysis")
+    return result["parsed"]
 
 
 def _run_ai_correlation(output, file_content, file_type, results, compose_data=None):
@@ -1774,6 +1870,7 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
     should still deliver them when the optional analysis layer is unavailable.
     """
     from docksec import ai_analysis
+    from docksec.config_manager import get_config
     from docksec.utils import CorrelatedAnalysis, get_llm
 
     try:
@@ -1781,7 +1878,7 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
         # LangChain's default sends the answer format with the request for every
         # provider. OpenAI's json_mode does not, and it rejects a prompt that
         # never mentions JSON.
-        structured = llm.with_structured_output(CorrelatedAnalysis)
+        structured = llm.with_structured_output(CorrelatedAnalysis, include_raw=True)
 
         context = ai_analysis.build_context(
             file_content, file_type, results=results, compose_data=compose_data
@@ -1794,7 +1891,9 @@ def _run_ai_correlation(output, file_content, file_type, results, compose_data=N
             f"(prompt v{ai_analysis.PROMPT_VERSION})"
         )
 
-        response = structured.invoke(messages)
+        response = _complete_reply(
+            structured.invoke(messages), get_config().llm_provider
+        )
         analysis = ai_analysis.normalize_response(response)
         output.ai_analysis(analysis)
         return ai_analysis.to_legacy_shape(analysis), True
@@ -1933,16 +2032,20 @@ def _render_scan_summary(output, args, scanner, results, report_paths,
 
     output.section("Results")
     output.severity_table({**counts, "UNKNOWN": counts.get("UNKNOWN", 0) + unlisted})
-    output.score(getattr(scanner, "analysis_score", None))
+    output.score(
+        getattr(scanner, "analysis_score", None),
+        incomplete=bool((results.get("completeness") or {}).get("has_detection_gap")),
+    )
     output.priority_summary(
         epss_mod.counts_by_priority(vulnerabilities),
         kev_count=sum(1 for v in vulnerabilities if v.get("KEV")),
     )
 
     # Rule-detected chains render here so they appear with or without AI. When
-    # the AI pass ran it has already shown its own (richer) chain analysis, so
-    # these are not repeated.
-    if results.get("exploit_chains") and not results.get("ai_findings"):
+    # the AI pass has already shown its own (richer) chain analysis, these are
+    # not repeated.
+    ai_structured = (results.get("ai_findings") or {}).get("structured") or {}
+    if results.get("exploit_chains") and not ai_structured.get("chains"):
         output.ai_analysis({"chains": results["exploit_chains"]})
 
     output.quick_take(_quick_take_lines(results, counts, run_ai))
@@ -2030,9 +2133,9 @@ def _quick_take_lines(results, counts, run_ai):
         names = ", ".join(failed_names)
         total = results.get("total_services")
         if isinstance(total, int) and total > 0:
-            lines.append(f"{len(failed_names)} of {total} services could not be scanned: {names}")
+            lines.append(f"{len(failed_names)} of {total} services could not be fully scanned: {names}")
         else:
-            lines.append(f"{len(failed_names)} service(s) could not be scanned: {names}")
+            lines.append(f"{len(failed_names)} service(s) could not be fully scanned: {names}")
 
     if not run_ai and not results.get("ai_findings"):
         if results.get("scan_mode") == "image_only":

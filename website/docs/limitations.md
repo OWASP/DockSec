@@ -31,6 +31,13 @@ Compose file. A single-service Compose file has no cross-service chain to find.
 them. The default policy only warns, so add `--incomplete-policy fail` to exit
 `3` in CI.
 
+## Inline and remote Compose builds are not scanned
+
+A service built from `dockerfile_inline` or from a remote context, such as a Git
+URL, has no Dockerfile on your machine, so its build is not scanned. The service
+is named in a detection gap. Its other settings in the Compose file are still
+checked, and so is its `image:` if it has one.
+
 ## Compose variables use only defaults written in the file
 
 `--compose` resolves `${VAR:-default}` and `${VAR-default}` from the file, not

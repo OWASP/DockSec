@@ -295,6 +295,18 @@ def test_latest_or_untagged_image_handles_registry_port(
             "FROM alpine:3.20\nUSER 1000:1000\nCMD [\"sleep\", \"infinity\"]\n",
             False,
         ),
+        # A stage built on another stage keeps its user.
+        ("FROM alpine:3.20 AS base\nUSER app\nFROM base\nCOPY . .\n", False),
+        (
+            "FROM alpine:3.20 AS base\nUSER app\nFROM base AS deps\nRUN true\n"
+            "FROM deps\nCOPY . .\n",
+            False,
+        ),
+        ("FROM alpine:3.20 AS base\nUSER app\nFROM base\nUSER root\n", True),
+        # USER inside a heredoc is text, not an instruction.
+        ("FROM alpine:3.20\nRUN cat <<EOF > /notes\nUSER app\nEOF\n", True),
+        # A Dockerfile that cannot be read as instructions proves nothing.
+        ("FROM alpine:3.20\nUSER app\nRUN cat <<EOF > /notes\n", True),
     ],
 )
 def test_compose_non_root_user_checks_build_dockerfile(
@@ -303,6 +315,39 @@ def test_compose_non_root_user_checks_build_dockerfile(
     (tmp_path / "Dockerfile").write_text(dockerfile)
     compose = tmp_path / "docker-compose.yml"
     compose.write_text("services:\n  app:\n    build: .\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    finding_ids = [f["VulnerabilityID"] for f in scanner.scan()]
+    assert ("compose-no-non-root-user" in finding_ids) is expected_finding
+
+
+@pytest.mark.parametrize(
+    ("target", "expected_finding"),
+    [
+        ("dev", True),
+        ("DEV", True),
+        ("0", True),
+        ("prod", False),
+        ("1", False),
+        # Built on a non-root stage, but switches back to root.
+        ("debug", True),
+        # The build fails without such a stage, so nothing shows a non-root user.
+        ("missing", True),
+        ("9", True),
+    ],
+)
+def test_compose_non_root_user_checks_build_target(tmp_path, target, expected_finding):
+    (tmp_path / "Dockerfile").write_text(
+        "FROM alpine:3.20 AS dev\nCMD [\"sleep\", \"infinity\"]\n"
+        "FROM alpine:3.20 AS prod\nUSER app\n"
+        "FROM prod AS debug\nUSER root\n"
+        "FROM prod AS final\nCOPY . .\n"
+    )
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f"services:\n  app:\n    build:\n      context: .\n      target: {target}\n"
+    )
 
     scanner = ComposeScanner(str(compose))
     assert scanner.parse() is True
@@ -418,7 +463,7 @@ def test_compose_orchestrator_reports_total_services(valid_compose_file, mocker)
     orchestrator = ComposeOrchestrator(valid_compose_file, scan_only=True)
     results = orchestrator.run_full_scan()
 
-    # The quick take renders "N of M services could not be scanned", so the
+    # The quick take renders "N of M services could not be fully scanned", so the
     # denominator has to travel with failed_services.
     assert results['total_services'] == 2
     assert results['failed_services'] == []
@@ -484,6 +529,26 @@ def test_missing_dockerfile_is_recorded(tmp_path, mocker, build, expected, image
     assert results["missing_dockerfiles"] == missing
 
 
+@pytest.mark.parametrize("image", [None, "example/api:1.0"])
+def test_dockerfile_inline_is_not_replaced_by_the_file_in_the_context(tmp_path, mocker, image):
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner")
+    (tmp_path / "Dockerfile").write_text("FROM other:1\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n  api:\n    build:\n      context: .\n"
+        "      dockerfile_inline: |\n        FROM alpine:3.20\n"
+        + (f"    image: {image}\n" if image else "")
+    )
+
+    ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
+
+    scanned = [
+        (call.kwargs["dockerfile_path"], call.kwargs["image_name"])
+        for call in scanner.call_args_list
+    ]
+    assert scanned == ([(None, image)] if image else [])
+
+
 @pytest.mark.parametrize("image", ["", "    image: example/api:1.0\n"])
 @pytest.mark.parametrize(
     "dockerfile, policy, expected_exit",
@@ -536,6 +601,61 @@ def test_cli_reports_a_missing_dockerfile_as_a_gap(
         (gap,) = completeness["gaps"]
         assert gap["impact"] == "detection"
         assert "api: Dockerfile.missing" in gap["message"]
+
+
+@pytest.mark.parametrize("image", ["", "    image: example/api:1.0\n"])
+@pytest.mark.parametrize(
+    "build, reason",
+    [
+        ("{context: ., dockerfile_inline: FROM alpine}", "dockerfile_inline"),
+        ("https://user:s3cret@example.com/app.git", "remote build context"),
+        ("{context: 'git@github.com:example/app.git'}", "remote build context"),
+        (".", None),
+    ],
+)
+def test_cli_reports_a_build_without_a_local_dockerfile_as_a_gap(
+    tmp_path, mocker, capsys, build, reason, image
+):
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.20\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  api:\n    build: {build}\n{image}")
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
+    ok = {"success": True, "output": ""}
+    scanner.run_image_only_scan.return_value = {"image_scan": ok, "json_data": []}
+    scanner.run_full_scan.return_value = {
+        "dockerfile_scan": ok, "image_scan": ok, "json_data": []
+    }
+    mocker.patch.dict("os.environ")
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-epss", "--json", "--fail-on", "critical"]
+    argv += ["--incomplete-policy", "fail", "--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    if reason is None:
+        assert exit_code == 0
+        assert completeness["complete"]
+        return
+    assert exit_code == 3
+    (gap,) = completeness["gaps"]
+    assert gap["impact"] == "detection"
+    assert gap["code"] == "COMPOSE_BUILD_NOT_SCANNED"
+    assert f"api: {reason}" in gap["message"]
+    # A URL can hold a token, so it is not repeated.
+    assert "s3cret" not in gap["message"]
 
 
 def test_compose_orchestrator_passes_offline_to_service_scanners(valid_compose_file, mocker):
@@ -649,6 +769,71 @@ def test_cli_reports_included_files_as_a_gap(
         assert "./worker.yml" in gap["message"]
 
 
+@pytest.mark.parametrize(
+    "inventory, success, build, expected",
+    [
+        (False, True, False, 3),
+        (False, True, True, 3),
+        (True, True, False, 0),
+        (None, True, False, 0),
+        # A failed scan is reported as such, not as a missing inventory.
+        (False, False, False, 3),
+    ],
+)
+def test_cli_reports_service_images_without_os_packages_as_a_gap(
+    tmp_path, mocker, capsys, inventory, success, build, expected
+):
+    image = "gcr.io/distroless/static-debian12:nonroot"
+    service = f"    image: {image}\n"
+    if build:
+        (tmp_path / "Dockerfile").write_text("FROM scratch\n")
+        service += f"    build: {tmp_path}\n"
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services:\n  app:\n" + service)
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
+    result = {
+        "dockerfile_scan": {"success": True, "output": ""},
+        "image_scan": {
+            "success": success,
+            "output": "",
+            "os_package_inventory": inventory,
+        },
+        "json_data": [],
+    }
+    scanner.run_image_only_scan.return_value = result
+    scanner.run_full_scan.return_value = result
+    mocker.patch.dict("os.environ")
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-kev", "--json", "--incomplete-policy", "fail"]
+    argv += ["--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    assert exit_code == expected
+    messages = [
+        gap["message"] for gap in completeness["gaps"]
+        if gap["code"] == "NO_OS_PACKAGE_INVENTORY"
+    ]
+    if inventory is False and success:
+        (message,) = messages
+        assert f"app: {image}" in message
+    else:
+        assert messages == []
+
+
 def test_compose_image_findings_name_their_image(tmp_path, mocker):
     """The fix plan keys package upgrades on the image, so each service's
     image findings must say which image they came from (#388)."""
@@ -693,6 +878,9 @@ def _rule_ids(tmp_path, service_yaml):
     ("{type: bind, source: /, target: /host}", "compose-sensitive-host-mount"),
     ("{type: bind, source: /etc, target: /e, read_only: true}", "compose-sensitive-host-mount"),
     ("/etc/:/e", "compose-sensitive-host-mount"),
+    ("/etc/passwd:/host-passwd:ro", "compose-sensitive-host-mount"),
+    ("{type: bind, source: /etc/passwd, target: /host-passwd}", "compose-sensitive-host-mount"),
+    ("/root/.ssh/id_rsa:/key:ro", "compose-sensitive-host-mount"),
     ("/run:/r", "compose-sensitive-host-mount"),
     ("{type: bind, source: /run/, target: /r}", "compose-sensitive-host-mount"),
     ("/var/run/docker.sock:/s", "compose-docker-socket-mount"),
@@ -738,6 +926,7 @@ def test_host_mount_is_found_in_every_spelling(tmp_path, volume, rule_id):
     "/etc",
     "./etc:/etc",
     "/srv/data:/data",
+    "/srv/etc:/etc",
     "/srv/run:/r",
     "./docker.sock:/s",
     "/tmp/docker.sock:/s",
@@ -761,16 +950,26 @@ def test_other_mounts_are_not_sensitive_host_mounts(tmp_path, volume):
     assert not [i for i in ids if i.endswith("-mount")]
 
 
+def test_docker_socket_mount_emits_only_the_socket_rule(tmp_path):
+    ids = _rule_ids(tmp_path, "{image: 'app:1', volumes: ['/var/run/docker.sock:/s']}")
+    mounts = [i for i in ids if i.endswith("-mount")]
+    assert mounts == ["compose-docker-socket-mount"]
+
+
 @pytest.mark.parametrize("setting, rule_id", [
     ("cap_add: [SYS_ADMIN]", "compose-dangerous-capabilities"),
     ("cap_add: [CAP_SYS_ADMIN]", "compose-dangerous-capabilities"),
     ("cap_add: [cap_net_admin]", "compose-dangerous-capabilities"),
+    ("cap_add: [SYS_MODULE]", "compose-dangerous-capabilities"),
+    ("cap_add: [CAP_SYS_RAWIO]", "compose-dangerous-capabilities"),
+    ("cap_add: [dac_read_search]", "compose-dangerous-capabilities"),
     ("security_opt: ['seccomp:unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['seccomp=unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['seccomp: unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['apparmor = unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['seccomp : unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['apparmor:unconfined']", "compose-disabled-security-opt"),
+    ("security_opt: ['systempaths=unconfined']", "compose-disabled-security-opt"),
     ("security_opt: ['no-new-privileges:false']", "compose-no-new-privileges"),
     ("security_opt: ['no-new-privileges=false']", "compose-no-new-privileges"),
 ])
@@ -866,6 +1065,33 @@ def test_plaintext_secret_env_detects_url_passwords(tmp_path, env_block, expecte
     assert bool(findings) is expected_finding
     if expected_finding:
         assert "hunter2" not in str(findings[0])
+
+
+@pytest.mark.parametrize(
+    "args, subjects",
+    [
+        ("{NPM_TOKEN: hunter2, NODE_ENV: production}", ["build.args.NPM_TOKEN"]),
+        ("[NPM_TOKEN=hunter2, NODE_ENV=production]", ["build.args.NPM_TOKEN"]),
+        ("{NPM_TOKEN: '${NPM_TOKEN:-hunter2}'}", ["build.args.NPM_TOKEN"]),
+        ("{PIP_INDEX_URL: 'https://ci:hunter2@pypi.example.com'}", ["build.args.PIP_INDEX_URL"]),
+        # The value comes from the shell.
+        ("{NPM_TOKEN: '${NPM_TOKEN}', DB_PASSWORD: }", []),
+        ("[NPM_TOKEN]", []),
+    ],
+)
+def test_plaintext_secret_env_covers_build_args(tmp_path, args, subjects):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  web:\n    build:\n      context: .\n      args: {args}\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    findings = [
+        f for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-plaintext-secret-env"
+    ]
+    assert [f["Subject"] for f in findings] == subjects
+    assert all(f["Severity"] == "HIGH" for f in findings)
+    assert "hunter2" not in str(findings)
 
 
 def test_a_refused_scanner_propagates_instead_of_failing_a_service(valid_compose_file, mocker):
@@ -1124,6 +1350,29 @@ def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
     assert "chain-exposed-host-mount" in defaults_chains
 
 
+def test_short_password_name_is_reported_and_completes_a_chain(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: example/postgres:16\n"
+        "    ports:\n"
+        '      - "5432:5432"\n'
+        "    environment:\n"
+        "      DB_PASS: hunter2\n"
+        "      SMTP_PASS: ${SMTP_PASS}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    secrets = [
+        f for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-plaintext-secret-env"
+    ]
+    assert [f["Subject"] for f in secrets] == ["DB_PASS"]
+    detected = chains.detect(cli._load_compose_topology(str(compose)))
+    assert [c["chain_id"] for c in detected] == ["chain-exposed-credentialed-datastore"]
+
+
 def test_variable_default_bound_to_localhost_is_not_flagged(tmp_path):
     compose = tmp_path / "docker-compose.yml"
     compose.write_text(
@@ -1233,6 +1482,118 @@ def test_only_a_secret_written_in_the_file_is_reported(tmp_path, env_block, in_f
     }
     assert ("compose-plaintext-secret-env" in ids) is in_file
     assert ("chain-exposed-credentialed-datastore" in chain_ids) is in_file
+
+
+@pytest.mark.parametrize(("db_ports", "web_ports", "found"), [
+    ('["5432:5432"]', "!reset []", True),
+    ('["5432:5432"]', "!reset null", True),
+    ('!override ["5432:5432"]', "[]", True),
+    # docker compose config drops the value that follows !reset.
+    ('!reset ["5432:5432"]', "[]", False),
+    ('!override ["127.0.0.1:5432:5432"]', "[]", False),
+])
+def test_exploit_chains_with_compose_tags(tmp_path, db_ports, web_ports, found):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  db:\n"
+        "    image: postgres:16\n"
+        "    environment:\n"
+        "      POSTGRES_PASSWORD: example-only\n"
+        f"    ports: {db_ports}\n"
+        "  web:\n"
+        "    image: nginx:1.27\n"
+        f"    ports: {web_ports}\n"
+    )
+    chain_ids = {
+        c["chain_id"] for c in chains.detect(cli._load_compose_topology(str(compose)))
+    }
+    assert ("chain-exposed-credentialed-datastore" in chain_ids) is found
+
+
+def test_override_tag_keeps_value_types(tmp_path):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  web:\n"
+        "    x-number: !override 5\n"
+        "    x-text: !override '5'\n"
+        "    x-boolean: !override true\n"
+        "    x-list: !override [5, '5']\n"
+        "    x-map: !override {a: 5}\n"
+    )
+    topology = cli._load_compose_topology(str(compose))
+    assert topology == {"services": {"web": {
+        "x-number": 5,
+        "x-text": "5",
+        "x-boolean": True,
+        "x-list": [5, "5"],
+        "x-map": {"a": 5},
+    }}}
+    # 1 == True, so equality alone would accept a number here.
+    assert topology["services"]["web"]["x-boolean"] is True
+
+
+@pytest.mark.parametrize("entry, is_secret", [
+    ('MYSQL_RANDOM_ROOT_PASSWORD: "yes"', False),
+    ('MARIADB_RANDOM_ROOT_PASSWORD: "1"', False),
+    ('MYSQL_ONETIME_PASSWORD: "yes"', False),
+    ("- MYSQL_RANDOM_ROOT_PASSWORD=yes", False),
+    ("MYSQL_ROOT_PASSWORD: hunter2", True),
+    # An empty root password is still worth a finding.
+    ('MYSQL_ALLOW_EMPTY_PASSWORD: "yes"', True),
+])
+def test_password_switches_are_not_secrets(tmp_path, entry, is_secret):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n  db:\n    image: mysql:8.4\n"
+        f"    ports: ['3306:3306']\n    environment:\n      {entry}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse()
+    ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    chain_ids = {c["chain_id"] for c in chains.detect(scanner.data, scanner.findings)}
+    assert ("compose-plaintext-secret-env" in ids) is is_secret
+    assert ("chain-exposed-credentialed-datastore" in chain_ids) is is_secret
+
+
+@pytest.mark.parametrize("env_format", ["{key}: {value}", "- {key}={value}"], ids=["dict", "list"])
+@pytest.mark.parametrize(("key", "value", "flagged"), [
+    ("DB_PASSWD", "hunter2", True),
+    ("SERVICE_APIKEY", "hunter2", True),
+    ("AWS_ACCESS_KEY_ID", "hunter2", True),
+    ("service-api-key", "hunter2", True),
+    ("aws-access-key-id", "hunter2", True),
+    ("DB_PASSWD_FILE", "/run/secrets/db_passwd", False),
+    ("DB_PASSWD_PATH", "/run/secrets/db_passwd", False),
+    ("DB_PASSWD", "${DB_PASSWD}", False),
+    ("MAX_TOKENS", "4096", False),
+    ("TOKENIZERS_PARALLELISM", "false", False),
+    ("AUTHOR", "docksec", False),
+    ("AUTHORS", "docksec", False),
+    ("TOKENIZER_CACHE", "/tmp/tok", False),
+    ("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256", False),
+    ("TOKEN_TTL", "3600", False),
+    ("ACCESS_TOKEN_EXPIRE_MINUTES", "30", False),
+    ("PROMPT_TOKENS", "abc", True),
+    ("FOO_TOKENS_PER_BAR", "abc", True),
+    ("APP_TOKENS_PER_MINUTE", "abc", True),
+    ("MODEL_MAX_TOKENS", "abc", True),
+    ("LLM_API_TOKEN", "abc", True),
+    ("API_TOKEN", "abc", True),
+    ("SLACK_TOKENS", "abc", True),
+    ("TOKENIZER_KEY", "abc", True),
+])
+def test_plaintext_secret_env_key_hints(tmp_path, env_format, key, value, flagged):
+    env_block = env_format.format(key=key, value=value)
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        f"services:\n  db:\n    image: postgres:16\n    environment:\n      {env_block}\n"
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    ids = {f["VulnerabilityID"] for f in scanner.scan()}
+    assert ("compose-plaintext-secret-env" in ids) is flagged
 
 
 def test_variable_default_image_is_scanned(tmp_path, mocker):
@@ -1455,3 +1816,223 @@ def test_dockerfile_findings_do_not_mark_the_image_scan_as_failed(tmp_path, mock
     # The reports read this flag as "no Dockerfile issues found".
     assert results["dockerfile_scan"]["success"] is success
     assert results["image_scan"]["success"] is True
+
+
+EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples" / "compose"
+
+
+def _example_findings(name):
+    scanner = ComposeScanner(str(EXAMPLES_DIR / name))
+    assert scanner.parse() is True
+    findings = scanner.scan()
+    # An unparsed or empty file also yields no findings.
+    assert set(scanner.get_services()) == {"web", "db"}
+    return [
+        (f["VulnerabilityID"], f["Severity"], f["Target"]) for f in findings
+    ]
+
+
+def test_secure_example_has_no_findings():
+    """The docs promise "0 config findings", which covers LOW severity too."""
+    assert _example_findings("docker-compose-secure.yml") == []
+
+
+def test_insecure_example_has_findings():
+    assert _example_findings("docker-compose-insecure.yml")
+
+
+def _missing_image_stack(
+    tmp_path, monkeypatch, mocker, image="example/app:1.0", docker_error=None,
+    missing_tools=(), trivy_versions=(), dockerfile_rules=("DS031",), build="    build: .\n",
+):
+    """A service with `build:` and an `image:` that cannot be used.
+
+    Only the processes and the two Dockerfile scanners are replaced, so the
+    real scanner decides what to do about the image.
+    """
+    import subprocess
+
+    versions = iter(trivy_versions)
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[0] in missing_tools:
+            raise FileNotFoundError(cmd[0])
+        if cmd[:3] == ["docker", "image", "inspect"] and docker_error == "inspect timeout":
+            raise subprocess.TimeoutExpired(cmd, 30)
+        if cmd[:3] == ["docker", "image", "inspect"] or cmd[:2] == ["docker", "pull"]:
+            stderr = docker_error or "No such image"
+            raise subprocess.CalledProcessError(1, cmd, stderr=stderr)
+        version = next(versions, "0.70.0") if cmd[0] == "trivy" else "0.70.0"
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"Version: {version}", stderr="")
+
+    # Away from the ignore file in the root of this repository.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REGISTRY", raising=False)
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  app:\n{build}    image: {image}\n")
+    mocker.patch.dict(
+        "os.environ",
+        {"DOCKSEC_USE_CACHE": "false", "DOCKSEC_PULL_MISSING_IMAGES": "true"},
+    )
+    mocker.patch("docksec.docker_scanner.subprocess.run", side_effect=fake_run)
+    mocker.patch("docksec.findings.run_hadolint", side_effect=lambda *a, **k: (True, [], None))
+    mocker.patch(
+        "docksec.findings.run_trivy_config",
+        side_effect=lambda *a, **k: (
+            True, [_dockerfile_finding(rule, "CRITICAL") for rule in dockerfile_rules], None,
+        ),
+    )
+    return str(compose)
+
+
+DOCKER_29_NOT_RUNNING = (
+    "failed to connect to the docker API at unix:///var/run/docker.sock; check if "
+    "the path is correct and if the daemon is running: dial unix "
+    "/var/run/docker.sock: connect: no such file or directory"
+)
+
+
+@pytest.mark.parametrize(
+    "image, offline, docker_error, missing_tools, reason",
+    [
+        ("example/app:1.0", True, None, (), "--offline forbids pulling it"),
+        ("example/app:1.0", False, None, (), "could not be pulled"),
+        ("example/app:1.0", False, "Cannot connect to the Docker daemon", (),
+         "Unable to access Docker"),
+        ("example/app:1.0", False, DOCKER_29_NOT_RUNNING, (), "Unable to access Docker"),
+        ("example/app:1.0", True, DOCKER_29_NOT_RUNNING, (), "Unable to access Docker"),
+        ("${REGISTRY}/app:1.0", True, None, (), "Image name contains invalid characters"),
+        ("example/app:1.0", True, None, ("docker",), "Missing required tools: docker"),
+        ("example/app:1.0", True, "inspect timeout", (), "timed out"),
+    ],
+    ids=["offline", "failed pull", "docker not running", "docker 29 not running",
+         "docker 29 not running, offline", "unresolved variable",
+         "docker not installed", "inspect timeout"],
+)
+def test_a_missing_image_does_not_hide_the_dockerfile_findings(
+    tmp_path, monkeypatch, mocker, image, offline, docker_error, missing_tools, reason
+):
+    compose = _missing_image_stack(
+        tmp_path, monkeypatch, mocker, image, docker_error, missing_tools
+    )
+
+    results = ComposeOrchestrator(compose, scan_only=True, offline=offline).run_full_scan()
+
+    assert [
+        (f["VulnerabilityID"], f["Target"])
+        for f in results["json_data"] if f.get("PkgName") == "dockerfile"
+    ] == [("DS031", "app (Dockerfile)")]
+    assert [entry["service"] for entry in results["failed_services"]] == ["app"]
+    assert reason in results["failed_services"][0]["reason"]
+    assert results["image_scan"]["success"] is False
+
+
+@pytest.mark.parametrize(
+    "docker_error, missing_tools",
+    [(None, ()), (None, ("docker",)), ("inspect timeout", ())],
+    ids=["offline", "docker not installed", "inspect timeout"],
+)
+def test_cli_reports_the_dockerfile_findings_of_a_service_with_a_missing_image(
+    tmp_path, monkeypatch, mocker, capsys, docker_error, missing_tools
+):
+    """The findings match a standalone scan of the Dockerfile (#345), and the
+    run still exits 3 because the image was not scanned."""
+    compose = _missing_image_stack(
+        tmp_path, monkeypatch, mocker, docker_error=docker_error, missing_tools=missing_tools
+    )
+    options = ["--output-dir", str(tmp_path)]
+
+    alone_exit, alone = _run_cli_json(mocker, capsys, str(tmp_path / "Dockerfile"), *options)
+    compose_exit, stack = _run_cli_json(mocker, capsys, "--compose", compose, *options)
+
+    def dockerfile_findings(payload):
+        return [
+            {k: v for k, v in f.items() if k not in ("Target", "Image")}
+            for f in payload["vulnerabilities"] if f["PkgName"] == "dockerfile"
+        ]
+
+    assert [f["VulnerabilityID"] for f in dockerfile_findings(alone)] == ["DS031"]
+    assert dockerfile_findings(stack) == dockerfile_findings(alone)
+    assert (alone_exit, compose_exit) == (0, 3)
+    assert [entry["service"] for entry in stack["scan_info"]["failed_services"]] == ["app"]
+
+
+def test_cli_says_the_service_could_not_be_fully_scanned(tmp_path, monkeypatch, mocker, capsys):
+    compose = _missing_image_stack(tmp_path, monkeypatch, mocker)
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    mocker.patch("sys.argv", [
+        "docksec", "--compose", compose, "--scan-only", "--offline", "--no-config",
+        "--no-epss", "--output-dir", str(tmp_path),
+    ])
+
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+
+    assert exit_info.value.code == 3
+    captured = capsys.readouterr()
+    # The console wraps long lines.
+    text = " ".join((captured.out + captured.err).split())
+    assert "1 of 1 service(s) could not be fully scanned: app. Findings may be missing." in text
+    assert "1 of 1 services could not be fully scanned: app" in text
+    assert "static rules only" not in text
+
+
+def test_cli_still_exits_3_for_a_clean_dockerfile_with_a_missing_image(
+    tmp_path, monkeypatch, mocker, capsys
+):
+    compose = _missing_image_stack(tmp_path, monkeypatch, mocker, dockerfile_rules=())
+
+    exit_code, payload = _run_cli_json(
+        mocker, capsys, "--compose", compose, "--output-dir", str(tmp_path)
+    )
+
+    assert exit_code == 3
+    assert [entry["service"] for entry in payload["scan_info"]["failed_services"]] == ["app"]
+    assert [f for f in payload["vulnerabilities"] if f["PkgName"] == "dockerfile"] == []
+
+
+def test_a_service_that_fails_twice_is_recorded_once_with_the_first_error(
+    tmp_path, monkeypatch, mocker
+):
+    compose = _missing_image_stack(
+        tmp_path, monkeypatch, mocker, missing_tools=("docker", "hadolint")
+    )
+
+    results = ComposeOrchestrator(compose, scan_only=True, offline=True).run_full_scan()
+
+    assert [entry["service"] for entry in results["failed_services"]] == ["app"]
+    # Only the first attempt needs Docker, so only its error names it.
+    assert "Missing required tools: docker, hadolint" in results["failed_services"][0]["reason"]
+    assert results["dockerfile_scan"]["success"] is False
+    assert results["image_scan"]["success"] is False
+
+
+@pytest.mark.parametrize(
+    "trivy_versions", [("0.69.5",), ("0.70.0", "0.69.5")], ids=["first attempt", "second attempt"]
+)
+def test_a_refused_scanner_propagates_from_either_attempt(
+    tmp_path, monkeypatch, mocker, trivy_versions
+):
+    from docksec.errors import CompromisedScannerError
+
+    compose = _missing_image_stack(tmp_path, monkeypatch, mocker, trivy_versions=trivy_versions)
+
+    with pytest.raises(CompromisedScannerError):
+        ComposeOrchestrator(compose, scan_only=True, offline=True).run_full_scan()
+
+
+def test_an_image_only_service_with_a_missing_image_is_tried_once(tmp_path, monkeypatch, mocker):
+    from docksec.docker_scanner import DockerSecurityScanner
+
+    compose = _missing_image_stack(tmp_path, monkeypatch, mocker, build="")
+    scanner = mocker.patch(
+        "docksec.compose_scanner.DockerSecurityScanner", wraps=DockerSecurityScanner
+    )
+
+    results = ComposeOrchestrator(compose, scan_only=True, offline=True).run_full_scan()
+
+    assert scanner.call_count == 1
+    assert [entry["service"] for entry in results["failed_services"]] == ["app"]

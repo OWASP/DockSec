@@ -14,6 +14,7 @@ feed, and any failure degrades to a completeness note rather than failing
 the scan.
 """
 
+import http.client
 import json
 import os
 import time
@@ -82,7 +83,7 @@ def _fetch_feed() -> Optional[Catalog]:
             request, timeout=KEV_TIMEOUT_SECONDS
         ) as response:
             payload = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
         logger.debug(f"KEV feed download failed: {exc}")
         return None
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -102,7 +103,7 @@ def _load_cache(cache_dir: str) -> Tuple[Catalog, Optional[float]]:
     try:
         with open(_cache_path(cache_dir), "r", encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: not JSON, or not UTF-8
         return {}, None
     if not isinstance(data, dict) or not isinstance(data.get("catalog"), dict):
         return {}, None

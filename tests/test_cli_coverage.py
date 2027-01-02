@@ -237,6 +237,31 @@ def test_uncaught_failure_exits_3_and_records_3(tmp_path, monkeypatch):
     assert records[0]["error"] == "RuntimeError: run failed"
 
 
+@pytest.mark.parametrize("json_mode", [False, True], ids=["text", "json"])
+def test_uncaught_failure_prints_the_reason(
+    tmp_path, monkeypatch, capsys, json_mode
+):
+    # Exit code 3 alone does not say what to fix. The terminal shows the
+    # reason (on stderr with --json); the audit record keeps the type only.
+    audit_path = tmp_path / "audit.ndjson"
+
+    def broken_config_load(args, output_module):
+        raise ValueError("Invalid llm_provider: gemini")
+
+    monkeypatch.setattr(cli, "_load_project_config", broken_config_load)
+    argv = _image_argv(audit_path) + (["--json"] if json_mode else [])
+    with pytest.raises(SystemExit) as raised:
+        _run(tmp_path, monkeypatch, argv, _scanner(_results()))
+    assert raised.value.code == 3
+    captured = capsys.readouterr()
+    shown, other = captured.out, captured.err
+    if json_mode:
+        shown, other = other, shown
+    assert "ValueError: Invalid llm_provider: gemini" in shown
+    assert other == ""
+    assert "gemini" not in audit_path.read_text(encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # Config-file and argument-combination usage errors
 # ---------------------------------------------------------------------------
@@ -296,6 +321,10 @@ def test_bad_config_file_exits_2_and_records_usage_error(
             ["--image-only", "--scan-only", "-i", "test:latest"],
             "--image-only and --scan-only cannot be used together",
         ),
+        (
+            ["--ai-only", "--scan-only", "Dockerfile"],
+            "--ai-only and --scan-only cannot be used together",
+        ),
         (["MissingDockerfile"], "Dockerfile not found at MissingDockerfile"),
         (["--image-only"], "Image name is required for image-only scanning"),
         (
@@ -313,6 +342,7 @@ def test_bad_config_file_exits_2_and_records_usage_error(
         "dry-run-without-fix",
         "image-only-with-ai-only",
         "image-only-with-scan-only",
+        "ai-only-with-scan-only",
         "dockerfile-not-found",
         "image-only-without-image",
         "compose-auto-detect-fails",
@@ -698,3 +728,67 @@ def test_get_console_creates_default_console_on_first_use(monkeypatch, json_mode
     assert console.file is (sys.stderr if json_mode else sys.stdout)
     assert output.get_console() is console
     assert output.is_json_mode() is json_mode
+
+
+def test_disabled_rules_removed_from_dockerfile_findings():
+    from docksec import cli as cli_mod
+
+    df_finding = {
+        "VulnerabilityID": "DS002",
+        "Severity": "HIGH",
+        "Title": "Image user should not be 'root'",
+        "Target": "Dockerfile",
+        "Line": 1,
+        "PkgName": "dockerfile",
+    }
+    results = {
+        "json_data": [df_finding],
+        "dockerfile_findings": [df_finding],
+        "dockerfile_scan": {"success": False, "output": "DS002 HIGH", "linted": True},
+    }
+
+    removed = cli_mod._apply_disabled_rules(results, {"ds002"}, output)
+
+    assert removed == 1
+    assert results["json_data"] == []
+    assert results["dockerfile_findings"] == []
+    quick_take = cli_mod._quick_take_lines(
+        results, output.count_by_severity(results["json_data"]), False
+    )
+    assert not any("DS002" in line for line in quick_take)
+
+
+def test_waived_rules_removed_from_dockerfile_findings(tmp_path, monkeypatch):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM alpine:3.20\n", encoding="utf-8")
+    ignore_file = tmp_path / ".docksec-ignore.yml"
+    ignore_file.write_text(
+        'ignores:\n  - id: "DS002"\n    reason: "accepted"\n', encoding="utf-8"
+    )
+    df_finding = {
+        "VulnerabilityID": "DS002",
+        "Severity": "HIGH",
+        "Title": "Image user should not be 'root'",
+        "Target": str(dockerfile),
+        "Line": 1,
+        "PkgName": "dockerfile",
+    }
+    results = _results(
+        json_data=[df_finding],
+        dockerfile_findings=[df_finding],
+    )
+    scanner = _scanner(results)
+    argv = [
+        "docksec",
+        str(dockerfile),
+        "--scan-only",
+        "--offline",
+        "--no-config",
+        "--ignore-file",
+        str(ignore_file),
+    ]
+
+    _run(tmp_path, monkeypatch, argv, scanner)
+
+    assert results["json_data"] == []
+    assert results["dockerfile_findings"] == []

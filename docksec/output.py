@@ -172,8 +172,12 @@ def severity_table(counts: Dict[str, int]) -> None:
     console.print(table)
 
 
-def score(value, rating: Optional[str] = None) -> None:
-    """Render the security score with a color-coded rating band."""
+def score(value, rating: Optional[str] = None, incomplete: bool = False) -> None:
+    """Render the security score with a color-coded rating band.
+
+    ``incomplete`` marks a scan with a detection gap. Findings may be missing,
+    so the score can only be too high: POOR stays, any better band does not.
+    """
     console = get_console()
     try:
         numeric = float(value)
@@ -182,6 +186,8 @@ def score(value, rating: Optional[str] = None) -> None:
         return
 
     band, style = _score_band(numeric)
+    if incomplete and band != "POOR":
+        band, style = "INCOMPLETE", "yellow"
     label = rating or band
     if not is_quiet():
         console.print()
@@ -319,7 +325,18 @@ def fix_plan(plan) -> None:
         for edit in plan.dockerfile_edits:
             lines = ", ".join(str(line) for line in edit["lines"])
             label = "lines" if len(edit["lines"]) > 1 else "line"
-            location = f" ({label} {lines})" if lines else ""
+            # In a compose run the same rule can fire in more than one
+            # Dockerfile, so name the service and file the way Fix commands
+            # name the image (#763). A single-file scan still prints only
+            # the line numbers.
+            location_parts = []
+            if edit.get("service"):
+                location_parts.append(edit["service"])
+                if edit.get("file"):
+                    location_parts.append(str(edit["file"]))
+            if lines:
+                location_parts.append(f"{label} {lines}")
+            location = f" ({', '.join(location_parts)})" if location_parts else ""
             _line(
                 Text.assemble(
                     ("  - ", "cyan"),

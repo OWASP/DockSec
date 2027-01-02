@@ -47,6 +47,10 @@
   --ds-term-dim: #8b97a4;
   --ds-term-border: #232c36;
 
+  /* Keep official press marks on a light, neutral cover in both themes. */
+  --ds-press-logo-surface: #f5f7fa;
+  --ds-press-logo-text: #24324a;
+
   /* Spacing scale. Multiples of 4 keep vertical rhythm predictable. */
   --ds-space-xs: 0.25rem;
   --ds-space-sm: 0.5rem;

@@ -34,6 +34,14 @@
         "isEol": true,
         "eolFrom": "2024-06-30",
         "isMaintained": true
+      },
+      {
+        "name": "7",
+        "codename": "Wheezy",
+        "label": "7 (Wheezy)",
+        "isEol": true,
+        "eolFrom": "2018-05-31",
+        "isMaintained": false
       }
     ]
   }
