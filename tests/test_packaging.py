@@ -132,7 +132,7 @@ class TestPackagingMetadata(unittest.TestCase):
         dependency surface is part of its risk."""
         text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         core = text.split("[project.optional-dependencies]")[0]
-        for forbidden in ("langchain", "openai", "anthropic"):
+        for forbidden in ("langchain", "openai", "anthropic", "mcp"):
             self.assertNotIn(
                 forbidden, core,
                 f"{forbidden} must live in the [ai] extra, not core dependencies",

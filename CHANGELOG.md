@@ -754,6 +754,12 @@ All notable changes to DockSec are documented in this file.
   request, not to total run time, so a server that keeps sending data can take
   longer. (#604)
 
+- **`docksec mcp` runs DockSec as an MCP server for coding assistants.** It
+  exposes `scan_dockerfile`, `scan_compose`, `scan_image` and `explain_finding`
+  over stdio. Scans run the CLI with `--json` and the AI pass off, paths must stay
+  inside the working directory, and results are redacted. Install with
+  `pip install "docksec[mcp]"`. (#281)
+
 ## 2026.12.29.1
 
 ### Fixed

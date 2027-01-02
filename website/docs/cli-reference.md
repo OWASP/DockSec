@@ -164,8 +164,8 @@ options:
   --version             show program's version number and exit
 
 Other commands: 'docksec doctor' checks the local setup; 'docksec install-skill'
-writes AI-assistant skill files; 'docksec completion' prints a shell completion
-script.
+writes AI-assistant skill files; 'docksec mcp' runs the MCP server for coding
+assistants; 'docksec completion' prints a shell completion script.
 ```
 
 ## `docksec doctor`
@@ -258,3 +258,36 @@ The files are plain text you can review and commit; nothing is executed.
 Re-running the command updates the DockSec section in place. In the last three
 files that is the text from `## DockSec` to the next `#` or `##` heading, so
 keep your own notes under another heading.
+
+## MCP server
+
+`docksec mcp` runs DockSec as a local [MCP](https://modelcontextprotocol.io)
+server over stdio, so a coding assistant can run scans and read the JSON
+results directly. It needs the `mcp` extra:
+
+```bash
+pip install "docksec[mcp]"
+```
+
+Tools: `scan_dockerfile(path)`, `scan_compose(path)`, `scan_image(image)` and
+`explain_finding(id)`. Scans run with the AI pass off, paths must be inside the
+folder the server starts in, and secrets are redacted from the results. A scan
+that could not run every scanner is returned as an error, not as a result.
+
+Claude Code:
+
+```bash
+claude mcp add docksec -- docksec mcp
+```
+
+Cursor (`.cursor/mcp.json`):
+
+```json
+{ "mcpServers": { "docksec": { "command": "docksec", "args": ["mcp"] } } }
+```
+
+VS Code / Copilot (`.vscode/mcp.json`):
+
+```json
+{ "servers": { "docksec": { "type": "stdio", "command": "docksec", "args": ["mcp"], "cwd": "${workspaceFolder}" } } }
+```
