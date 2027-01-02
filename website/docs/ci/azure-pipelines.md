@@ -49,7 +49,7 @@ extra wiring.
       displayName: Scan Dockerfile
 ```
 
-Pin the tag in a pipeline you depend on: `ghcr.io/owasp/docksec:2026.12.30`.
+Pin the tag in a pipeline you depend on: `ghcr.io/owasp/docksec:DOCKSEC_RELEASE_VERSION`.
 
 ## Publishing the report
 
@@ -95,8 +95,9 @@ docksec Dockerfile --scan-only --baseline .docksec-baseline.json --update-baseli
   displayName: Scan (offline)
 ```
 
-`--offline` makes no network calls at all, including the EPSS lookup, and uses
-the Trivy database already present on the agent.
+`--offline` skips DockSec network lookups and uses the Trivy database already
+present on the agent. Set `TRIVY_DISABLE_TELEMETRY=true` to disable Trivy
+telemetry. See [offline mode](../privacy#offline-mode).
 
 ## Failing on an incomplete scan
 
@@ -134,7 +135,7 @@ stages:
         pool:
           vmImage: ubuntu-latest
         container:
-          image: ghcr.io/owasp/docksec:2026.12.30
+          image: ghcr.io/owasp/docksec:DOCKSEC_RELEASE_VERSION
           options: --entrypoint=""
         steps:
           - script: |

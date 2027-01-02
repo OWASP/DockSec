@@ -9,7 +9,7 @@ const TRUST_SIGNALS = [
   'OWASP Lab Project',
   'MIT licensed',
   'No API key required',
-  'No telemetry, ever',
+  'No DockSec usage telemetry',
 ];
 
 export default function Hero(): React.ReactElement {
@@ -43,7 +43,11 @@ export default function Hero(): React.ReactElement {
         <p className={styles.subtitle}>
           DockSec ranks container findings using severity and predicted
           exploitation likelihood, detects cross-service exploit chains, and tells you
-          the command to run. Entirely on your own infrastructure.
+          what to fix first. Scans run locally. Optional AI analysis and some
+          scanner or advisory lookups use the network.
+        </p>
+        <p className={styles.privacy}>
+          <Link to="/docs/privacy">See what leaves your machine</Link>
         </p>
 
         <div className={styles.actions}>

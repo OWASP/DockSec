@@ -28,10 +28,9 @@ npm run typecheck  # types only, no build
 `.github/workflows/website.yml` builds on every pull request touching
 `website/**` and deploys to GitHub Pages on push to `main`.
 
-The site is served from `https://owasp.github.io/DockSec/`. A vanity redirect
-at `owasp.org/DockSec/` can be requested from OWASP infrastructure later - that
-needs no rebuild, because the canonical URL does not change. This is how
-`owasp.org/cve-lite-cli/` works today.
+The documentation is served at [owasp.github.io/DockSec](https://owasp.github.io/DockSec/).
+The [OWASP project listing](https://owasp.org/projects/docksec) is maintained
+separately.
 
 **Repository setting required:** Pages source must be "GitHub Actions". Until
 it is, the build job runs and guards against regressions, but nothing deploys.
@@ -55,6 +54,11 @@ website/
 **Design tokens.** Colours, spacing and radii are custom properties in
 `src/css/custom.css`. A hard-coded colour in a component is a bug - change the
 token instead, and both themes stay correct.
+
+**Release pins.** The navbar and homepage examples use the version from
+`pyproject.toml`. Use `DOCKSEC_RELEASE_VERSION` in website documentation code
+examples that should follow the latest release. Keep versions literal in
+dated case studies and captured output.
 
 **Terminal transcripts are real.** The output in `src/components/transcripts.ts`
 was captured from actual runs, and each export names the command in a comment.
