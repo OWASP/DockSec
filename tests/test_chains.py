@@ -285,7 +285,7 @@ class TestUnauthenticatedAIServices(unittest.TestCase):
         self.assertEqual(sorted(lateral[0]["services"]), ["gradio", "web"])
 
     def test_ai_ports_are_in_both_port_maps(self):
-        self.assertTrue(set(self.AI_PORTS) <= set(chains.SENSITIVE_SERVICE_PORTS))
+        self.assertLessEqual(set(self.AI_PORTS), set(chains.SENSITIVE_SERVICE_PORTS))
         self.assertEqual(set(self.AI_PORTS), chains.UNAUTHENTICATED_SERVICE_PORTS)
 
 
@@ -303,6 +303,18 @@ class TestExposedEscapePath(unittest.TestCase):
         self.assertTrue(any(c["chain_id"] == "chain-exposed-escape-path" for c in found))
         self.assertIn("Docker socket", found[0]["title"])
 
+    def test_socket_destination_does_not_trigger_escape_chain(self):
+        found = chains.detect(_stack({
+            "web": {
+                "image": "nginx",
+                "ports": ["80:80"],
+                "volumes": ["./fake.sock:/var/run/docker.sock"],
+            }
+        }))
+        self.assertFalse(any(
+            c["chain_id"] == "chain-exposed-escape-path" for c in found
+        ))
+
     def test_socket_mount_is_found_in_every_spelling(self):
         for source in ("/var/run//docker.sock", "/var/run/./docker.sock"):
             for volume in (f"{source}:/s", {"type": "bind", "source": source, "target": "/s"}):
@@ -313,6 +325,20 @@ class TestExposedEscapePath(unittest.TestCase):
                     self.assertEqual(
                         [c["chain_id"] for c in found], ["chain-exposed-escape-path"]
                     )
+
+    def test_socket_mount_interpolation_and_windows_drive_parsing(self):
+        self.assertEqual(
+            chains._parse_volume("${DOCKER_SOCK:-/var/run/docker.sock}:/s"),
+            ("${DOCKER_SOCK:-/var/run/docker.sock}", False),
+        )
+        self.assertEqual(
+            chains._parse_volume(r"${DOCKER_SOCK:-C:\docker\docker.sock}:/s"),
+            (r"${DOCKER_SOCK:-C:\docker\docker.sock}", False),
+        )
+        self.assertEqual(
+            chains._parse_volume(r"C:\docker\docker.sock:/s:ro"),
+            (r"C:\docker\docker.sock", True),
+        )
 
     def test_privileged_plus_exposure_is_critical(self):
         found = chains.detect(_stack({

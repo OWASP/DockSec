@@ -241,6 +241,42 @@ def _is_true(value) -> bool:
     return str(value).lower() in ("true", "yes", "on", "y")
 
 
+def _split_short_volume(spec: str) -> List[str]:
+    """Split a short-syntax volume at colons outside Compose interpolations."""
+    parts = []
+    current = []
+    brace_depth = 0
+    index = 0
+    while index < len(spec):
+        if spec[index:index + 2] == "${":
+            brace_depth += 1
+            current.extend(("$", "{"))
+            index += 2
+            continue
+        char = spec[index]
+        if char == "}" and brace_depth:
+            brace_depth -= 1
+            current.append(char)
+            index += 1
+            continue
+        if char == ":" and brace_depth == 0:
+            is_windows_drive = (
+                index == 1
+                and spec[0].isalpha()
+                and index + 1 < len(spec)
+                and spec[index + 1] in ("/", "\\")
+            )
+            if not is_windows_drive:
+                parts.append("".join(current))
+                current = []
+                index += 1
+                continue
+        current.append(char)
+        index += 1
+    parts.append("".join(current))
+    return parts
+
+
 def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
     """Return ``(source, read_only)`` for a named volume or host bind mount, else ``None``."""
     if isinstance(entry, dict):
@@ -255,7 +291,7 @@ def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
     text = str(entry).strip()
     if ":" not in text:
         return None
-    parts = text.split(":")
+    parts = _split_short_volume(text)
     source = parts[0].strip()
     if not source:
         return None
@@ -273,10 +309,84 @@ def _normalize_posix_path(path: str) -> str:
 
 
 def _mounts_docker_socket(entry) -> bool:
-    """Return True if a volume entry names the Docker socket on either side."""
-    source, _ = _parse_volume(entry) or ("", False)
-    # Matching /run/docker.sock also covers /var/run/docker.sock, the same socket.
-    return "/run/docker.sock" in f"{entry} {_normalize_posix_path(source)}"
+    """Return True if the host source is a Docker socket.
+
+    Unresolvable bare variables (``$VAR`` / ``${VAR}``) cannot be expanded
+    statically and are matched by variable-name heuristic (names ending in
+    ``DOCKER_SOCK`` or ``DOCKER_SOCKET``). Interpolations with defaults
+    (``${VAR:-default}``) are evaluated against their fallback value, and
+    variable-prefixed paths (``${VAR}/...``) are normalized against known
+    Docker socket locations (including ``XDG_RUNTIME_DIR`` and ``HOME``).
+    """
+    parsed = _parse_volume(entry)
+    if not parsed:
+        return False
+
+    source, _ = parsed
+    source = source.rstrip("/")
+
+    def is_known_path(path: str) -> bool:
+        normalized = _normalize_posix_path(path)
+        return (
+            normalized in ("/var/run/docker.sock", "/run/docker.sock")
+            or re.fullmatch(
+                r"/run/user/\d+/(?:[^/]+/)*docker\.sock", normalized
+            ) is not None
+        )
+
+    def resolve_relative_to_root(rel_path: str) -> bool:
+        rel_prefix = re.match(r"^(?:(?:\.\./)+|\./)", rel_path)
+        if not rel_prefix:
+            return False
+        return is_known_path("/" + rel_path[rel_prefix.end():])
+
+    # 1. Explicit home-directory tilde handling (~/.docker/run/docker.sock)
+    if source.startswith("~/"):
+        rel_home = posixpath.normpath(source[2:].lstrip("/"))
+        return rel_home == ".docker/run/docker.sock"
+
+    # 2. Generalize ${VAR:-default} / ${VAR-default} with optional /suffix
+    var_default = re.fullmatch(
+        r"\$\{[A-Za-z_][A-Za-z0-9_]*:-?([^}]+)\}(?:/(.*))?", source
+    )
+    if var_default:
+        default_val = var_default.group(1).rstrip("/")
+        suffix = (var_default.group(2) or "").lstrip("/")
+        resolved = posixpath.join(default_val, suffix) if suffix else default_val
+        if resolved.startswith("~/"):
+            return posixpath.normpath(resolved[2:].lstrip("/")) == ".docker/run/docker.sock"
+        if resolved.startswith("/"):
+            return is_known_path(resolved)
+        return resolve_relative_to_root(resolved)
+
+    # 3. Unresolvable bare variable ($VAR or ${VAR}) or ${VAR}/... subpath
+    var_prefix = re.fullmatch(
+        r"(?:\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\})(?:/(.*))?",
+        source,
+    )
+    if var_prefix:
+        var_name = var_prefix.group(1) or var_prefix.group(2)
+        suffix = var_prefix.group(3)
+        if suffix is None:
+            # Bare variable such as ${DOCKER_SOCK} or $DOCKER_HOST_SOCK
+            upper = var_name.upper()
+            return "DOCKER" in upper and upper.endswith(("SOCK", "SOCKET"))
+        norm_suffix = posixpath.normpath(suffix.lstrip("/"))
+        if norm_suffix.startswith(".."):
+            return resolve_relative_to_root(norm_suffix)
+        if var_name == "XDG_RUNTIME_DIR":
+            return re.fullmatch(r"(?:[^/]+/)*docker\.sock", norm_suffix) is not None
+        if var_name == "HOME" and norm_suffix == ".docker/run/docker.sock":
+            return True
+        return is_known_path("/" + norm_suffix)
+
+    # 4. Absolute host paths
+    if source.startswith("/"):
+        return is_known_path(source)
+
+    # 5. Relative traversal (../...) and explicit current-dir (./run/docker.sock)
+    return resolve_relative_to_root(source)
+
 
 
 def _is_sensitive_host_path(source: str) -> bool:

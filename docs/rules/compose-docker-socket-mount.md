@@ -4,7 +4,7 @@
 
 ## What it catches
 
-A service bind-mounts `/var/run/docker.sock`.
+A service bind-mounts a host Docker socket, including rootful sockets (`/var/run/docker.sock` or `/run/docker.sock`) and rootless sockets (such as `/run/user/<uid>/docker.sock` or `${XDG_RUNTIME_DIR}/docker.sock`). Detection is based on the host-side mount source, not the container-side destination.
 
 ## Example
 
@@ -18,12 +18,13 @@ services:
 
 ## Why it matters
 
-The Docker socket is the daemon's full control API. A process that can write to it can start a
-new container with the host filesystem mounted, and read or modify anything on the host as root.
-There is no privilege boundary left: the container is effectively running as host root, and a
-remote code execution bug in this service becomes a host compromise rather than a contained one.
+A rootful Docker socket exposes the daemon's full control API. A process that can write to it can
+start containers with host resources mounted and potentially gain host-root access. A rootless Docker
+socket instead grants control over the rootless daemon and the resources available to its owning user;
+it does not by itself grant host-root privileges. In both cases, unintended socket access can give a
+compromised service significant control over the daemon.
 
-This is the single most consequential misconfiguration in a compose file, which is why it is also
+This is one of the most consequential misconfigurations in a compose file, which is why it is also
 a component of the [exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains) DockSec reports.
 
 ## How to fix it
@@ -49,8 +50,7 @@ services:
 ## When you might keep it
 
 Almost never in production. A local development stack for a tool that manages containers
-(Portainer, a CI agent, Traefik's Docker provider) is the legitimate case - and even then, mount
-it read-only and prefer the proxy above.
+(Portainer, a CI agent, Traefik's Docker provider) is a legitimate use case. However, a read-only bind mount does not make the Docker API read-only or prevent API operations. Prefer the scoped socket proxy above.
 
 ## Suppressing this rule
 
@@ -76,4 +76,6 @@ ignores:
 ## References
 
 - Implementation: [`docksec/compose_scanner.py`](../../docksec/compose_scanner.py)
-- [All compose rules](README.md) · [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)
+- [All compose rules](README.md) - [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)
+
+Unresolvable bare variables (such as `$DOCKER_SOCK` or `${DOCKER_HOST_SOCK}`) are matched by variable-name heuristic (`*DOCKER_SOCK` / `*DOCKER_SOCKET`), while `${VAR:-default}` and `${VAR}/...` paths are normalized against known socket locations.
