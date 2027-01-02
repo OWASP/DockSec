@@ -18,11 +18,11 @@ docksec examples/dockerfile/Dockerfile.node-insecure --scan-only
 
 | File | Findings | Rules fired |
 | --- | --- | --- |
-| `Dockerfile.node-insecure` | 1 CRITICAL, 1 HIGH, 3 MEDIUM, 2 LOW | DS031, DS001, DS026, DS029, DL3008, DL3009 |
+| `Dockerfile.node-insecure` | 1 CRITICAL, 1 HIGH, 3 MEDIUM, 2 LOW | DS031, DS001, DS026, DS029, DL3008, DL3009, DL3064 |
 | `Dockerfile.node-hardened` | none | - |
-| `Dockerfile.python-insecure` | 2 CRITICAL, 2 HIGH, 4 MEDIUM, 3 LOW | DS031, DS005, DS026, DS029, DL3008, DL3009, DL3020, DL3042 |
+| `Dockerfile.python-insecure` | 2 CRITICAL, 2 HIGH, 4 MEDIUM, 3 LOW | DS031, DS005, DS026, DS029, DL3008, DL3009, DL3020, DL3042, DL3064 |
 | `Dockerfile.python-hardened` | none | - |
-| `Dockerfile.java-insecure` | 2 CRITICAL, 1 HIGH, 3 MEDIUM, 2 LOW | DS031, DS026, DS029, DL3008, DL3009 |
+| `Dockerfile.java-insecure` | 2 CRITICAL, 1 HIGH, 3 MEDIUM, 2 LOW | DS031, DS026, DS029, DL3008, DL3009, DL3064 |
 | `Dockerfile.java-hardened` | none | - |
 | `Dockerfile.golang-multistage` | 2 LOW | DS026, DL3066 |
 | `Dockerfile.buildkit-secrets` | none | - |
@@ -61,7 +61,9 @@ The hardened stack reports zero configuration findings but still shows CVEs
 from its pinned base images. That is deliberate and worth understanding: the
 configuration is correct, and the remaining findings are in upstream packages
 with no fix available. A scanner that showed zero here would be hiding
-something. See [`docs/case-studies/python-slim.md`](./case-studies/python-slim).
+something. See the [python:3.12-slim case study](/docs/case-studies/python-slim).
+
+For details on each check and its remediation, see the [Compose rule reference](/docs/rules/).
 
 ## Config file
 
