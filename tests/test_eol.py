@@ -140,6 +140,19 @@ class TestAcceptance(_DockerfileTestCase):
         self.assertIsNone(findings[0]["FixedVersion"])
 
 
+    def test_an_official_image_from_ecr_public_gives_the_same_finding(self):
+        hub, _ = self.scan("FROM python:3.8-slim-buster\n")
+        mirror = "public.ecr.aws/docker/library/python:3.8-slim-buster"
+        found, summary = self.scan(f"FROM {mirror}\n")
+
+        self.assertEqual(summary["skipped"], {})
+        self.assertEqual([f["Severity"] for f in found], [f["Severity"] for f in hub])
+        self.assertIn(mirror, found[0]["Title"])
+        self.assertEqual(
+            eol.releases_for(mirror), eol.releases_for("python:3.8-slim-buster")
+        )
+
+
 class TestSeverity(_DockerfileTestCase):
     def test_within_the_warning_window_is_medium(self):
         findings, _ = self.scan("FROM python:3.11-slim\n", today=date(2027, 9, 1))
@@ -311,6 +324,10 @@ class TestTagMapping(unittest.TestCase):
             "ghcr.io/acme/base:1.0": eol.SKIP_REGISTRY,
             "localhost:5000/python:3.8": eol.SKIP_REGISTRY,
             "bitnami/python:3.8": eol.SKIP_REGISTRY,
+            "public.ecr.aws/docker/python:3.8": eol.SKIP_REGISTRY,
+            "public.ecr.aws/acme/library/python:3.8": eol.SKIP_REGISTRY,
+            "public.ecr.aws/lambda/python:3.8": eol.SKIP_REGISTRY,
+            "public.ecr.aws/docker/library/python@sha256:0123abcd": eol.SKIP_DIGEST_ONLY,
             "acme-internal:1.0": eol.SKIP_UNKNOWN_IMAGE,
             "python": eol.SKIP_NO_VERSION,
             "node:lts-alpine": eol.SKIP_NO_VERSION,
