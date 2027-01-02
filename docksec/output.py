@@ -325,7 +325,18 @@ def fix_plan(plan) -> None:
         for edit in plan.dockerfile_edits:
             lines = ", ".join(str(line) for line in edit["lines"])
             label = "lines" if len(edit["lines"]) > 1 else "line"
-            location = f" ({label} {lines})" if lines else ""
+            # In a compose run the same rule can fire in more than one
+            # Dockerfile, so name the service and file the way Fix commands
+            # name the image (#763). A single-file scan still prints only
+            # the line numbers.
+            location_parts = []
+            if edit.get("service"):
+                location_parts.append(edit["service"])
+                if edit.get("file"):
+                    location_parts.append(str(edit["file"]))
+            if lines:
+                location_parts.append(f"{label} {lines}")
+            location = f" ({', '.join(location_parts)})" if location_parts else ""
             _line(
                 Text.assemble(
                     ("  - ", "cyan"),
