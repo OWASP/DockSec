@@ -19,10 +19,12 @@ from typing import Dict, List
 from docksec import output as ui
 from docksec.enums import Severity
 from docksec.findings import is_package_finding
+from docksec.provenance import RULE_UNSIGNED, split_reference
 
 # Version 1 files have no "version" key and hold the full Target. Version 2 files
-# hold neither the severity nor what a compose rule matched.
-_FORMAT_VERSION = 3
+# hold neither the severity nor what a compose rule matched. Version 3 files may
+# hold bare image tags or digests on unsigned provenance findings.
+_FORMAT_VERSION = 4
 
 # What Trivy names the OS packages of an image, "myapp:42 (alpine 3.22.8)", or
 # "web (myapp:42 (alpine 3.22.8))" in a compose scan. The tag and digest are
@@ -33,6 +35,10 @@ _IMAGE_TARGET = re.compile(
     r"(?::[^\s()/@]+(?:@[^\s()]+)?|@[^\s()]+)"
     r"( \(\S+ .*\))"
 )
+# A bare image reference (no Trivy OS parenthetical), such as provenance
+# findings where Target is "ghcr.io/org/api:42" and PkgName is "ghcr.io/org/api".
+_BARE_IMAGE_SUFFIX = re.compile(r"(?::[^\s()/@]+(?:@[^\s()]+)?|@[^\s()]+)")
+_TAG_AGNOSTIC_PROVENANCE_RULES = frozenset({RULE_UNSIGNED})
 # A compose rule ends with its line: "compose.yml:web:3".
 _COMPOSE_RULE_TARGET = re.compile(r"([^:]+:.+):\d+")
 # The path in a fingerprint comes after the rule and, in a compose scan, the
@@ -40,9 +46,39 @@ _COMPOSE_RULE_TARGET = re.compile(r"([^:]+:.+):\d+")
 _PATH = re.compile(r"([^|]*\|(?:[^\s|/\\]+ \()?)(.*)(\|[^|]*)", re.DOTALL)
 
 
+def _strip_bare_image_suffix(vuln_id: str, target: str, pkg: str) -> str:
+    """Strip a trailing :tag or @digest from a bare ``image-unsigned`` Target
+    when Target is an image reference for repository ``pkg``.
+
+    This matches ``_IMAGE_TARGET`` (which strips tags and digests on Trivy
+    image findings) so per-build CI tags such as ``api:$GITHUB_SHA`` do not
+    fail the ratchet on every rebuild when an image is known to be unsigned.
+    ``image-unexpected-signer`` keeps its tag or digest intact so a newly
+    introduced tag or digest signed by an unexpected identity still fails the
+    CI gate.
+
+    Relies on ``split_reference`` so single-segment repositories containing dots
+    (such as ``my.app:1``) normalize consistently while prefix mismatches (such
+    as ``localhost:5000/api`` with ``pkg="localhost"``) and ``sha256:`` image
+    IDs are left intact.
+    """
+    if (
+        vuln_id in _TAG_AGNOSTIC_PROVENANCE_RULES
+        and pkg
+        and not target.startswith("sha256:")
+        and target.startswith(pkg)
+        and _BARE_IMAGE_SUFFIX.fullmatch(target[len(pkg):])
+        and split_reference(target)[0] == pkg
+    ):
+        return pkg
+    return target
+
+
 def _fingerprint(vuln_id: str, target: str, pkg: str) -> str:
     if match := _IMAGE_TARGET.fullmatch(target):
         target = match[1] + match[2]
+    elif vuln_id in _TAG_AGNOSTIC_PROVENANCE_RULES:
+        target = _strip_bare_image_suffix(vuln_id, target, pkg)
     elif pkg == "docker-compose" and (match := _COMPOSE_RULE_TARGET.fullmatch(target)):
         target = match[1]
     return f"{vuln_id}|{target}|{pkg}"
@@ -72,6 +108,23 @@ def _upgrade(saved: str) -> str:
     fingerprint is returned as it is."""
     parts = re.fullmatch(r"([^|]*)\|(.*)\|([^|]*)", saved)
     return _fingerprint(*parts.groups()) if parts else saved
+
+
+def _normalize_provenance_entry(saved: str) -> str:
+    """Strip bare image tag/digest suffixes from saved v2/v3 ``image-unsigned``
+    entries in memory without altering compose subjects or file paths.
+
+    Each previously saved entry is normalized individually, preserving entry
+    multiplicity when an older baseline recorded several tags of the same
+    repository.
+    """
+    parts = re.fullmatch(r"([^|]*)\|(.*)\|([^|]*)", saved)
+    if parts:
+        vuln_id, target, pkg = parts.groups()
+        stripped = _strip_bare_image_suffix(vuln_id, target, pkg)
+        if stripped != target:
+            return f"{vuln_id}|{stripped}|{pkg}"
+    return saved
 
 
 def _folder(path: str) -> str:
@@ -124,14 +177,15 @@ def load_baseline(path: str) -> List[str]:
             f"of strings. Save it again with --update-baseline."
         )
     version = data.get("version", 1)
-    if version not in (1, 2, _FORMAT_VERSION):
+    if version not in (1, 2, 3, _FORMAT_VERSION):
         raise ValueError(
             f"Baseline file {path} has version {version!r}, which this DockSec version "
             f"cannot read."
         )
     folder = _folder(path)
-    if version == _FORMAT_VERSION:
+    if version in (3, _FORMAT_VERSION):
         entries = []
+        stripped_tags = False
         for entry in saved:
             known, _, severity = entry.rpartition("|")
             # Without its severity, an entry would accept every match, like an
@@ -141,17 +195,46 @@ def load_baseline(path: str) -> List[str]:
                     f"Baseline file {path} has an entry that does not end with a severity: "
                     f"{entry!r}. Save it again with --update-baseline."
                 )
-            entries.append(f"{_to_absolute(known, folder)}|{severity}")
+            known = _to_absolute(known, folder)
+            if version == 3:
+                upgraded = _normalize_provenance_entry(known)
+                stripped_tags = stripped_tags or upgraded != known
+                known = upgraded
+            entries.append(f"{known}|{severity}")
+        # Only warn when loading actually rewrote an entry, so a version 3 file
+        # without tagged unsigned image entries is not flagged on every run.
+        if stripped_tags:
+            ui.warn(
+                f"{path} was saved by an older DockSec version. Unsigned image "
+                f"entries are normalized in memory without tags or digests, so "
+                f"entries for different tags of one repository accept that many "
+                f"findings for any tag or digest of it. The file on disk is "
+                f"unchanged; review the findings and save it again with --update-baseline."
+            )
         return entries
+    entries = [_to_absolute(entry, folder) for entry in saved]
+    if version == 2:
+        upgraded = [_normalize_provenance_entry(entry) for entry in entries]
+    else:
+        upgraded = [_upgrade(entry) for entry in entries]
     if saved:
-        ui.info(
+        stripped_tags = any(
+            old != new and old.partition("|")[0] in _TAG_AGNOSTIC_PROVENANCE_RULES
+            for old, new in zip(entries, upgraded)
+        )
+        note = (
+            " Unsigned image entries are normalized in memory without tags or digests."
+            if stripped_tags
+            else ""
+        )
+        notify = ui.warn if stripped_tags else ui.info
+        notify(
             f"{path} was saved by an older DockSec version. With that file, a finding "
             f"whose severity rises and a second match of the same rule in the same place do "
-            f"not count as new. Review the findings and save it again with --update-baseline."
+            f"not count as new.{note} The file on disk is unchanged; review the findings "
+            f"and save it again with --update-baseline."
         )
-    if version == 2:
-        return [_to_absolute(entry, folder) for entry in saved]
-    return [_upgrade(entry) for entry in saved]
+    return upgraded
 
 
 def save_baseline(path: str, results: Dict) -> None:
