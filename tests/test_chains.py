@@ -233,7 +233,7 @@ class TestUnauthenticatedAIServices(unittest.TestCase):
         self.assertEqual(sorted(lateral[0]["services"]), ["gradio", "web"])
 
     def test_ai_ports_are_in_both_port_maps(self):
-        self.assertTrue(set(self.AI_PORTS) <= set(chains.SENSITIVE_SERVICE_PORTS))
+        self.assertLessEqual(set(self.AI_PORTS), set(chains.SENSITIVE_SERVICE_PORTS))
         self.assertEqual(set(self.AI_PORTS), chains.UNAUTHENTICATED_SERVICE_PORTS)
 
 
