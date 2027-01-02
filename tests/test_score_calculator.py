@@ -419,9 +419,232 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         )["configuration"]
         self.assertEqual(one, five)
 
+    def test_compose_healthcheck_key_does_not_deduct_dockerfile_healthcheck(self):
+        """A Compose healthcheck: key is not a Dockerfile HEALTHCHECK.
+
+        Compose scans currently pass the YAML as dockerfile_path (issue #550).
+        The instruction parser finds no HEALTHCHECK there, so without a
+        Compose YAML gate every stack with healthcheck: would lose 10.
+        YAML still loses 25 for missing USER until #552 lands.
+        """
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    image: nginx:1.31.6-alpine\n"
+            "    healthcheck:\n"
+            '      test: ["CMD", "true"]\n'
+        )
+        score = self.calc._calculate_config_score(_results(), content)
+        self.assertEqual(score, 75.0)
+
+    def test_compose_yaml_with_inline_from_does_not_deduct_dockerfile_healthcheck(self):
+        """Compose detection must not key off FROM.
+
+        dockerfile_inline can contain a FROM line while the file is still
+        Compose YAML with a healthcheck: key.
+        """
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    build:\n"
+            "      dockerfile_inline: |\n"
+            "        FROM alpine:3.20\n"
+            "    healthcheck:\n"
+            '      test: ["CMD", "true"]\n'
+        )
+        score = self.calc._calculate_config_score(_results(), content)
+        self.assertEqual(score, 75.0)
+
+    def test_compose_without_healthcheck_deducts(self):
+        """Compose YAML with no healthcheck: key still loses the HEALTHCHECK 10.
+
+        YAML still loses 25 for missing USER until #552 lands.
+        """
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    image: nginx:1.31.6-alpine\n"
+        )
+        score = self.calc._calculate_config_score(_results(), content)
+        self.assertEqual(score, 65.0)
+
+    def test_compose_disabled_healthcheck_deducts(self):
+        """disable: true is not an active Compose healthcheck."""
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    image: nginx:1.31.6-alpine\n"
+            "    healthcheck:\n"
+            "      disable: true\n"
+            '      test: ["CMD", "true"]\n'
+        )
+        score = self.calc._calculate_config_score(_results(), content)
+        self.assertEqual(score, 65.0)
+
+    def test_compose_healthcheck_test_none_deducts(self):
+        """test: NONE disables the Compose healthcheck."""
+        content = (
+            "services:\n"
+            "  web:\n"
+            "    image: nginx:1.31.6-alpine\n"
+            "    healthcheck:\n"
+            '      test: ["NONE"]\n'
+        )
+        score = self.calc._calculate_config_score(_results(), content)
+        self.assertEqual(score, 65.0)
+
+    def test_scanner_helper_disable_and_none_are_not_healthchecks(self):
+        """Scoring uses the Compose scanner helper for disable and NONE."""
+        from docksec.compose_scanner import _service_defines_healthcheck
+
+        disabled = {"healthcheck": {"disable": True, "test": ["CMD", "true"]}}
+        none_test = {"healthcheck": {"test": ["NONE"]}}
+        active = {"healthcheck": {"test": ["CMD", "true"]}}
+        self.assertFalse(_service_defines_healthcheck(disabled))
+        self.assertFalse(_service_defines_healthcheck(none_test))
+        self.assertTrue(_service_defines_healthcheck(active))
+        self.assertEqual(
+            self.calc._calculate_config_score(
+                _results(),
+                "services:\n  web:\n    image: nginx:1.31.6-alpine\n"
+                "    healthcheck:\n      disable: true\n"
+                '      test: ["CMD", "true"]\n',
+            ),
+            65.0,
+        )
+        self.assertEqual(
+            self.calc._calculate_config_score(
+                _results(),
+                "services:\n  web:\n    image: nginx:1.31.6-alpine\n"
+                "    healthcheck:\n"
+                '      test: ["NONE"]\n',
+            ),
+            65.0,
+        )
+
+    def test_compose_malformed_healthcheck_list_or_string_deducts(self):
+        """A healthcheck list or string is not a mapping, so it is missing."""
+        cases = (
+            'services:\n  web:\n    image: nginx:1.31.6-alpine\n'
+            '    healthcheck: ["CMD", "true"]\n',
+            "services:\n  web:\n    image: nginx:1.31.6-alpine\n"
+            '    healthcheck: "CMD true"\n',
+        )
+        for content in cases:
+            with self.subTest(content=content):
+                with self.assertLogs(
+                    "docksec.score_calculator", level="DEBUG"
+                ) as captured:
+                    self.assertEqual(self._compose_score(content), 65.0)
+                self.assertTrue(
+                    any(
+                        "healthcheck is not a mapping" in line
+                        for line in captured.output
+                    )
+                )
+
+    _HC = '    healthcheck:\n      test: ["CMD", "true"]\n'
+
+    def _compose_score(self, content):
+        return self.calc._calculate_config_score(_results(), content)
+
+    def test_compose_include_only_does_not_deduct_healthcheck(self):
+        """Included files are not read, so their healthchecks are unknown."""
+        for content in (
+            "include:\n  - other.yaml\n",
+            "include:\n  - other.yaml\nservices: {}\n",
+            "include:\n  - other.yaml\nservices: null\n",
+        ):
+            with self.subTest(content=content):
+                with self.assertLogs(
+                    "docksec.score_calculator", level="DEBUG"
+                ) as captured:
+                    self.assertEqual(self._compose_score(content), 75.0)
+                self.assertTrue(
+                    any(
+                        "deduction skipped" in line
+                        and "included/external files are not read" in line
+                        for line in captured.output
+                    )
+                )
+
+    def test_compose_services_null_or_non_dict_are_consistent(self):
+        """null and non-mapping services match: skip only when include is present."""
+        cases = {
+            "services: null\n": 65.0,
+            "services:\n  - web\n": 65.0,
+            "include:\n  - other.yaml\nservices: null\n": 75.0,
+            "include:\n  - other.yaml\nservices:\n  - web\n": 75.0,
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                self.assertEqual(self._compose_score(content), expected)
+
+    def test_compose_mixed_stack_deducts(self):
+        """One healthy service does not cover another without a healthcheck."""
+        content = (
+            "services:\n  web:\n    image: nginx:1.31\n" + self._HC
+            + "  db:\n    image: postgres:18\n"
+        )
+        self.assertEqual(self._compose_score(content), 65.0)
+        self.assertEqual(self._compose_score(content + self._HC), 75.0)
+
+    def test_compose_inherited_healthcheck(self):
+        """extends and merge keys carry a healthcheck; overrides can drop it."""
+        base = "services:\n  base:\n" + self._HC
+        anchor = (
+            'x-hc: &hc\n  healthcheck:\n    test: ["CMD", "true"]\n'
+            "services:\n  web:\n    <<: *hc\n"
+        )
+        cases = {
+            base + "  web:\n    extends: base\n": 75.0,
+            base + "  web:\n    extends:\n      service: base\n"
+                   "    healthcheck:\n      interval: 5s\n": 75.0,
+            base + "  web:\n    extends: base\n"
+                   "    healthcheck:\n      disable: true\n": 65.0,
+            "services:\n  web:\n    extends:\n"
+            "      file: common.yaml\n      service: base\n": 75.0,
+            "services:\n  web:\n    extends:\n"
+            "      file: common.yaml\n      service: base\n"
+            "    healthcheck:\n      disable: true\n": 65.0,
+            "services:\n  a:\n    extends: b\n  b:\n    extends: a\n": 65.0,
+            anchor: 75.0,
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                self.assertEqual(self._compose_score(content), expected)
+
+    def test_compose_extends_file_logs_skipped_healthcheck_deduction(self):
+        """extends.file is unread, so the missing-healthcheck deduction is skipped."""
+        content = (
+            "services:\n  web:\n    extends:\n"
+            "      file: common.yaml\n      service: base\n"
+        )
+        with self.assertLogs("docksec.score_calculator", level="DEBUG") as captured:
+            self.assertEqual(self._compose_score(content), 75.0)
+        self.assertTrue(
+            any(
+                "deduction skipped" in line
+                and "included/external files are not read" in line
+                for line in captured.output
+            )
+        )
+
+    def test_compose_is_read_as_the_scanner_reads_it(self):
+        """Defaults, duplicate keys and merge tags must not change the verdict."""
+        web = "services:\n  web:\n" + self._HC
+        cases = {
+            web + "      disable: ${OFF:-true}\n": 65.0,
+            web + "    image: a:1\n    image: a:2\n": 75.0,
+            web + "    ports: !reset []\n": 75.0,
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                self.assertEqual(self._compose_score(content), expected)
+
 
 class TestDockerfileConfigurationAxis(unittest.TestCase):
-    """The root and base image checks must read the Dockerfile as Docker does."""
+    """The root, HEALTHCHECK and base image checks must read the Dockerfile as Docker does."""
 
     def _configuration(self, *lines):
         content = "\n".join((*lines, "HEALTHCHECK CMD true", ""))
@@ -454,11 +677,15 @@ class TestDockerfileConfigurationAxis(unittest.TestCase):
                 self.assertEqual(self._configuration(lines), expected)
 
     def test_a_dockerfile_that_cannot_be_split_counts_as_root(self):
-        """Docker cannot build it either. Its base images are not judged."""
+        """Docker cannot build it either. Its base images are not judged.
+
+        The HEALTHCHECK after the unclosed heredoc is not an instruction, so
+        the missing-HEALTHCHECK deduction applies as well.
+        """
         for image in ("alpine:3.20", "alpine", "alpine:latest"):
             with self.subTest(image=image):
                 self.assertEqual(
-                    self._configuration(f"FROM {image}", "USER app", "RUN <<EOF"), 75.0
+                    self._configuration(f"FROM {image}", "USER app", "RUN <<EOF"), 65.0
                 )
 
     def test_base_images_that_can_change(self):
@@ -482,6 +709,163 @@ class TestDockerfileConfigurationAxis(unittest.TestCase):
         for lines, expected in cases.items():
             with self.subTest(lines=lines):
                 self.assertEqual(self._configuration(lines, "USER app"), expected)
+
+    def _healthcheck_score(self, *lines):
+        content = "\n".join((*lines, ""))
+        calc = SecurityScoreCalculator(skip_llm=True)
+        return calc._calculate_config_score(_results(), content)
+
+    def test_healthcheck_none_deducts(self):
+        """HEALTHCHECK NONE disables the check, so it is not a HEALTHCHECK."""
+        self.assertEqual(
+            self._healthcheck_score("FROM python:3.12", "USER app", "HEALTHCHECK NONE"),
+            90.0,
+        )
+
+    def test_comment_only_healthcheck_mention_deducts(self):
+        """A comment that names HEALTHCHECK is not an instruction."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12", "USER app", "# HEALTHCHECK CMD true"
+            ),
+            90.0,
+        )
+
+    def test_builder_stage_only_healthcheck_deducts(self):
+        """A HEALTHCHECK in a stage that is only used to build does not ship."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12 AS build",
+                "HEALTHCHECK CMD true",
+                "FROM python:3.12",
+                "USER app",
+            ),
+            90.0,
+        )
+
+    def test_healthcheck_with_interval_option_does_not_deduct(self):
+        """Option tokens sit before CMD and must not hide the instruction."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12",
+                "USER app",
+                "HEALTHCHECK --interval=30s CMD true",
+            ),
+            100.0,
+        )
+
+    def test_healthcheck_inherited_from_base_stage_does_not_deduct(self):
+        """The final stage keeps the HEALTHCHECK of the stage it builds on."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12 AS base",
+                "HEALTHCHECK CMD true",
+                "FROM base",
+                "USER app",
+            ),
+            100.0,
+        )
+
+    def test_later_healthcheck_none_overriding_earlier_cmd_deducts(self):
+        """Only the last HEALTHCHECK in the final image counts."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12",
+                "USER app",
+                "HEALTHCHECK CMD true",
+                "HEALTHCHECK NONE",
+            ),
+            90.0,
+        )
+
+    def test_lowercase_healthcheck_cmd_does_not_deduct(self):
+        """Dockerfile instructions are case-insensitive."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12", "USER app", "healthcheck cmd true"
+            ),
+            100.0,
+        )
+
+    def test_healthcheck_line_continuation_does_not_deduct(self):
+        """CMD on the next line of a continued HEALTHCHECK still counts."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12",
+                "USER app",
+                "HEALTHCHECK --interval=30s \\",
+                "CMD true",
+            ),
+            100.0,
+        )
+
+    def test_from_less_dockerfile_without_healthcheck_deducts(self):
+        """A Dockerfile with no FROM is still a Dockerfile.
+
+        Absence of FROM must not skip the missing-HEALTHCHECK deduction.
+        """
+        self.assertEqual(self._healthcheck_score("USER app"), 90.0)
+
+    def test_dockerfile_parsing_as_yaml_services_include_is_still_judged(self):
+        """services/include keys must not hide a Dockerfile HEALTHCHECK check.
+
+        A file that mentions those keys is still a Dockerfile when it has
+        FROM/USER instructions, so a missing HEALTHCHECK still deducts.
+        """
+        self.assertEqual(
+            self._healthcheck_score(
+                "services: {}",
+                "include: []",
+                "FROM python:3.12",
+                "USER app",
+            ),
+            90.0,
+        )
+
+    def test_include_prefix_with_from_and_healthcheck_is_judged_as_dockerfile(self):
+        """include: plus a line-start FROM/HEALTHCHECK is scored as a Dockerfile."""
+        prefix = ("include: x", "FROM python:3.12")
+        self.assertIsNone(
+            SecurityScoreCalculator._compose_yaml_data(
+                "\n".join((*prefix, "HEALTHCHECK CMD true", ""))
+            )
+        )
+        self.assertEqual(
+            self._healthcheck_score(*prefix, "HEALTHCHECK CMD true"),
+            75.0,
+        )
+        self.assertEqual(self._healthcheck_score(*prefix), 65.0)
+
+    def test_dockerfile_with_colons_tabs_and_anchors_is_still_judged(self):
+        """YAML parse failures must fall back to the Dockerfile HEALTHCHECK path."""
+        self.assertEqual(
+            self._healthcheck_score(
+                "FROM python:3.12",
+                "USER app",
+                "LABEL org.example.note=\"a:b\"",
+                "RUN echo\t'&anchor *alias'",
+            ),
+            90.0,
+        )
+
+    def test_yaml_parser_exception_falls_back_to_dockerfile_path(self):
+        """A parse failure that is not YAMLError must not crash scoring."""
+        from unittest.mock import patch
+
+        with patch("docksec.score_calculator.YAML") as yaml_cls:
+            yaml_cls.return_value.load.side_effect = RuntimeError("parser boom")
+            self.assertEqual(
+                self._healthcheck_score(
+                    "FROM python:3.12",
+                    "USER app",
+                    "HEALTHCHECK CMD true",
+                ),
+                100.0,
+            )
+            self.assertEqual(
+                self._healthcheck_score("FROM python:3.12", "USER app"),
+                90.0,
+            )
 
 
 class TestBundledExamples(unittest.TestCase):

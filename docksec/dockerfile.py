@@ -1,6 +1,8 @@
-"""The build stages of a Dockerfile, and the user its final image runs as.
+"""The build stages of a Dockerfile, the user its final image runs as, and
+whether that image has an active HEALTHCHECK.
 
-Shared by --fix, which edits the USER, and the score, which charges for root.
+Shared by --fix, which edits the USER, and the score, which charges for root
+and for a missing HEALTHCHECK.
 """
 
 from typing import List, Optional, Tuple
@@ -61,3 +63,21 @@ def final_user(lines: List[str], target: Optional[str] = None) -> Optional[Tuple
         if users:
             return users[-1]
     return None
+
+
+def final_healthcheck(lines: List[str]) -> bool:
+    """Whether the final image has an active HEALTHCHECK.
+
+    A stage without a HEALTHCHECK line keeps the check of the stage it builds
+    on. HEALTHCHECK NONE disables an inherited check.
+    """
+    for stage in final_stages(lines):
+        checks = [words for _, words in stage if words[0].upper() == "HEALTHCHECK"]
+        if not checks:
+            continue
+        for word in checks[-1][1:]:
+            if word.startswith("--"):
+                continue
+            return word.upper() == "CMD"
+        return False
+    return False

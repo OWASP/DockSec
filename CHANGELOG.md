@@ -64,6 +64,21 @@ All notable changes to DockSec are documented in this file.
   values are still masked before they reach a model). `score_version` is now
   14. (#427)
 
+- **The configuration score now reads the final image's `HEALTHCHECK`.** A
+  substring match treated `HEALTHCHECK NONE`, a comment that named the
+  instruction, or a check only in a build stage as a present HEALTHCHECK, so
+  those Dockerfiles kept 10 configuration points. The score now follows the
+  last HEALTHCHECK of the final image, including one inherited from the stage
+  it builds on, and option tokens such as `--interval=30s` do not hide `CMD`.
+  Compose YAML needs an active `healthcheck:` on every service in the file:
+  `disable: true` and `test: NONE` count as missing. Healthchecks that could
+  only come from `include` or `extends.file` are not deducted. A file with a
+  Dockerfile instruction at the start of a line is scored as a Dockerfile even
+  when it also has `include:` or `services:`. A malformed `healthcheck` list
+  or string counts as missing. `services: null` and a non-mapping `services`
+  value are treated the same: unknown when `include` is present, otherwise
+  missing. Scores can change, so `score_version` is now 19.
+
 - **Exploit chains now catch sensitive ports inside a published range.** Chain
   detection missed a sensitive port written as a range, in both short and long
   syntax, because the range could not be parsed. A range bound to loopback is
