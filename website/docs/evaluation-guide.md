@@ -92,7 +92,7 @@ signal, so this run matters as much as the previous one.
 ## 3. CI behavior (3 minutes)
 
 ```bash
-docksec Dockerfile --scan-only --fail-on high ; echo "exit: $?"
+docksec Dockerfile --scan-only --fail-on high --incomplete-policy fail ; echo "exit: $?"
 ```
 
 Exit codes: `0` clean, `1` findings at or above the threshold, `2` usage error,
@@ -104,11 +104,12 @@ Test that:
 
 ```bash
 docksec --compose examples/compose/docker-compose-insecure.yml \
-  --scan-only --incomplete-policy fail ; echo "exit: $?"
+  --scan-only --offline --incomplete-policy fail ; echo "exit: $?"
 ```
 
-Exit `3`, because the example's images are not pulled locally so the per-service
-scans could not run. DockSec says so rather than reporting a clean result.
+If the example's images are missing locally, this exits `3` because offline
+mode cannot pull them. If the images are present, inspect the coverage record
+to see which checks ran.
 
 Machine-readable output:
 
@@ -145,17 +146,16 @@ a build gets switched off.
 
 The question a security review asks first. What leaves the machine:
 
-| Mode | Leaves your network |
+| Mode | Network behavior |
 | --- | --- |
-| `--scan-only` | CVE IDs only, to the EPSS API for exploitation scores |
-| `--scan-only --no-epss` | Nothing |
-| `--offline` | Nothing |
-| Default (AI enabled) | The above, plus the secret-redacted file content to the LLM provider you configure |
-| `--provider ollama` | Nothing - the model runs locally |
+| `--scan-only` | Skips AI. Advisory lookups and scanner network activity can still occur. |
+| `--offline` | Skips DockSec network lookups and uses local scanner data. Trivy can still send usage telemetry. |
+| AI analysis with a hosted provider | Sends the scanned file and findings to the configured provider after redaction. |
+| `--provider ollama` | Can run the AI pass on your machine. Scanner and advisory network behavior is unchanged. |
 
-Redaction applies to the AI path only, because that is the only path that sends
-file content anywhere. `--scan-only` sends no content at all, so nothing needs
-masking. Verify the masking itself without a provider:
+See [Data flow and privacy](./privacy) for the controls, including
+`TRIVY_DISABLE_TELEMETRY=true` to disable Trivy telemetry. To inspect how
+DockSec masks recognized secret patterns without calling a provider:
 
 ```bash
 python3 -c "
@@ -175,9 +175,6 @@ the count:
 ```text
 info  Masked 1 secret-looking value(s) before AI analysis (--no-redact to disable)
 ```
-
-There is no telemetry. DockSec makes no outbound call other than those listed
-above.
 
 ## What DockSec does not do
 

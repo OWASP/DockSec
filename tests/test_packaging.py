@@ -90,10 +90,11 @@ class TestExamplePinsFollowTheLatestRelease(unittest.TestCase):
         "website/docs/getting-started.md",
         "website/docusaurus.config.ts",
         "website/src/components/Integrate.tsx",
-        "docs/ci/gitlab.md",
-        "docs/ci/azure-pipelines.md",
-        "docs/ci/jenkins.md",
-        "docs/ci/pre-commit.md",
+        "website/docs/ci/github-actions.md",
+        "website/docs/ci/gitlab.md",
+        "website/docs/ci/azure-pipelines.md",
+        "website/docs/ci/jenkins.md",
+        "website/docs/ci/pre-commit.md",
     )
 
     def test_examples_pin_the_latest_release(self):

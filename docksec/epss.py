@@ -21,6 +21,7 @@ cached, ``--offline`` and ``--no-epss`` disable it, and any failure degrades
 silently to severity-only ranking rather than failing the scan.
 """
 
+import http.client
 import json
 import os
 import time
@@ -111,7 +112,7 @@ def _load_cache(cache_dir: str) -> Dict[str, Dict]:
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: not JSON, or not UTF-8
         return {}
     if not isinstance(data, dict):
         return {}
@@ -120,7 +121,12 @@ def _load_cache(cache_dir: str) -> Dict[str, Dict]:
     return {
         cve: entry
         for cve, entry in data.items()
-        if isinstance(entry, dict) and now - entry.get("fetched_at", 0) < CACHE_TTL_SECONDS
+        if isinstance(entry, dict)
+        and all(
+            isinstance(entry.get(key), (int, float))
+            for key in ("epss", "percentile", "fetched_at")
+        )
+        and now - entry["fetched_at"] < CACHE_TTL_SECONDS
     }
 
 
@@ -134,8 +140,10 @@ def _save_cache(cache_dir: str, cache: Dict[str, Dict]) -> None:
         logger.debug(f"Could not write EPSS cache: {exc}")
 
 
-def _fetch_batch(cve_ids: List[str]) -> Dict[str, Dict[str, float]]:
-    """Fetch one batch of scores. Returns {} on any failure.
+def _fetch_batch(cve_ids: List[str]) -> Optional[Dict[str, Dict[str, float]]]:
+    """Fetch one batch of scores.
+
+    Returns {} for a bad answer, and None when the service can't be reached.
 
     Only the CVE IDs are transmitted.
     """
@@ -150,15 +158,24 @@ def _fetch_batch(cve_ids: List[str]) -> Dict[str, Dict[str, float]]:
         )
         with urllib.request.urlopen(request, timeout=EPSS_TIMEOUT_SECONDS) as response:
             payload = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+    except urllib.error.HTTPError as exc:
         logger.debug(f"EPSS lookup failed: {exc}")
         return {}
+    except OSError as exc:  # includes URLError and TimeoutError
+        logger.debug(f"EPSS service not reachable: {exc}")
+        return None
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         logger.debug(f"EPSS response was not valid JSON: {exc}")
         return {}
+    except http.client.HTTPException as exc:  # such as a response that was cut off
+        logger.debug(f"EPSS response could not be read: {exc}")
+        return {}
 
+    records = payload.get("data") if isinstance(payload, dict) else None
     scores: Dict[str, Dict[str, float]] = {}
-    for record in (payload or {}).get("data") or []:
+    for record in records if isinstance(records, list) else []:
+        if not isinstance(record, dict):
+            continue
         cve = str(record.get("cve") or "").strip().upper()
         if not cve:
             continue
@@ -203,7 +220,10 @@ def fetch_scores(
 
     fetched: Dict[str, Dict[str, float]] = {}
     for start in range(0, len(missing), EPSS_BATCH_SIZE):
-        fetched.update(_fetch_batch(missing[start:start + EPSS_BATCH_SIZE]))
+        batch = _fetch_batch(missing[start:start + EPSS_BATCH_SIZE])
+        if batch is None:
+            break  # each further batch would wait for the full timeout
+        fetched.update(batch)
 
     if fetched and cache_dir:
         now = time.time()

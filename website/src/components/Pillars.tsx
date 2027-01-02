@@ -12,9 +12,9 @@ const PILLARS = [
     title: 'Triage, not detection',
     body:
       'DockSec does not compete with Trivy on finding CVEs - it uses Trivy to find them. ' +
-      'It ranks what it finds by EPSS exploitation likelihood, so the list you act on is ' +
-      'the short one.',
-    proof: 'node:18 → 2,200 findings → 9 to fix today',
+      'It combines severity with predicted exploitation likelihood from EPSS ' +
+      'to help prioritise findings.',
+    proof: 'node:18 → 3,218 CRITICAL and HIGH findings → 38 in Fix Now',
   },
   {
     icon: '⛓',

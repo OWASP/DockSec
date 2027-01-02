@@ -20,7 +20,7 @@ from pathlib import Path
 
 import anthropic
 
-MODEL = "claude-opus-5-5"
+MODEL = "claude-sonnet-5-5"
 MARKER = "<!-- docksec-triage -->"
 MAX_BODY_CHARS = 12000
 MAX_COMMENT_CHARS = 2000

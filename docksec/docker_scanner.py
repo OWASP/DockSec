@@ -2,37 +2,46 @@ import os
 import json
 import subprocess
 import hashlib
+import math
+from copy import deepcopy
 from typing import List, Tuple, Dict, Optional
 from datetime import datetime
-import sys
 import re
 from pathlib import Path
+from docksec import completeness as completeness_mod
 from docksec import output as ui  # aliased; a local var named `output` is used below
 from docksec.config import RESULTS_DIR
+from docksec.errors import CompromisedScannerError  # re-exported for callers of this module
 from docksec.enums import Severity
-from docksec.utils import print_section, get_custom_logger
+from docksec.utils import get_custom_logger
 from collections import defaultdict
 
 # Initialize logger
 logger = get_custom_logger(__name__)
 
 class ScanResultsCache:
-    """Simple cache for scan results to avoid re-scanning same images."""
+    """Isolate raw scans from per-run filtering, EPSS and service tags."""
     
     def _load_cache(self) -> Dict:
-        """Load cache from disk."""
-        if os.path.exists(self.cache_file):
-            try:
-                with open(self.cache_file, 'r') as f:
-                    return json.load(f)
-            except (json.JSONDecodeError, IOError):
-                return {}
-        return {}
+        """Load cache from disk, discarding anything that is not a cache record."""
+        if not os.path.exists(self.cache_file):
+            return {}
+        try:
+            with open(self.cache_file, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {
+            key: entry for key, entry in data.items()
+            if isinstance(entry, dict)
+        }
     
     def _save_cache(self) -> None:
         """Save cache to disk."""
         try:
-            with open(self.cache_file, 'w') as f:
+            with open(self.cache_file, 'w', encoding='utf-8') as f:
                 json.dump(self.cache, f, indent=2)
         except IOError as e:
             logger.warning(f"Failed to save cache: {e}")
@@ -47,6 +56,8 @@ class ScanResultsCache:
         self.cache = self._load_cache()
         try:
             self.ttl_hours = float(os.getenv("DOCKSEC_CACHE_TTL_HOURS", self.DEFAULT_TTL_HOURS))
+            if not math.isfinite(self.ttl_hours):
+                self.ttl_hours = self.DEFAULT_TTL_HOURS
         except ValueError:
             self.ttl_hours = self.DEFAULT_TTL_HOURS
 
@@ -75,13 +86,13 @@ class ScanResultsCache:
         """
         key = self.get_key(image_id, severity, extra)
         entry = self.cache.get(key)
-        if entry is None:
+        if not isinstance(entry, dict):
             return None
         if self._is_expired(entry):
             del self.cache[key]
             self._save_cache()
             return None
-        return entry
+        return deepcopy(entry)
 
     def set(self, image_id: str, results: Dict, severity: str = "CRITICAL,HIGH", extra: str = "") -> None:
         """Cache scan results for an image scanned at a given severity."""
@@ -90,7 +101,7 @@ class ScanResultsCache:
             "image": image_id,
             "severity": severity,
             "timestamp": datetime.now().isoformat(),
-            "results": results
+            "results": deepcopy(results)
         }
         self._save_cache()
     
@@ -101,6 +112,9 @@ class ScanResultsCache:
         keys_to_delete = []
         
         for key, entry in self.cache.items():
+            if not isinstance(entry, dict):
+                keys_to_delete.append(key)
+                continue
             try:
                 entry_time = datetime.fromisoformat(entry.get("timestamp", ""))
                 if entry_time < cutoff:
@@ -114,6 +128,88 @@ class ScanResultsCache:
         if keys_to_delete:
             self._save_cache()
             logger.info(f"Cleared {len(keys_to_delete)} old cache entries")
+
+
+# Trivy releases whose published artifacts were compromised in March 2026
+# (GHSA-69fq-xp46-6x23, CVE-2026-33634). A security scanner must not be the way an
+# attacker gets into a pipeline, so these are refused rather than run.
+COMPROMISED_TRIVY_VERSIONS = frozenset({"0.69.4", "0.69.5", "0.69.6"})
+
+
+# What the Docker CLI prints when it cannot reach the daemon. Docker 29 says
+# "failed to connect to the docker API", earlier versions "Cannot connect to the
+# Docker daemon". Compared in lower case.
+_DOCKER_NOT_REACHABLE = (
+    "permission denied",
+    "cannot connect to the docker daemon",
+    "failed to connect to the docker api",
+)
+
+
+# The version token, suffix included, so a release candidate is judged as the
+# release candidate it is: 0.70.0-rc.1 must not be read as the stable 0.70.0.
+_VERSION_TOKEN = r"(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?)"
+# An unindented Version: line is Trivy's own; an indented one can belong to a
+# database or bundle section that prints a semver too, so it is only a fallback.
+_VERSION_LINE = r"version:?\s*v?" + _VERSION_TOKEN
+_TOP_VERSION = re.compile(r"^" + _VERSION_LINE, re.MULTILINE | re.IGNORECASE)
+_INDENTED_VERSION = re.compile(r"^\s+" + _VERSION_LINE, re.MULTILINE | re.IGNORECASE)
+# Some builds answer with their own name and the release, as "trivy 0.69.5".
+_BARE_VERSION = re.compile(r"^\s*trivy\s+v?" + _VERSION_TOKEN + r"\s*$", re.MULTILINE)
+
+
+def _numeric_core(version: str) -> str:
+    """The ``X.Y.Z`` of a version token, without a prerelease or build suffix.
+
+    The compromised releases are judged on the core: an artifact published as
+    ``0.69.5+build1`` or ``0.69.5-rc1`` comes from the compromised 0.69.5 line,
+    so matching the whole token would let it through.
+    """
+    return re.split(r"[-+]", version, maxsplit=1)[0]
+
+
+def trivy_version(version_output: str) -> Optional[str]:
+    """The full version token in Trivy's output, suffix included, if there is one.
+
+    Tolerant on purpose: indentation, a ``v`` prefix, a wrapper line before it and
+    CRLF all still read, because an unreadable version is refused and that blocks a
+    build. Exact on purpose too: an unindented ``Version:`` line wins over an
+    indented one, so a database or bundle section that prints its own semver cannot
+    be mistaken for the scanner's, and the whole token is returned, so 0.69.40 is
+    not read as 0.69.4.
+    """
+    text = version_output.replace("\r\n", "\n").replace("\r", "\n")
+    for pattern in (_TOP_VERSION, _INDENTED_VERSION, _BARE_VERSION):
+        match = pattern.search(text)
+        if match:
+            return match.group(1)
+    return None
+
+
+def refuse_compromised_release(tool: str, version_output: str) -> None:
+    """Raise unless ``tool``'s release is one this project will run.
+
+    Only Trivy publishes compromised releases so far. A Trivy whose version
+    cannot be read is treated as unsafe: this check exists to stop a bad binary
+    from running, so an unknown one fails closed rather than open.
+    """
+    if tool != "trivy":
+        return
+    version = trivy_version(version_output)
+    if version is None:
+        raise CompromisedScannerError(
+            "Could not determine the Trivy version from `trivy --version`, so "
+            "DockSec will not run it. Install a released Trivy binary and scan "
+            "again."
+        )
+    core = _numeric_core(version)
+    if core in COMPROMISED_TRIVY_VERSIONS:
+        raise CompromisedScannerError(
+            f"trivy {version} (release {core}) is one of the releases that was compromised "
+            f"(GHSA-69fq-xp46-6x23). DockSec refuses to run it: install a "
+            f"release outside 0.69.4-0.69.6 and scan again."
+        )
+
 
 class DockerSecurityScanner:
     @staticmethod
@@ -237,13 +333,13 @@ class DockerSecurityScanner:
         
         # Print compact single-line summary
         total = sum(severity_counts.values())
-        severity_order = [Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW]
+        severity_order = list(Severity)
         summary_parts = []
         
         for severity in severity_order:
             count = severity_counts.get(severity, 0)
             if count > 0:
-                summary_parts.append(f"{severity}: {count}")
+                summary_parts.append(f"{severity.value}: {count}")
         
         ui.detail(f"  Vulnerabilities: {' | '.join(summary_parts)} | Total: {total}")
         
@@ -292,6 +388,9 @@ class DockerSecurityScanner:
         # image scan calls and SBOM generation below.
         self.offline = offline
         self.analysis_score = None  # Initialize to avoid AttributeError when accessed before calculation
+        # None = unknown until a Trivy JSON report is parsed; reset on
+        # every scan_image_json call so scans never inherit stale state.
+        self._os_package_inventory = None
         
         # Scoring is deterministic. It used to ask a model to "Score Docker
         # security 1-100" from a count summary, which meant two runs over
@@ -306,7 +405,6 @@ class DockerSecurityScanner:
             os.makedirs(self.RESULTS_DIR, exist_ok=True)
         except Exception as e:
             logger.error(f"Failed to create results directory {self.RESULTS_DIR}: {e}")
-            # Fallback is handled in config.py, but this is a safety check
         
         # Initialize output mode for console display
         self.compact_output = os.getenv("DOCKSEC_COMPACT_OUTPUT", "false").lower() == "true"
@@ -348,9 +446,9 @@ class DockerSecurityScanner:
                     shell=False  # Explicitly disable shell for security
                 )
             except subprocess.CalledProcessError as e:
-                # Check if the error is due to permission issues
+                # A daemon that cannot be reached says nothing about the image.
                 error_output = e.stderr.lower() if e.stderr else ""
-                if "permission denied" in error_output or "cannot connect to the docker daemon" in error_output:
+                if any(message in error_output for message in _DOCKER_NOT_REACHABLE):
                     raise ValueError(
                         f"Unable to access Docker. This may require elevated permissions.\n"
                         f"Possible solutions:\n"
@@ -422,6 +520,12 @@ class DockerSecurityScanner:
         except OSError:
             return f"unreadable:{self.dockerfile_path}"
 
+    def _cache_extra(self, extra: str = "") -> str:
+        """Add the scan mode to a cache key. An --offline scan can use an old
+        Trivy database, so an online scan must not reuse its results."""
+        mode = "offline" if getattr(self, 'offline', False) else "online"
+        return f"{extra}|{mode}"
+
     def run_image_only_scan(self, severity: str = "CRITICAL,HIGH") -> Dict:
         """
         Run image-only security scan without Dockerfile analysis.
@@ -437,8 +541,9 @@ class DockerSecurityScanner:
 
         # Check cache first (keyed by image digest so rebuilt tags miss)
         cache_id = self._cache_image_id() if self.use_cache else None
+        cache_extra = self._cache_extra()
         if self.use_cache:
-            cached = self.cache.get(cache_id, severity)
+            cached = self.cache.get(cache_id, severity, extra=cache_extra)
             if cached:
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
                 ui.detail("Tip: use --no-cache (or DOCKSEC_USE_CACHE=false) to bypass the cache")
@@ -472,13 +577,23 @@ class DockerSecurityScanner:
         json_success, json_data = self.scan_image_json(severity)
         if json_success:
             results['json_data'] = json_data
+        else:
+            # Findings only come from this run, so without it nothing was checked.
+            results['image_scan']['success'] = False
+        # Recorded even when the JSON pass failed after parsing the
+        # report, so a confirmed flag is never lost on this path.
+        results['image_scan']['os_package_inventory'] = getattr(
+            self, '_os_package_inventory', None
+        )
 
-        # Cache results
-        if self.use_cache:
-            self.cache.set(cache_id, results, severity)
+        # Cache results, but never a failed scan: the next run has to try again.
+        if self.use_cache and results['image_scan']['success']:
+            self.cache.set(cache_id, results, severity, extra=cache_extra)
 
         # Print final summary
-        if not json_data:
+        if not results['image_scan']['success']:
+            ui.warn(f"Image scan failed for {self.image_name}; vulnerabilities may be missing.")
+        elif not json_data:
             ui.success(f"Image scan completed for {self.image_name} (no vulnerabilities found).")
         else:
             severity_counts = defaultdict(int)
@@ -519,15 +634,24 @@ class DockerSecurityScanner:
         
         for tool in self.required_tools:
             try:
-                subprocess.run(
+                completed = subprocess.run(
                     [tool, '--version'],
                     capture_output=True,
+                    text=True,
                     check=True,
                     timeout=10,
                     shell=False
                 )
             except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
+                # A binary that is absent, or that cannot answer for itself, is
+                # the tool check's problem; refuse_compromised_release only
+                # judges a version it can actually read.
                 missing_tools.append(tool)
+                continue
+
+            refuse_compromised_release(
+                tool, (completed.stdout or '') + (completed.stderr or '')
+            )
         
         return missing_tools
     
@@ -544,80 +668,20 @@ class DockerSecurityScanner:
                 "Trivy is required for vulnerability scanning. Install it:\n"
                 "  - Linux/Mac: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin\n"
                 "  - Windows: See https://aquasecurity.github.io/trivy/latest/getting-started/installation/\n"
-                "  - Or run: python setup_external_tools.py"
+                "  - Or run: python -m docksec.setup_external_tools"
             ),
             'hadolint': (
                 "Hadolint is required for Dockerfile linting. Install it:\n"
-                "  - Linux: curl -L -o hadolint https://github.com/hadolint/hadolint/releases/latest/download/hadolint-Linux-x86_64 && chmod +x hadolint && sudo mv hadolint /usr/local/bin/\n"
+                "  - Linux: download hadolint-Linux-x86_64 (x86_64) or hadolint-Linux-arm64 (arm64)\n"
+                "    from https://github.com/hadolint/hadolint/releases and check it against\n"
+                "    the release's checksums.sha256 before putting it on PATH\n"
                 "  - macOS: brew install hadolint\n"
                 "  - Windows: See https://github.com/hadolint/hadolint#install\n"
-                "  - Or run: python setup_external_tools.py"
+                "  - Or run: python -m docksec.setup_external_tools"
             )
         }
         return instructions.get(tool, f"Please install {tool} from its official documentation.")
 
-    def scan_dockerfile(self) -> Tuple[bool, Optional[str]]:
-        """
-        Scan Dockerfile using Hadolint.
-        
-        Returns:
-            Tuple containing:
-                - bool: True if no issues found, False otherwise
-                - Optional[str]: Output from the scan or None if successful
-        """
-        logger.info(f"Starting Dockerfile scan with Hadolint: {self.dockerfile_path}")
-        try:
-            result = subprocess.run(
-                ['hadolint', self.dockerfile_path],
-                capture_output=True,
-                text=True,
-                timeout=300,
-                shell=False
-            )
-            
-            if result.returncode != 0:
-                output = result.stdout if result.stdout else result.stderr
-                logger.warning(f"Hadolint found issues in {self.dockerfile_path}")
-                ui.warn("Dockerfile linting issues found:")
-                ui.detail(output)
-                ui.detail("Tip: ignore a rule with 'hadolint --ignore DL3000 <Dockerfile>'")
-                return False, output
-            else:
-                logger.info("No Dockerfile linting issues found.")
-                ui.success("No Dockerfile linting issues found.")
-                return True, None
-                
-        except subprocess.CalledProcessError as e:
-            error_msg = f"Hadolint execution failed: {e}"
-            logger.error(error_msg, exc_info=True)
-            ui.error(error_msg)
-            ui.detail("Troubleshooting steps:")
-            ui.detail("  1. Verify Hadolint is installed: hadolint --version")
-            ui.detail("  2. Check file permissions on the Dockerfile")
-            ui.detail("  3. Ensure Dockerfile syntax is valid")
-            return False, str(e)
-        except subprocess.TimeoutExpired:
-            error_msg = "Hadolint scan timed out after 300 seconds"
-            logger.error(f"{error_msg} for {self.dockerfile_path}")
-            ui.error(error_msg)
-            ui.detail("Troubleshooting steps:")
-            ui.detail("  1. The Dockerfile may be extremely large")
-            ui.detail("  2. Try splitting into smaller Dockerfiles")
-            ui.detail("  3. Check for infinite loops or circular dependencies")
-            return False, "Scan timeout"
-        except FileNotFoundError:
-            error_msg = "Hadolint not found in PATH"
-            logger.error(error_msg)
-            ui.error(error_msg)
-            ui.detail("Installation instructions:")
-            ui.detail(self._get_tool_installation_instructions('hadolint'))
-            return False, error_msg
-        except Exception as e:
-            error_msg = f"Unexpected error during Hadolint scan: {e}"
-            logger.error(error_msg, exc_info=True)
-            ui.error(error_msg)
-            return False, str(e)
-    
     def _filter_scan_results(self, scan_results: Dict) -> List[Dict]:
         """
         Filter Trivy scan results to extract specific vulnerability data.
@@ -630,10 +694,10 @@ class DockerSecurityScanner:
         """
         filtered_vulnerabilities = []
         
-        for result in scan_results.get("Results", []):
+        for result in scan_results.get("Results") or []:
             target = result.get("Target", "")
             
-            for vulnerability in result.get('Vulnerabilities', []):
+            for vulnerability in result.get('Vulnerabilities') or []:
                 description = vulnerability.get("Description", "")
                 if description and len(description) > 150:
                     description = description[:150] + "..."
@@ -648,7 +712,7 @@ class DockerSecurityScanner:
                     "Title": vulnerability.get("Title"),
                     "Description": description,
                     "Status": vulnerability.get("Status"),
-                    "CVSS": vulnerability.get("CVSS", {}).get("nvd", {}).get("V3Score"),
+                    "CVSS": ((vulnerability.get("CVSS") or {}).get("nvd") or {}).get("V3Score"),
                     "PrimaryURL": vulnerability.get("PrimaryURL")
                 }
                 
@@ -672,6 +736,10 @@ class DockerSecurityScanner:
         
         # Validate severity input
         severity = self._validate_severity(severity)
+        # Unknown until this scan's report is parsed. Resetting here keeps
+        # an early return or failure from leaking a previous scan's value
+        # into this scan's results.
+        self._os_package_inventory = None
         logger.info(f"Starting Trivy JSON scan for image: {self.image_name}")
         
         try:
@@ -716,14 +784,26 @@ class DockerSecurityScanner:
                 
                 progress.update(scan_task, completed=True)
             
-            if result.stderr and 'error' in result.stderr.lower() and not result.stdout:
-                ui.error(f"Trivy scan failed: {result.stderr[:200]}")
+            stderr = result.stderr or ""
+            if not result.stdout and (result.returncode != 0 or 'error' in stderr.lower()):
+                ui.error(f"Trivy scan failed: {stderr[:200] or f'exit code {result.returncode}'}")
                 return False, None
             
             if not result.stdout:
+                # No report to evaluate: inventory stays explicitly
+                # unknown (None). Completeness only reports a
+                # confirmed absence, so this alone does not mark an
+                # otherwise clean scan incomplete.
+                self._os_package_inventory = None
                 return True, []
 
             response = json.loads(result.stdout)
+            # Recorded for the completeness record: a distroless/scratch
+            # image can scan "clean" simply because Trivy found no OS
+            # package inventory to check.
+            self._os_package_inventory = completeness_mod.has_os_package_inventory(
+                response
+            )
             filtered_results = self._filter_scan_results(response)
             
             # Print compact summary
@@ -848,9 +928,9 @@ class DockerSecurityScanner:
 
         return result_dict
 
-    def generate_sbom(self) -> Optional[str]:
+    def generate_sbom(self, sbom_format: str = "cyclonedx") -> Optional[str]:
         """
-        Generate a CycloneDX SBOM for the image using Trivy's native exporter.
+        Generate an SBOM for the image using Trivy's native exporter.
 
         Trivy produces a spec-compliant CycloneDX 1.x document that lists every
         package component in the image plus any known vulnerabilities, which is
@@ -859,14 +939,20 @@ class DockerSecurityScanner:
         findings) keeps DockSec's SBOM faithful to the full package inventory,
         not just the severity-filtered vulnerability subset.
 
+        Args:
+            sbom_format: "cyclonedx" (default) or "spdx".
+
         Returns:
-            The raw CycloneDX JSON string, or None if generation failed. The
+            The raw SBOM JSON string, or None if generation failed. The
             caller (ReportGenerator) owns writing it to a file.
         """
         if not self.image_name:
             return None
 
-        cmd = ['trivy', 'image', '--format', 'cyclonedx', '--no-progress',
+        # Trivy's plain "spdx" format is the tag-value text form, so ask for
+        # the JSON form by its own name.
+        trivy_format = 'spdx-json' if sbom_format == 'spdx' else 'cyclonedx'
+        cmd = ['trivy', 'image', '--format', trivy_format, '--no-progress',
                '--skip-version-check', '--quiet']
         if getattr(self, 'offline', False):
             cmd += ['--offline-scan', '--skip-db-update']
@@ -900,7 +986,7 @@ class DockerSecurityScanner:
             ui.error(f"SBOM generation failed: {e}")
             return None
 
-    def run_full_scan(self, severity: str = "CRITICAL,HIGH") -> Dict:
+    def run_full_scan(self, severity: str = "CRITICAL,HIGH", ignored_dockerfile_ids=None) -> Dict:
         """
         Run all security scans and return results.
         
@@ -921,6 +1007,9 @@ class DockerSecurityScanner:
         if self.image_name and self.use_cache:
             cache_id = self._cache_image_id()
             dockerfile_fp = self._dockerfile_fingerprint()
+            if ignored_dockerfile_ids:
+                dockerfile_fp = f"{dockerfile_fp or ''}:ignored={','.join(sorted(ignored_dockerfile_ids))}"
+            dockerfile_fp = self._cache_extra(dockerfile_fp)
             cached = self.cache.get(cache_id, severity, extra=dockerfile_fp)
             if cached:
                 ui.info(f"Using cached scan results for {self.image_name} (scanned at {cached.get('timestamp', 'N/A')})")
@@ -952,7 +1041,9 @@ class DockerSecurityScanner:
             from docksec import findings as findings_mod
 
             dockerfile_findings, dockerfile_errors = findings_mod.scan_dockerfile_findings(
-                self.dockerfile_path, offline=getattr(self, 'offline', False)
+                self.dockerfile_path,
+                offline=getattr(self, 'offline', False),
+                ignored_ids=ignored_dockerfile_ids,
             )
             findings_mod.report(dockerfile_findings, dockerfile_errors)
 
@@ -987,9 +1078,18 @@ class DockerSecurityScanner:
             json_success, json_data = self.scan_image_json(severity)
             if json_success:
                 results['json_data'].extend(json_data)
+            else:
+                results['image_scan']['success'] = False
+                scan_status = False
+            # Recorded even when the JSON pass failed after parsing
+            # the report, so a confirmed flag is never lost.
+            results['image_scan']['os_package_inventory'] = getattr(
+                self, '_os_package_inventory', None
+            )
 
-            # Cache results
-            if self.use_cache:
+            # Cache results, but never a failed scan: the next run has to try again.
+            if (self.use_cache and results['image_scan']['success']
+                    and not results.get('dockerfile_scan_errors')):
                 self.cache.set(cache_id, results, severity, extra=dockerfile_fp)
 
         # Print final summary
@@ -1028,7 +1128,7 @@ class DockerSecurityScanner:
 
         return report_paths
     
-    def _calculate_local_score(self, results: Dict) -> float:
+    def _calculate_local_score(self, results: Dict) -> Optional[float]:
         """
         Calculate a security score locally without any LLM call.
         Used when scan_only=True. Mirrors the weighted logic in SecurityScoreCalculator.
@@ -1042,7 +1142,7 @@ class DockerSecurityScanner:
         # (docksec.output.score); this method only computes the value.
         return breakdown['overall']
 
-    def get_security_score(self, results: Dict) -> float:
+    def get_security_score(self, results: Dict) -> Optional[float]:
         """
         Calculate the security score from scan results.
 
@@ -1054,52 +1154,6 @@ class DockerSecurityScanner:
             results: The scan results to calculate the score from
 
         Returns:
-            The calculated security score
+            The calculated security score, or None when nothing was checked
         """
         return self._calculate_local_score(results)
-
-
-def main():
-    """Main function to run the security scanner."""
-    if len(sys.argv) < 3:
-        print("Usage: python docker_scanner.py <dockerfile_path> <image_name> [severity] [output_file]")
-        print("Example: python docker_scanner.py ./Dockerfile myapp:latest CRITICAL,HIGH results.json")
-        sys.exit(1)
-
-    dockerfile_path = sys.argv[1]
-    image_name = sys.argv[2]
-    severity = sys.argv[3] if len(sys.argv) > 3 else "CRITICAL,HIGH"
-    # output_file = sys.argv[4] if len(sys.argv) > 4 else "results/scan_results.json"
-    
-    try:
-        # Initialize scanner with verification
-        scanner = DockerSecurityScanner(dockerfile_path, image_name)
-        
-        # Run full scan
-        results = scanner.run_full_scan(severity)
-        
-        # Calculate security score
-        score = scanner.get_security_score(results)
-        print_section("Security Score", [f"Score: {score}"], "yellow")
-
-        # Save results to file
-        scanner.generate_all_reports(results)
-
-        print("\n=== Doing Advanced Scan ===")
-        
-        # Run advanced scan
-        scanner.advanced_scan()
-
-        print("\n=== Finished Scanning ===")
-        # Exit with appropriate code
-        if results['dockerfile_scan']['success'] and results['image_scan']['success']:
-            sys.exit(0)
-        else:
-            sys.exit(1)
-            
-    except ValueError as e:
-        print(f"Error: {e}")
-        sys.exit(1)
-
-if __name__ == "__main__":
-    main()

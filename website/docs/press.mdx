@@ -8,15 +8,8 @@ import PressList from '@site/src/components/PressList';
 
 # Press and talks
 
-**35 articles** across 30+ outlets in five languages, **6 conference talks**
-including OWASP Global AppSec USA and EU, **4 podcasts and videos**, and a
-**5-part deep-dive series**.
-
-Independent coverage includes Help Net Security (four features), SecurityWeek,
-SC World, ReversingLabs and Cloud Native Now.
-
-Everything listed here links to a public source. We do not list coverage we
-cannot point you at, and we do not paraphrase anyone into quotation marks.
+Browse independent coverage, podcasts, videos, and conference talks featuring
+OWASP DockSec. Each card opens the original source.
 
 <PressList />
 
@@ -25,11 +18,12 @@ cannot point you at, and we do not paraphrase anyone into quotation marks.
 The material most people want:
 
 - **The pitch in one line** - DockSec tells you which container findings
-  actually matter and what to do about them, running entirely on your own
-  infrastructure.
-- **A reproducible demo** - `docksec -i node:18 --image-only --scan-only`
-  produces 2,200 findings and ranks 9 as `Fix Now`. The full write-up is in the
-  [node:18 case study](./case-studies/node-18).
+  actually matter and what to do about them. It can scan locally without
+  an AI API key.
+- **A reproducible demo** - `docksec -i node:18 --image-only`
+  reported 3,218 CRITICAL and HIGH findings and ranked 38 as `Fix Now` with
+  DockSec 2026.12.29.1 on 2026-12-29. The [node:18 case study](./case-studies/node-18) is a full
+  write-up of an earlier scan.
 - **What it does not do** - the [limitations page](./limitations) is
   deliberately blunt, and we would rather be quoted from it than have the gaps
   discovered later.

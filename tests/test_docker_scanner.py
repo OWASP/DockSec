@@ -1,6 +1,8 @@
 """Unit tests for DockerSecurityScanner class."""
+import importlib.util
 import unittest
 import os
+import subprocess
 import tempfile
 import json
 from unittest.mock import Mock, patch
@@ -9,6 +11,13 @@ from pathlib import Path
 # Import after mocking external dependencies
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from docksec.docker_scanner import (  # noqa: E402 - after the sys.path insert
+    DockerSecurityScanner,
+    refuse_compromised_release,
+    trivy_version,
+)
+from docksec.errors import CompromisedScannerError  # noqa: E402
 
 
 class TestDockerSecurityScanner(unittest.TestCase):
@@ -37,7 +46,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
     def test_init_with_valid_inputs(self, mock_subprocess):
         """Test initialization with valid inputs."""
         # Mock subprocess calls for tool checking and docker image inspect
-        mock_subprocess.return_value = Mock(returncode=0, stdout="", stderr="")
+        mock_subprocess.return_value = Mock(returncode=0, stdout="Version: 0.60.0", stderr="")
         
         dockerfile = self.create_test_dockerfile()
         
@@ -57,7 +66,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
     @patch('docksec.docker_scanner.subprocess.run')
     def test_init_dockerfile_only(self, mock_subprocess):
         """Test initialization with only a Dockerfile (no image)."""
-        mock_subprocess.return_value = Mock(returncode=0, stdout="", stderr="")
+        mock_subprocess.return_value = Mock(returncode=0, stdout="Version: 0.60.0", stderr="")
         
         dockerfile = self.create_test_dockerfile()
         from docksec.docker_scanner import DockerSecurityScanner
@@ -161,7 +170,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
         from docksec.docker_scanner import DockerSecurityScanner
         
         # Mock successful tool check
-        mock_subprocess.return_value = Mock(returncode=0, stdout="", stderr="")
+        mock_subprocess.return_value = Mock(returncode=0, stdout="Version: 0.60.0", stderr="")
         
         scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
         scanner.required_tools = ['docker', 'trivy']
@@ -183,6 +192,16 @@ class TestDockerSecurityScanner(unittest.TestCase):
         
         hadolint_instructions = scanner._get_tool_installation_instructions('hadolint')
         self.assertIn('Hadolint', hadolint_instructions)
+        
+        # The hint names the asset for an arm64 host too, not just x86_64.
+        self.assertIn("hadolint-Linux-arm64", hadolint_instructions)
+        
+        # Both hints name the installer path that exists: the module, not a
+        # script at the repository root.
+        for instructions in (trivy_instructions, hadolint_instructions):
+            self.assertIn("python -m docksec.setup_external_tools", instructions)
+            self.assertNotIn("python setup_external_tools.py", instructions)
+        self.assertIsNotNone(importlib.util.find_spec("docksec.setup_external_tools"))
         
         # Test unknown tool
         unknown_instructions = scanner._get_tool_installation_instructions('unknown')
@@ -222,6 +241,14 @@ class TestDockerSecurityScanner(unittest.TestCase):
         mock_ui.detail.assert_called()
         combined_output = ' '.join(str(call) for call in mock_ui.detail.call_args_list)
         self.assertIn('CRITICAL', combined_output)
+
+    @patch('docksec.docker_scanner.ui')
+    def test_compact_summary_names_unrated_findings(self, mock_ui):
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner._print_compact_vulnerability_summary([{'Severity': 'HIGH'}, {'Severity': 'UNKNOWN'}])
+        mock_ui.detail.assert_any_call("  Vulnerabilities: HIGH: 1 | UNKNOWN: 1 | Total: 2")
 
     def test_scan_results_cache_initialization(self):
         """Test ScanResultsCache initialization."""
@@ -320,6 +347,29 @@ class TestDockerSecurityScanner(unittest.TestCase):
         finally:
             shutil.rmtree(temp_dir)
 
+    def test_scan_results_cache_non_finite_ttl_uses_default(self):
+        """Non-finite TTL values must not crash cache lookups."""
+        from docksec.docker_scanner import ScanResultsCache
+        import tempfile
+        import os
+
+        original = os.environ.get("DOCKSEC_CACHE_TTL_HOURS")
+        try:
+            for value in ("nan", "inf", "-inf"):
+                with self.subTest(ttl=value), tempfile.TemporaryDirectory() as folder:
+                    os.environ["DOCKSEC_CACHE_TTL_HOURS"] = value
+                    cache = ScanResultsCache(folder)
+
+                    self.assertEqual(cache.ttl_hours, cache.DEFAULT_TTL_HOURS)
+
+                    cache.set("sha256:test", {"json_data": []})
+                    self.assertIsNotNone(cache.get("sha256:test"))
+        finally:
+            if original is None:
+                os.environ.pop("DOCKSEC_CACHE_TTL_HOURS", None)
+            else:
+                os.environ["DOCKSEC_CACHE_TTL_HOURS"] = original
+
     def test_scan_results_cache_persistence(self):
         """Test ScanResultsCache persistence to disk."""
         from docksec.docker_scanner import ScanResultsCache
@@ -363,6 +413,62 @@ class TestDockerSecurityScanner(unittest.TestCase):
             self.assertEqual(cache.cache, {})
         finally:
             shutil.rmtree(temp_dir)
+
+    def test_scan_results_cache_ignores_valid_json_that_is_not_an_object(self):
+        """A cache file holding non-object JSON is treated as empty."""
+        from docksec.docker_scanner import ScanResultsCache
+
+        for content in ("[]", "null", "123", '"text"'):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as temp_dir:
+                cache_file = os.path.join(temp_dir, ".docksec_cache.json")
+                with open(cache_file, 'w', encoding='utf-8') as f:
+                    f.write(content)
+
+                cache = ScanResultsCache(temp_dir)
+                self.assertEqual(cache.cache, {})
+                self.assertIsNone(cache.get("test:latest"))
+                cache.set("test:latest", {"ok": True})
+
+                reloaded = ScanResultsCache(temp_dir)
+                self.assertEqual(reloaded.get("test:latest")["results"], {"ok": True})
+
+    def test_scan_results_cache_drops_non_object_entries(self):
+        """Only dict cache entries are kept when loading a cache file."""
+        from docksec.docker_scanner import ScanResultsCache
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            key = ScanResultsCache(temp_dir).get_key("img:1", "HIGH")
+            payload = {
+                key: {
+                    "image": "img:1",
+                    "severity": "HIGH",
+                    "timestamp": datetime.now().isoformat(),
+                    "results": {"ok": True},
+                },
+                "list-entry": [],
+                "string-entry": "not a cache record",
+            }
+            with open(os.path.join(temp_dir, ".docksec_cache.json"), "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+
+            cache = ScanResultsCache(temp_dir)
+            self.assertEqual(list(cache.cache), [key])
+            self.assertEqual(cache.get("img:1", "HIGH")["results"], {"ok": True})
+            cache.clear_old(days=-1)
+            self.assertEqual(cache.cache, {})
+
+    def test_scan_results_cache_get_ignores_non_object_entry(self):
+        """A malformed in-memory cache entry is treated as a miss and cleared."""
+        from docksec.docker_scanner import ScanResultsCache
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache = ScanResultsCache(temp_dir)
+            key = cache.get_key("img:1", "HIGH")
+            cache.cache[key] = ["not", "a", "dict"]
+            self.assertIsNone(cache.get("img:1", "HIGH"))
+            cache.clear_old()
+            self.assertEqual(cache.cache, {})
     
     def test_scan_results_cache_clear_old(self):
         """Test clearing old cache entries."""
@@ -400,7 +506,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
         identical inputs could disagree, which is indefensible for a number a CI
         gate and a compliance report both depend on.
         """
-        mock_subprocess.return_value = Mock(returncode=0, stdout="", stderr="")
+        mock_subprocess.return_value = Mock(returncode=0, stdout="Version: 0.60.0", stderr="")
         dockerfile = self.create_test_dockerfile()
 
         from docksec.docker_scanner import DockerSecurityScanner
@@ -410,7 +516,7 @@ class TestDockerSecurityScanner(unittest.TestCase):
 
     @patch('docksec.docker_scanner.subprocess.run')
     def test_identical_inputs_produce_identical_scores(self, mock_subprocess):
-        mock_subprocess.return_value = Mock(returncode=0, stdout="", stderr="")
+        mock_subprocess.return_value = Mock(returncode=0, stdout="Version: 0.60.0", stderr="")
         dockerfile = self.create_test_dockerfile()
 
         from docksec.docker_scanner import DockerSecurityScanner
@@ -445,6 +551,29 @@ class TestDockerSecurityScanner(unittest.TestCase):
         self.assertEqual(results[0]['VulnerabilityID'], "CVE-1")
 
     @patch('docksec.docker_scanner.subprocess.run')
+    def test_generate_sbom_requests_the_chosen_trivy_format(self, mock_run):
+        """The SBOM format decides the value after Trivy's --format flag."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_run.return_value = Mock(returncode=0, stdout="{}", stderr="")
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+
+        for call_args, trivy_format in [
+            ([], "cyclonedx"),  # no argument keeps the original behaviour
+            (["cyclonedx"], "cyclonedx"),
+            (["spdx"], "spdx-json"),
+        ]:
+            with self.subTest(call_args=call_args):
+                self.assertEqual(scanner.generate_sbom(*call_args), "{}")
+                self.assertEqual(
+                    mock_run.call_args.args[0],
+                    ["trivy", "image", "--format", trivy_format,
+                     "--no-progress", "--skip-version-check", "--quiet",
+                     "test:latest"],
+                )
+
+    @patch('docksec.docker_scanner.subprocess.run')
     def test_run_image_only_scan(self, mock_run):
         """Test image-only scan workflow."""
         from docksec.docker_scanner import DockerSecurityScanner
@@ -462,6 +591,112 @@ class TestDockerSecurityScanner(unittest.TestCase):
         results = scanner.run_image_only_scan()
         self.assertEqual(results['image_name'], "test:latest")
         self.assertTrue(results['image_scan']['success'])
+
+    @patch('docksec.findings.scan_dockerfile_findings', return_value=([], []))
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_failed_json_run_fails_the_image_scan(self, mock_run, _findings):
+        """The findings come from the JSON run, so its failure must not look clean."""
+        from docksec import completeness
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        failures = {
+            "exit code without output": Mock(returncode=1, stdout="", stderr=""),
+            "unreadable output": Mock(returncode=0, stdout='{"Results', stderr=""),
+            "timeout": subprocess.TimeoutExpired("trivy", 600),
+        }
+        for method in ("run_image_only_scan", "run_full_scan"):
+            for reason, json_run in failures.items():
+                with self.subTest(method=method, reason=reason), \
+                     tempfile.TemporaryDirectory() as folder:
+                    scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+                    scanner.image_name = "test:latest"
+                    scanner.dockerfile_path = None
+                    scanner.use_cache = True
+                    scanner.cache = ScanResultsCache(folder)
+                    scanner._cache_image_id = Mock(return_value="sha256:abc")
+                    mock_run.side_effect = [Mock(returncode=0, stdout="ok", stderr=""), json_run]
+
+                    results = getattr(scanner, method)()
+
+                    gaps = completeness.build(results).to_dict()
+                    self.assertTrue(gaps["has_detection_gap"])
+                    self.assertEqual(scanner.cache.cache, {})
+
+    @patch('docksec.findings.scan_dockerfile_findings')
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image', return_value=(True, "ok"))
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json', return_value=(True, []))
+    def test_failed_dockerfile_scanner_is_not_cached(self, _json, _image, mock_findings):
+        """The next run has to try again, or its findings stay missing for a day."""
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        finding = {"VulnerabilityID": "DL3008", "Severity": "MEDIUM",
+                   "Title": "Pin versions in apt get install", "PkgName": "dockerfile"}
+        mock_findings.side_effect = [([], ["Hadolint timed out"]), ([finding], [])]
+        with tempfile.TemporaryDirectory() as folder:
+            scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+            scanner.image_name = "test:latest"
+            scanner.dockerfile_path = "Dockerfile"
+            scanner.use_cache = True
+            scanner.cache = ScanResultsCache(folder)
+            scanner._cache_image_id = Mock(return_value="sha256:abc")
+
+            failed, complete, cached = (scanner.run_full_scan() for _ in range(3))
+
+        self.assertEqual(failed["dockerfile_scan_errors"], ["Hadolint timed out"])
+        self.assertEqual(complete["json_data"], [finding])
+        # A complete result with findings is still cached: the third run scans nothing.
+        self.assertEqual(cached["json_data"], [finding])
+        self.assertEqual(mock_findings.call_count, 2)
+
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image', return_value=(True, "ok"))
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json')
+    def test_online_scan_does_not_reuse_an_offline_result(self, mock_json, _image):
+        """An --offline scan can use an old Trivy database, so it can miss findings."""
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        finding = {"VulnerabilityID": "CVE-2026-0001", "Severity": "CRITICAL"}
+        for method in ("run_image_only_scan", "run_full_scan"):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+                scanner.image_name = "test:latest"
+                scanner.dockerfile_path = None
+                scanner.use_cache = True
+                scanner.cache = ScanResultsCache(folder)
+                scanner._cache_image_id = Mock(return_value="sha256:abc")
+                mock_json.reset_mock()
+                mock_json.side_effect = [(True, []), (True, [finding])]
+
+                found = []
+                for offline in (True, False, True, False):
+                    scanner.offline = offline
+                    found.append(getattr(scanner, method)()["json_data"])
+
+                self.assertEqual(found, [[], [finding], [], [finding]])
+                # Each mode still reuses its own result.
+                self.assertEqual(mock_json.call_count, 2)
+
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image', return_value=(True, "ok"))
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image_json')
+    def test_result_cached_without_a_scan_mode_is_not_reused(self, mock_json, _image):
+        """Such an entry may come from an --offline scan run before the upgrade."""
+        from docksec.docker_scanner import DockerSecurityScanner, ScanResultsCache
+
+        finding = {"VulnerabilityID": "CVE-2026-0001", "Severity": "CRITICAL"}
+        mock_json.return_value = (True, [finding])
+        old_keys = {"run_image_only_scan": "", "run_full_scan": "no-dockerfile"}
+        for method, old_extra in old_keys.items():
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+                scanner.image_name = "test:latest"
+                scanner.dockerfile_path = None
+                scanner.use_cache = True
+                scanner.cache = ScanResultsCache(folder)
+                scanner._cache_image_id = Mock(return_value="sha256:abc")
+                scanner.cache.set("sha256:abc", {"json_data": []}, "CRITICAL,HIGH", extra=old_extra)
+
+                results = getattr(scanner, method)()
+
+                self.assertEqual(results["json_data"], [finding])
 
     @patch('docksec.findings.scan_dockerfile_findings')
     @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
@@ -518,6 +753,113 @@ class TestDockerSecurityScanner(unittest.TestCase):
         ids = [v["VulnerabilityID"] for v in results["json_data"]]
         self.assertIn("DS002", ids)
         self.assertFalse(results['dockerfile_scan']['success'])
+
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_run_image_only_scan_records_os_package_inventory(self, mock_run):
+        """The inventory flag from the Trivy report must land in
+        results['image_scan'] on the image-only path."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        distroless = {
+            "Metadata": {},
+            "Results": [{"Target": "app/binary", "Class": "lang-pkgs"}],
+        }
+        mock_run.side_effect = [
+            Mock(returncode=0, stdout="Trivy output", stderr=""),  # scan_image
+            Mock(returncode=0, stdout=json.dumps(distroless), stderr=""),
+        ]
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = False
+
+        results = scanner.run_image_only_scan()
+        self.assertIs(results['image_scan']['os_package_inventory'], False)
+
+    @patch('docksec.findings.scan_dockerfile_findings')
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_run_full_scan_records_os_package_inventory(
+        self, mock_run, mock_image, mock_findings
+    ):
+        """The inventory flag must land in results['image_scan'] on the
+        full-scan path too (scan_image_json itself is not mocked here)."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_findings.return_value = ([], [])
+        mock_image.return_value = (True, "output")
+        slim = {
+            "Metadata": {"OS": {"Family": "debian"}},
+            "Results": [{"Target": "test (debian)", "Class": "os-pkgs"}],
+        }
+        mock_run.return_value = Mock(
+            returncode=0, stdout=json.dumps(slim), stderr=""
+        )
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = "Dockerfile"
+        scanner.use_cache = False
+
+        results = scanner.run_full_scan()
+        self.assertIs(results['image_scan']['os_package_inventory'], True)
+
+    @patch('docksec.docker_scanner.subprocess.run')
+    def test_empty_stdout_is_unknown_and_never_leaks_stale_flag(self, mock_run):
+        """Empty Trivy stdout is explicitly unknown (None), does not
+        mark a clean scan incomplete, and must not inherit a previous
+        scan's flag."""
+        from docksec import completeness as completeness_mod
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_run.side_effect = [
+            Mock(returncode=0, stdout="Trivy output", stderr=""),  # scan_image
+            Mock(returncode=0, stdout="", stderr=""),  # scan_image_json
+        ]
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = False
+        scanner._os_package_inventory = True  # stale value from a prior scan
+
+        results = scanner.run_image_only_scan()
+        self.assertIn('os_package_inventory', results['image_scan'])
+        self.assertIsNone(results['image_scan']['os_package_inventory'])
+
+        record = completeness_mod.build(results)
+        self.assertNotIn(
+            "NO_OS_PACKAGE_INVENTORY",
+            [gap["code"] for gap in record.gaps],
+        )
+        self.assertTrue(record.is_complete)
+
+    @patch(
+        'docksec.docker_scanner.DockerSecurityScanner.scan_image_json'
+    )
+    @patch('docksec.docker_scanner.DockerSecurityScanner.scan_image')
+    def test_image_only_scan_keeps_flag_when_json_pass_fails(
+        self, mock_image, mock_json
+    ):
+        """A confirmed inventory flag must survive a JSON pass that
+        fails after parsing the report, on the image-only path."""
+        from docksec.docker_scanner import DockerSecurityScanner
+
+        mock_image.return_value = (True, "output")
+
+        scanner = DockerSecurityScanner.__new__(DockerSecurityScanner)
+        scanner.image_name = "test:latest"
+        scanner.dockerfile_path = None
+        scanner.use_cache = False
+
+        def failing_json(severity="CRITICAL,HIGH"):
+            scanner._os_package_inventory = False
+            return False, None
+
+        mock_json.side_effect = failing_json
+        results = scanner.run_image_only_scan()
+        self.assertIs(results['image_scan']['os_package_inventory'], False)
 
     @patch('docksec.docker_scanner.subprocess.run')
     def test_advanced_scan_success(self, mock_run):
@@ -620,6 +962,164 @@ class TestDockerSecurityScanner(unittest.TestCase):
             self.assertEqual(score, 85.5)
 
 
+class TestCompromisedScannerRelease(unittest.TestCase):
+    """A compromised Trivy is refused, and only an exact version is refused."""
+
+    def test_the_version_line_is_parsed(self):
+        output = "Version: 0.69.5\nVulnerability DB:\n  Version: 2\n  UpdatedAt: 2026-03-01\n"
+        self.assertEqual(trivy_version(output), "0.69.5")
+
+    def test_a_release_that_merely_starts_with_a_compromised_number_is_allowed(self):
+        for output in ("Version: 0.69.40", "Version: 0.69.50", "Version: 0.69.41"):
+            self.assertEqual(trivy_version(output), output.split()[-1])
+            refuse_compromised_release("trivy", output)  # does not raise
+
+    def test_a_number_off_the_version_line_does_not_match(self):
+        # Neither number sits on an anchored Version: line, so neither is read
+        # as the release; with no release to read, the check fails closed.
+        for output in ("Vulnerability DB:\n  Version: 2\n  UpdatedAt: 2026-03-01",
+                       "Java DB: 0.69.4-bundled"):
+            self.assertIsNone(trivy_version(output))
+            with self.assertRaises(CompromisedScannerError):
+                refuse_compromised_release("trivy", output)
+    def test_indented_prefixed_and_bare_versions_are_read(self):
+        for output in ("  Version: 0.69.5\n", "trivy 0.69.5\n",
+                       "Version: 0.69.5\r\nVulnerability DB:\n  Version: 2\n",
+                       "WARN a warning line came first\nVersion: 0.69.5\n"):
+            self.assertEqual(trivy_version(output), "0.69.5")
+            with self.assertRaises(CompromisedScannerError):
+                refuse_compromised_release("trivy", output)
+
+    def test_a_bare_number_without_the_tool_name_fails_closed(self):
+        # A release token alone could be another component's version.
+        self.assertIsNone(trivy_version("0.69.5\n"))
+        with self.assertRaises(CompromisedScannerError):
+            refuse_compromised_release("trivy", "0.69.5\n")
+
+    def test_an_unindented_version_wins_over_a_database_section(self):
+        output = ("Checks Bundle: 2026-03-01\n  Version: 1.2.3\n"
+                  "Vulnerability DB:\n  Version: 2\nVersion: 0.69.5\n")
+        self.assertEqual(trivy_version(output), "0.69.5")
+        with self.assertRaises(CompromisedScannerError):
+            refuse_compromised_release("trivy", output)
+
+    def test_the_real_version_output_of_the_shipped_image_is_read(self):
+        # Verbatim, captured twice from the image DockSec publishes:
+        #   docker run --rm --entrypoint trivy ghcr.io/owasp/docksec:latest --version
+        #   → "Version: 0.74.0" (the same after `trivy fs --download-db-only`, so
+        #   --version prints no database section: this fixture is the whole answer).
+        fixtures = Path(__file__).parent / "fixtures"
+        output = (fixtures / "trivy_version_shipped_image.txt").read_text(encoding="utf-8")
+        self.assertEqual(output.splitlines()[0], "Version: 0.74.0")
+        self.assertEqual(trivy_version(output), "0.74.0")
+        refuse_compromised_release("trivy", output)  # does not raise
+
+    def test_a_database_section_does_not_supply_the_release(self):
+        # Not captured output: a tolerance case, because other Trivy subcommands
+        # and versions do print a database block, and its indented `Version: 2`
+        # must not be read as the scanner's release.
+        fixture = (Path(__file__).parent / "fixtures" /
+                   "trivy_version_db_section_synthetic.txt")
+        output = fixture.read_text(encoding="utf-8")
+        self.assertEqual(trivy_version(output), "0.74.0")
+        refuse_compromised_release("trivy", output)  # does not raise
+
+    def test_a_suffixed_compromised_release_is_still_refused(self):
+        # It came from the compromised release line, whatever the suffix says.
+        for output in ("Version: 0.69.5+build1\n", "Version: 0.69.5-rc1\n",
+                       "Version: 0.69.4+build.9\n"):
+            with self.assertRaises(CompromisedScannerError) as caught:
+                refuse_compromised_release("trivy", output)
+            self.assertIn(output.split()[-1], str(caught.exception))
+
+    def test_a_suffix_on_a_clean_release_is_allowed(self):
+        for output in ("Version: 0.70.0-rc.1\n", "Version: 0.70.0+build5\n"):
+            refuse_compromised_release("trivy", output)  # does not raise
+
+    def test_only_trivy_is_checked(self):
+        refuse_compromised_release("hadolint", "Haskell Dockerfile Linter 2.15.1")
+        self.assertIsNone(trivy_version("Haskell Dockerfile Linter 2.15.1"))
+
+    def test_a_compromised_trivy_is_refused_and_named(self):
+        with self.assertRaises(CompromisedScannerError) as caught:
+            refuse_compromised_release("trivy", "Version: 0.69.5\n")
+        message = str(caught.exception)
+        self.assertIn("0.69.5", message)
+        self.assertIn("GHSA-69fq-xp46-6x23", message)
+
+    def test_a_trivy_whose_version_cannot_be_read_fails_closed(self):
+        with self.assertRaises(CompromisedScannerError) as caught:
+            refuse_compromised_release("trivy", "trivy: something unexpected\n")
+        self.assertIn("Could not determine", str(caught.exception))
+
+    def test_a_newer_trivy_passes_the_refusal(self):
+        refuse_compromised_release("trivy", "Version: 0.69.40\n")
+
+    def test_a_missing_trivy_is_reported_as_missing_not_refused(self):
+        def run(command, **kwargs):
+            if command[0] == "trivy":
+                raise FileNotFoundError("trivy")
+            completed = Mock()
+            completed.stdout = "Version: 9.9.9"
+            completed.stderr = ""
+            return completed
+
+        with patch("docksec.docker_scanner.subprocess.run", side_effect=run):
+            with self.assertRaises(ValueError) as caught:
+                DockerSecurityScanner(None, "alpine:3.20")
+        self.assertIn("trivy", str(caught.exception))
+        self.assertNotIsInstance(caught.exception, CompromisedScannerError)
+
+    def test_the_probe_that_decides_is_the_one_check_tools_already_ran(self):
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command[0])
+            completed = Mock()
+            completed.stdout = "Version: 0.69.5" if command[0] == "trivy" else "Version: 9.9.9"
+            completed.stderr = ""
+            return completed
+
+        with patch("docksec.docker_scanner.subprocess.run", side_effect=run):
+            with self.assertRaises(CompromisedScannerError):
+                DockerSecurityScanner(None, "alpine:3.20")
+        self.assertEqual(calls.count("trivy"), 1, "one probe per tool, not two")
+
+
+class TestFilterScanResultsNullFields(unittest.TestCase):
+    """JSON null fields in Trivy output must not crash result filtering."""
+
+    def _scanner(self):
+        return object.__new__(DockerSecurityScanner)
+
+    def test_null_results_and_vulnerabilities(self):
+        scanner = self._scanner()
+        self.assertEqual(scanner._filter_scan_results({"Results": None}), [])
+        self.assertEqual(
+            scanner._filter_scan_results(
+                {"Results": [{"Target": "img", "Vulnerabilities": None}]}
+            ),
+            [],
+        )
+
+    def test_null_cvss_and_nvd(self):
+        scanner = self._scanner()
+        for cvss in (None, {"nvd": None}):
+            filtered = scanner._filter_scan_results(
+                {
+                    "Results": [
+                        {
+                            "Target": "img",
+                            "Vulnerabilities": [
+                                {"VulnerabilityID": "CVE-2024-0001", "CVSS": cvss}
+                            ],
+                        }
+                    ]
+                }
+            )
+            self.assertEqual(len(filtered), 1)
+            self.assertIsNone(filtered[0]["CVSS"])
+
+
 if __name__ == '__main__':
     unittest.main()
-

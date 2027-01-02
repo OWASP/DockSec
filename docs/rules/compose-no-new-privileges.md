@@ -62,4 +62,4 @@ ignores:
 ## References
 
 - Implementation: [`docksec/compose_scanner.py`](../../docksec/compose_scanner.py)
-- [All compose rules](README.md) · [Exploit chains](../exploit-chains.md)
+- [All compose rules](README.md) · [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)

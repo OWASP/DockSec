@@ -2,13 +2,11 @@
 
 ## Supported Versions
 
-We release patches for security vulnerabilities in the following versions:
+DockSec uses calendar versioning (YYYY.MM.DD).
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 0.0.19  | :white_check_mark: |
-| 0.0.18  | :white_check_mark: |
-| < 0.0.18| :x:                |
+Only the latest released version receives security fixes.
+Users running older versions should upgrade to the
+[latest release](https://github.com/OWASP/DockSec/releases/latest) to receive security updates.
 
 ## Reporting a Vulnerability
 
@@ -49,121 +47,52 @@ We will make every effort to respond to your report according to the following t
 - We will credit you in the security advisory (unless you prefer to remain anonymous)
 - We follow a coordinated disclosure process and will work with you on the timing of public disclosure
 
-## Security Best Practices for Users
+## Security model
 
-### API Key Security
+DockSec reads Dockerfiles, Compose files, container images, scanner output, and
+project configuration. Treat input content and tool responses as untrusted.
+Registry and scanner tools may make network requests. The optional provider
+analysis adds a separate boundary for redacted scan context. Reports, caches,
+and audit records can contain sensitive information, including package names,
+file paths, and deployment details. Restrict access and review them before sharing.
 
-DockSec supports multiple LLM providers (including OpenAI, Anthropic, Google, and Ollama). To keep your provider credentials secure:
+[Data flow and privacy](website/docs/privacy.md) documents what each component
+sends and the settings for limiting that traffic.
 
-1. **Never commit API keys** to version control
-   ```bash
-   # Use environment variables
-   export OPENAI_API_KEY="your-openai-key"
-   export ANTHROPIC_API_KEY="your-anthropic-key"
-   export GOOGLE_API_KEY="your-google-key"
-   export OLLAMA_API_KEY="your-ollama-key"
-   
-   # Or use a .env file (ensure it's in .gitignore)
-   cat <<EOF > .env
-   OPENAI_API_KEY=your-openai-key
-   ANTHROPIC_API_KEY=your-anthropic-key
-   GOOGLE_API_KEY=your-google-key
-   OLLAMA_API_KEY=your-ollama-key
-   EOF
-   ```
+## Engineering standards
 
-2. **Restrict API key permissions** in each provider dashboard
-3. **Rotate keys regularly**, especially if they may have been exposed
-4. **Monitor API usage** for unexpected activity
+1. **S1. Treat scanned content as data.** Scanner invocations use argument lists,
+   without shell evaluation. Keep scanner execution bounded and handle malformed
+   results as errors or coverage gaps. Dockerfile instructions, Compose commands,
+   and proposed fixes do not become commands for the scanner to run.
+2. **S2. Protect credentials and scan data.** Redact supported secret patterns
+   before provider requests unless the user explicitly disables redaction. Treat
+   redaction as a safeguard and document its limits. Keep credential values out of
+   diagnostics and test fixtures. Escape untrusted content for its output format
+   and keep generated artifacts local unless a workflow explicitly publishes them.
+3. **S3. Keep decisions deterministic.** Provider text can supply explanation.
+   Severity gates, scoring, and automated edits depend on the supported local
+   scan and rule pipeline. A detection gap must remain visible. Preserve the
+   strict incomplete-scan gate and keep incomplete runs from replacing baselines.
+4. **S4. Respect network settings.** DockSec adds no usage telemetry. Preserve
+   the restrictions of `--offline` for lookups, image pulls, and provider calls.
+   External scanners have their own settings. For example, the privacy guide
+   documents Trivy telemetry and the switch used to disable it. Verify effective
+   network isolation before making a zero-egress guarantee.
+5. **S5. Verify shipped tools and artifacts.** Use the versions and verification
+   mechanisms in [the scanner installer](docksec/setup_external_tools.py),
+   [the container build](Dockerfile), and [the release workflows](.github/workflows/).
+   Preserve published integrity checks and provenance when changing distribution.
+6. **S6. Separate untrusted CI code from privileged operations.** Use least
+   privilege and the existing [code owner review](.github/CODEOWNERS). Keep
+   fork-controlled inputs away from credentials and write access. Treat
+   artifacts consumed by privileged workflows as untrusted input.
+7. **S7. Require deliberate writes.** Keep edits opt-in, constrain their target,
+   preserve backups, and rescan where supported. Test changes with a harmless
+   build and startup check when they affect Dockerfile behavior.
 
-### Docker Image Scanning
-
-When scanning Docker images:
-
-1. **Scan images from trusted sources** only
-2. **Be cautious** when scanning images that may contain sensitive data
-3. **Review generated reports** before sharing them (they may contain sensitive information)
-4. **Use scan-only mode** in environments where AI/API access is restricted
-
-### CI/CD Integration
-
-When using DockSec in CI/CD pipelines:
-
-1. **Store API keys in CI/CD secrets**, not in code or logs
-2. **Limit access** to CI/CD jobs that use DockSec
-3. **Review logs** to ensure sensitive information isn't exposed
-4. **Use read-only tokens** where possible
-
-### Network Security
-
-DockSec makes network calls to:
-- OpenAI API (for AI analysis)
-- Docker registries (for image scanning)
-- GitHub (for updates)
-
-Ensure your network security policies allow these connections if needed.
-
-## Known Security Considerations
-
-### 1. AI Model Limitations
-
-- DockSec supports multiple LLM providers for AI analysis (including OpenAI when configured)
-- AI recommendations should be reviewed by security professionals
-- AI models can make mistakes or miss vulnerabilities
-- Always combine AI analysis with traditional scanning tools
-
-### 2. External Tool Dependencies
-
-DockSec relies on external tools:
-- **Trivy**: Community-maintained vulnerability database
-- **Hadolint**: Dockerfile linting rules
-- **Docker Scout**: Docker's security scanning
-
-Keep these tools updated to ensure you have the latest security checks.
-
-### 3. Data Privacy
-
-- Dockerfile contents are sent to OpenAI for AI analysis
-- Vulnerability scan results are processed locally
-- No data is stored or transmitted except to OpenAI (when using AI features)
-- Use `--scan-only` mode if you cannot send Dockerfiles to external services
-
-### 4. Report Security
-
-Generated reports may contain:
-- Vulnerability details
-- Package versions
-- Configuration information
-- File paths
-
-**Treat reports as sensitive data** and store them securely.
-
-## Security Features in DockSec
-
-### Input Validation
-
-- Path traversal protection
-- Image name validation
-- Command injection prevention
-- Safe file handling
-
-### Rate Limiting
-
-- Built-in rate limiting for API calls
-- Automatic retry with exponential backoff
-- Prevents accidental API abuse
-
-### Error Handling
-
-- Secure error messages (no sensitive data exposure)
-- Graceful degradation
-- Safe defaults
-
-## Vulnerability Disclosure History
-
-No security vulnerabilities have been reported or disclosed for DockSec as of January 2026.
-
-This section will be updated as needed.
+Use focused regression tests with synthetic inputs when changing a trust
+boundary. See [ARCHITECTURE.md](ARCHITECTURE.md) for where these rules apply.
 
 ## Security Testing
 
@@ -200,9 +129,3 @@ If you have questions about this security policy or DockSec's security in genera
 1. Review our documentation
 2. Check existing GitHub issues
 3. Contact us at advaitpa93@gmail.com
-
----
-
-**Note**: This security policy may be updated from time to time. Please check back regularly for the latest version.
-
-Last updated: January 9, 2026

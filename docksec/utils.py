@@ -44,7 +44,8 @@ except ImportError:
             "Install with: pip install pydantic langchain-core"
         )
 from colorama import init
-from rich.console import Console
+
+from docksec.console import DockSecConsole as Console
 
 def get_custom_logger(name: str = 'Docksec', user_facing: bool = False):
     logger = logging.getLogger(name)
@@ -106,7 +107,7 @@ def load_docker_file(docker_file_path: Optional[str] = None) -> Optional[str]:
     if not docker_file_path:
         docker_file_path = BASE_DIR + "/Dockerfile"
     try:
-        with open(docker_file_path, "r") as file:
+        with open(docker_file_path, "r", encoding="utf-8") as file:
             docker_file: str = file.read()
     except FileNotFoundError:
         logger.error(f"File not found at path: {docker_file_path}")
@@ -253,9 +254,6 @@ class CorrelatedAnalysis(BaseModel):
     _coerce_chains = field_validator("chains", mode="before")(_coerce_to_list)
 
 
-class ScoreResponse(BaseModel):
-    score: float = Field(description="Security score for the Dockerfile")
-
 def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 'ChatOllama']:
     """
     Get LLM instance with retry logic and rate limiting support.
@@ -266,7 +264,7 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
     failures and rate limiting.
     
     Supported providers:
-    - OpenAI (gpt-4o, gpt-4-turbo, gpt-3.5-turbo)
+    - OpenAI (gpt-6-luna, gpt-4-turbo, gpt-3.5-turbo)
     - Anthropic (claude-3-5-sonnet-20241022, claude-3-opus-20240229)
     - Google (gemini-3.8-flash, gemini-3.1-flash-lite)
     - Ollama (llama3.1, mistral, phi3, local models)
@@ -307,12 +305,17 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
             if not os.getenv("OPENAI_API_KEY"):
                 os.environ["OPENAI_API_KEY"] = api_key
 
-            llm = ChatOpenAI(
-                model=model,
-                temperature=temperature,
-                request_timeout=timeout,
-                max_retries=max_retries
-            )
+            llm_kwargs = {
+                "model": model,
+                "request_timeout": timeout,
+                "max_retries": max_retries
+            }
+            # Newer OpenAI models reject any temperature except their default
+            # with a 400. Only send it to the old generations that accept it.
+            if model.startswith(("gpt-3.5", "gpt-4")):
+                llm_kwargs["temperature"] = temperature
+
+            llm = ChatOpenAI(**llm_kwargs)
             logger.info("OpenAI LLM initialized successfully")
             return llm
 
@@ -354,7 +357,8 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
             llm_kwargs = {
                 "model": model,
                 "timeout": timeout,
-                "max_retries": max_retries
+                # This client counts total attempts, the setting counts retries.
+                "max_retries": max_retries + 1
             }
             # temperature is deprecated on Gemini 3+ models. Allowlist the
             # older generations that support it instead of enumerating every
@@ -376,7 +380,7 @@ def get_llm() -> Union['ChatOpenAI', 'ChatAnthropic', 'ChatGoogleGenerativeAI', 
                 model=model,
                 temperature=temperature,
                 base_url=config.ollama_base_url,
-                timeout=timeout
+                client_kwargs={"timeout": timeout},
             )
             logger.info(f"Ollama LLM initialized successfully with base URL: {config.ollama_base_url}")
             return llm

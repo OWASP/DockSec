@@ -35,14 +35,14 @@ def _compare(name: str, actual: str) -> None:
     actual = actual.rstrip("\n") + "\n"
     if os.getenv("DOCKSEC_UPDATE_GOLDEN"):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(actual)
+        path.write_text(actual, encoding="utf-8")
         return
     if not path.exists():
         raise AssertionError(
             f"missing golden file {path}. Record it with "
             f"DOCKSEC_UPDATE_GOLDEN=1 pytest {__file__}"
         )
-    expected = path.read_text()
+    expected = path.read_text(encoding="utf-8")
     if expected != actual:
         raise AssertionError(
             f"{name} changed.\n\n--- expected\n{expected}\n--- actual\n{actual}\n"
@@ -63,6 +63,8 @@ FINDINGS = [
         "Description": "A DoS in OpenSSL.", "Status": "fixed", "CVSS": "7.5",
         "PrimaryURL": "https://example.invalid/CVE-2025-15467",
         "EPSS": 0.48211, "EPSSPercentile": 0.98805, "Priority": "fix_now",
+        "KEV": True, "KEVDateAdded": "2025-12-01",
+        "KEVDueDate": "2025-12-22", "KEVRansomware": False,
     },
     {
         "VulnerabilityID": "CVE-2026-31789", "Target": "db (postgres)",
@@ -111,14 +113,16 @@ class TestJsonPayloadGolden(unittest.TestCase):
 
     def test_json_payload(self):
         from docksec import epss as epss_mod
+        from docksec.report_generator import SCHEMA_VERSION
         from docksec.score_calculator import SCORE_VERSION
 
         payload = {
+            "schema_version": SCHEMA_VERSION,
             "scan_info": {
                 "image": _Scanner.image_name,
                 "dockerfile": "Dockerfile",
                 # Fixed, not the clock: the golden must not change per run.
-                "scan_time": "2026-01-01T00:00:00",
+                "scan_time": "2026-01-01 00:00:00",
                 "analysis_score": _Scanner.analysis_score,
                 "score_version": SCORE_VERSION,
                 "scan_mode": "compose",
@@ -185,7 +189,10 @@ class TestTerminalGolden(unittest.TestCase):
             output.section("Results")
             output.severity_table(counts)
             output.score(_Scanner.analysis_score)
-            output.priority_summary(epss_mod.counts_by_priority(FINDINGS))
+            output.priority_summary(
+                epss_mod.counts_by_priority(FINDINGS),
+                kev_count=sum(1 for f in FINDINGS if f.get("KEV")),
+            )
             output.fix_plan(build_plan(FINDINGS, dockerfile_path="Dockerfile"))
             output.coverage([
                 "Findings are matched against advisory data; exploitability and "

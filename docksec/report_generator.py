@@ -14,14 +14,17 @@ consistent data representation.
 
 import csv
 import json
+import math
 import os
+import posixpath
 import re
 import warnings
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
-from docksec import output
+from docksec import completeness, output
 from docksec.config import RESULTS_DIR, TEMPLATES_DIR
+from docksec.enums import Severity
 from docksec.score_calculator import SCORE_VERSION
 from docksec.utils import get_custom_logger
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -35,6 +38,16 @@ from fpdf import FPDF  # noqa: E402
 
 # Initialize logger
 logger = get_custom_logger(__name__)
+
+# Version of the JSON output shape, shared by the JSON report and `--json`.
+# Bumped only for a breaking change: a key removed or renamed, a type or meaning
+# changed, or a documented value set changed. A new optional key is not
+# breaking. Independent of SCORE_VERSION, which tracks how scores are computed.
+# Each version has its own file in docs/output-schema/. For a breaking change,
+# add the next one and leave the old one, so its URL keeps describing old output.
+#
+#   1: first versioned shape
+SCHEMA_VERSION = 1
 
 
 class ReportGenerator:
@@ -69,12 +82,12 @@ class ReportGenerator:
             
         logger.info(f"ReportGenerator initialized. Reports will be saved to: {self.results_dir}")
 
-    def set_analysis_score(self, score: float) -> None:
+    def set_analysis_score(self, score: Optional[float]) -> None:
         """
         Set the security analysis score for reports.
 
         Args:
-            score: Security score (0-100)
+            score: Security score (0-100), or None when nothing was checked
         """
         self.analysis_score = score
         logger.debug(f"Analysis score set to: {score}")
@@ -107,6 +120,7 @@ class ReportGenerator:
 
         json_results = results.get("json_data", [])
         report_data = {
+            "schema_version": SCHEMA_VERSION,
             "scan_info": {
                 "image": self.image_name,
                 "dockerfile": results.get("dockerfile_path", "N/A"),
@@ -121,6 +135,13 @@ class ReportGenerator:
             "severity_counts": self._count_by_severity(json_results),
         }
         
+        if results.get("completeness"):
+            report_data["scan_info"]["completeness"] = results["completeness"]
+
+        # Add signature checks if they were requested
+        if "image_signatures" in results:
+            report_data["image_signatures"] = results["image_signatures"]
+
         # Add AI findings if available
         if "ai_findings" in results:
             report_data["ai_analysis"] = results["ai_findings"]
@@ -158,6 +179,7 @@ class ReportGenerator:
 
         vulnerabilities = results.get("json_data", [])
         artifact_uri = self._sarif_artifact_uri(results)
+        base_dir, compose_prefix = self._sarif_compose_context(results)
 
         rules: Dict[str, Dict] = {}
         sarif_results = []
@@ -165,7 +187,17 @@ class ReportGenerator:
             rule_id = str(vuln.get("VulnerabilityID") or "UNKNOWN")
             if rule_id not in rules:
                 rules[rule_id] = self._sarif_rule(rule_id, vuln)
-            sarif_results.append(self._sarif_result(rule_id, vuln, artifact_uri))
+            else:
+                self._sarif_merge_rule(rules[rule_id], vuln)
+            sarif_results.append(
+                self._sarif_result(
+                    rule_id,
+                    vuln,
+                    artifact_uri,
+                    base_dir=base_dir,
+                    compose_prefix=compose_prefix,
+                )
+            )
 
         sarif_doc = {
             "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
@@ -184,6 +216,21 @@ class ReportGenerator:
                 }
             ],
         }
+
+        # Without this, a failed scan and a clean one are the same file.
+        gaps = self._detection_gaps(results)
+        if gaps:
+            sarif_doc["runs"][0]["invocations"] = [{
+                "executionSuccessful": False,
+                "toolExecutionNotifications": [
+                    {
+                        "descriptor": {"id": gap["code"]},
+                        "level": "error",
+                        "message": {"text": gap["message"]},
+                    }
+                    for gap in gaps
+                ],
+            }]
 
         try:
             with open(output_file, "w") as f:
@@ -258,14 +305,96 @@ class ReportGenerator:
             output.error(f"Failed to save SBOM: {e}")
             return ""
 
+    def generate_spdx_report(
+        self, sbom_json: str, tool_version: str = "unknown"
+    ) -> str:
+        """
+        Write an SPDX SBOM to disk.
+
+        Like generate_cyclonedx_report, the document comes from Trivy. SPDX has
+        no ``metadata.tools`` object; it credits tools as plain strings in
+        ``creationInfo.creators``, so DockSec is added there instead.
+
+        Args:
+            sbom_json: Raw SPDX JSON string from Trivy.
+            tool_version: DockSec version string to record as a creator.
+
+        Returns:
+            Path to the generated SBOM file, or empty string on failure.
+        """
+        output_file = self._get_safe_filename("spdx.json")
+        logger.info(f"Generating SPDX SBOM: {output_file}")
+
+        try:
+            sbom = json.loads(sbom_json)
+        except (json.JSONDecodeError, TypeError) as e:
+            logger.error(f"SBOM is not valid JSON: {e}")
+            output.error(f"Failed to parse SBOM: {e}")
+            return ""
+
+        try:
+            creators = sbom["creationInfo"]["creators"]
+            creators.append(f"Tool: DockSec-{tool_version}")
+        except Exception as e:  # stamping is best-effort, never fatal
+            logger.debug(f"Could not stamp DockSec into SPDX creators: {e}")
+
+        try:
+            with open(output_file, "w", encoding="utf-8") as f:
+                json.dump(sbom, f, indent=2)
+            logger.info("SPDX SBOM saved successfully")
+            return output_file
+        except Exception as e:
+            logger.error(f"Error saving SBOM: {e}", exc_info=True)
+            output.error(f"Failed to save SBOM: {e}")
+            return ""
+
+    @staticmethod
+    def _relpath_posix(target_path: str, base_dir: str) -> Optional[str]:
+        """Return ``target_path`` relative to ``base_dir`` in POSIX form, or None."""
+        try:
+            rel = os.path.relpath(os.path.abspath(target_path), os.path.abspath(base_dir))
+        except ValueError:
+            return None
+        return posixpath.normpath(rel.replace("\\", "/"))
+
+    @staticmethod
+    def _sarif_compose_context(results: Dict) -> Tuple[Optional[str], str]:
+        """Return ``(base_dir, compose_prefix)`` derived deterministically from ``dockerfile_path``.
+
+        ``base_dir`` is the absolute directory of the scanned file (used to turn
+        absolute service Dockerfile paths into relative ones). ``compose_prefix``
+        is the normalized relative POSIX directory of ``dockerfile_path`` when it
+        was given as a relative subdirectory path (for example ``deploy`` for
+        ``deploy/docker-compose.yml``), or ``""`` otherwise.
+        """
+        dockerfile_path = results.get("dockerfile_path")
+        if not dockerfile_path or str(dockerfile_path).startswith("N/A"):
+            return None, ""
+        raw = str(dockerfile_path).strip()
+        base_dir = os.path.dirname(os.path.abspath(raw))
+        is_windows_abs = bool(re.match(r"^[A-Za-z]:[/\\]", raw)) or raw.startswith("\\\\")
+        if is_windows_abs or raw.startswith("/") or os.path.isabs(raw):
+            return base_dir, ""
+        norm = posixpath.normpath(raw.replace("\\", "/"))
+        prefix = posixpath.dirname(norm)
+        if not prefix or prefix in (".", "..") or prefix.startswith("../") or ":" in prefix:
+            return base_dir, ""
+        return base_dir, prefix
+
     def _sarif_artifact_uri(self, results: Dict) -> str:
         """Resolve the file SARIF results should point at.
 
+        The path is relative to the working directory, normally the repository
+        root, so that ``services/api/Dockerfile`` is not taken for the
+        Dockerfile in the root. A file outside it is named without its folder.
         Falls back to the image name when there is no Dockerfile/compose file
         on disk (image-only scans), so results still have a valid location.
         """
         dockerfile_path = results.get("dockerfile_path")
         if dockerfile_path and not str(dockerfile_path).startswith("N/A"):
+            relative = self._relpath_posix(str(dockerfile_path), os.getcwd())
+            if relative and not relative.startswith("../"):
+                return relative
             return os.path.basename(str(dockerfile_path))
         return self.image_name or "docksec-scan"
 
@@ -296,9 +425,16 @@ class ReportGenerator:
     @staticmethod
     def _sarif_security_severity(vuln: Dict) -> str:
         """The numeric score GitHub ranks by, falling back to severity."""
-        cvss = str(vuln.get("CVSS") or "").strip()
-        if cvss:
-            return cvss
+        raw = vuln.get("CVSS")
+        if raw is not None and not isinstance(raw, bool):
+            cvss = str(raw).strip()
+            if cvss:
+                try:
+                    parsed = float(cvss)
+                except ValueError:
+                    parsed = None
+                if parsed is not None and math.isfinite(parsed) and 0.0 <= parsed <= 10.0:
+                    return cvss
         severity = str(vuln.get("Severity") or "").upper()
         return ReportGenerator._SEVERITY_SCORES.get(severity, "")
 
@@ -310,16 +446,41 @@ class ReportGenerator:
             "name": rule_id,
             "shortDescription": {"text": vuln.get("Title") or rule_id},
             "fullDescription": {"text": vuln.get("Description") or vuln.get("Title") or rule_id},
-            "defaultConfiguration": {"level": ReportGenerator._sarif_level(vuln.get("Severity"))},
-            "properties": {"security-severity": ReportGenerator._sarif_security_severity(vuln)},
         }
+        ReportGenerator._sarif_merge_rule(rule, vuln)
         primary_url = vuln.get("PrimaryURL")
         if primary_url:
             rule["helpUri"] = primary_url
         return rule
 
     @staticmethod
-    def _sarif_result(rule_id: str, vuln: Dict, artifact_uri: str) -> Dict:
+    def _sarif_merge_rule(rule: Dict, vuln: Dict) -> None:
+        """Keep the highest score and its level, and collect KEV tags."""
+        score = ReportGenerator._sarif_security_severity(vuln)
+        current_score = rule.get("properties", {}).get("security-severity")
+        if "defaultConfiguration" not in rule or (
+            score and (current_score is None or float(score) > float(current_score))
+        ):
+            rule["defaultConfiguration"] = {
+                "level": ReportGenerator._sarif_level(vuln.get("Severity")),
+            }
+            if score:
+                rule.setdefault("properties", {})["security-severity"] = score
+        if vuln.get("KEV"):
+            rule.setdefault("properties", {}).setdefault(
+                "tags", ["kev", "known-exploited"]
+            )
+        # Rules without a score or KEV tag still carry an empty properties object.
+        rule.setdefault("properties", {})
+
+    @staticmethod
+    def _sarif_result(
+        rule_id: str,
+        vuln: Dict,
+        artifact_uri: str,
+        base_dir: Optional[str] = None,
+        compose_prefix: str = "",
+    ) -> Dict:
         """Build one SARIF result for a finding."""
         pkg = vuln.get("PkgName")
         version = vuln.get("InstalledVersion")
@@ -327,10 +488,12 @@ class ReportGenerator:
         if pkg:
             message = f"{message} ({pkg}{'@' + version if version else ''})"
 
-        region = ReportGenerator._sarif_region(vuln.get("Target"), vuln.get("Line"))
+        resolved_uri, region = ReportGenerator._sarif_location(
+            vuln, artifact_uri, base_dir=base_dir, compose_prefix=compose_prefix
+        )
         location = {
             "physicalLocation": {
-                "artifactLocation": {"uri": artifact_uri},
+                "artifactLocation": {"uri": resolved_uri},
             }
         }
         if region:
@@ -356,10 +519,116 @@ class ReportGenerator:
         priority = vuln.get("Priority")
         if priority:
             properties["priority"] = priority
+        # KEV is confirmed exploitation, so it travels with the result as
+        # properties and a tag Code Scanning can filter on.
+        if vuln.get("KEV") is not None:
+            properties["kev"] = bool(vuln.get("KEV"))
+        if vuln.get("KEVDateAdded"):
+            properties["kevDateAdded"] = vuln["KEVDateAdded"]
+        if vuln.get("KEVDueDate"):
+            properties["kevDueDate"] = vuln["KEVDueDate"]
+        if vuln.get("KEV"):
+            properties["kevRansomware"] = bool(vuln.get("KEVRansomware"))
+            properties["tags"] = ["kev", "known-exploited"]
         if properties:
             result["properties"] = properties
 
         return result
+
+    @staticmethod
+    def _is_valid_line(line) -> bool:
+        """Return True when ``line`` is a positive integer (excluding booleans)."""
+        return isinstance(line, int) and not isinstance(line, bool) and line > 0
+
+    @staticmethod
+    def _extract_service_target_path(target) -> Optional[str]:
+        """Extract the inner path from a compose per-service target ``service (path)``."""
+        if not target:
+            return None
+        text = str(target)
+        service, sep, rest = text.partition(" (")
+        if not service or not sep or not rest.endswith(")"):
+            return None
+        if any(ch.isspace() for ch in service):
+            return None
+        inner = rest[:-1].strip()
+        return inner or None
+
+    @staticmethod
+    def _normalize_sarif_uri(
+        path_str: str,
+        base_dir: Optional[str] = None,
+        compose_prefix: str = "",
+    ) -> Optional[str]:
+        """Normalize a Dockerfile path to a safe repo-relative POSIX SARIF URI.
+
+        Returns None when the path cannot be resolved safely inside ``base_dir``
+        (for example, parent traversal, an absolute path outside the workspace,
+        or a non-path target such as an image reference with a colon).
+        """
+        raw = path_str.strip()
+        if not raw or "://" in raw:
+            return None
+
+        is_windows_abs = bool(re.match(r"^[A-Za-z]:[/\\]", raw)) or raw.startswith("\\\\")
+        is_posix_abs = raw.startswith("/")
+
+        if is_windows_abs or is_posix_abs or os.path.isabs(raw):
+            if not base_dir or (is_windows_abs and os.name != "nt"):
+                return None
+            posix_rel = ReportGenerator._relpath_posix(raw, base_dir)
+            if posix_rel is None:
+                return None
+            if compose_prefix:
+                posix_rel = posixpath.normpath(f"{compose_prefix}/{posix_rel}")
+        else:
+            posix_rel = posixpath.normpath(raw.replace("\\", "/"))
+            if compose_prefix and not posix_rel.startswith(f"{compose_prefix}/"):
+                posix_rel = posixpath.normpath(f"{compose_prefix}/{posix_rel}")
+
+        if (
+            posix_rel in ("", ".", "..")
+            or posix_rel.startswith("../")
+            or posix_rel.startswith("/")
+            or ":" in posix_rel
+        ):
+            return None
+        return posix_rel
+
+    @staticmethod
+    def _sarif_location(
+        vuln: Dict,
+        artifact_uri: str,
+        base_dir: Optional[str] = None,
+        compose_prefix: str = "",
+    ) -> Tuple[str, Optional[Dict]]:
+        """Resolve the SARIF artifact URI and optional region for one finding.
+
+        Compose per-service Dockerfile findings rewrite ``Target`` to
+        ``<service> (<dockerfile_path>)`` while retaining the Dockerfile's line
+        number. Anchor those findings to the normalized repo-relative Dockerfile
+        URI rather than the compose file, or omit the mismatched region if the
+        path cannot be safely resolved relative to the workspace.
+        """
+        target = vuln.get("Target")
+        line = vuln.get("Line")
+
+        if vuln.get("PkgName") == "dockerfile":
+            inner_path = ReportGenerator._extract_service_target_path(target)
+            if inner_path is not None:
+                resolved_uri = ReportGenerator._normalize_sarif_uri(
+                    inner_path, base_dir=base_dir, compose_prefix=compose_prefix
+                )
+                if resolved_uri is not None:
+                    region = (
+                        {"startLine": line}
+                        if ReportGenerator._is_valid_line(line)
+                        else None
+                    )
+                    return resolved_uri, region
+                return artifact_uri, None
+
+        return artifact_uri, ReportGenerator._sarif_region(target, line)
 
     @staticmethod
     def _sarif_region(target, line=None) -> Optional[Dict]:
@@ -372,17 +641,27 @@ class ReportGenerator:
           cannot annotate the pull request line that caused it.
         - a compose ``Target`` of the form ``file:service:line``.
 
-        Trivy image-vulnerability targets carry a package path rather than a
-        line number, so those correctly produce no region.
+        Image references with numeric tags (e.g. ``postgres:16`` or
+        ``localhost:5000/app:16``) and Trivy package targets produce no region.
         """
-        if isinstance(line, int) and line > 0:
+        if ReportGenerator._is_valid_line(line):
             return {"startLine": line}
         if not target:
             return None
-        parts = str(target).rsplit(":", 1)
-        if len(parts) == 2 and parts[1].isdigit():
-            return {"startLine": max(1, int(parts[1]))}
-        return None
+        parts = str(target).split(":")
+        if len(parts) != 3:
+            return None
+        filename, service, line_str = parts
+        if not filename or not service or not line_str.isdigit():
+            return None
+        if any(ch in service for ch in ("/", "\\", "@")) or any(
+            ch.isspace() for ch in service
+        ):
+            return None
+        line_num = int(line_str)
+        if line_num <= 0:
+            return None
+        return {"startLine": line_num}
 
     def generate_csv_report(self, results: Dict) -> str:
         """
@@ -415,9 +694,11 @@ class ReportGenerator:
                 "Status": "Status",
                 "Target": "Target",
                 "PrimaryURL": "URL",
+                "KEV": "KEV",
+                "KEVDueDate": "KEV Due Date",
             }
 
-            with open(output_file, "w", newline="") as csvfile:
+            with open(output_file, "w", newline="", encoding="utf-8") as csvfile:
                 writer = csv.DictWriter(
                     csvfile, fieldnames=list(header_mapping.values())
                 )
@@ -522,8 +803,19 @@ class ReportGenerator:
                 "Dockerfile:", results.get("dockerfile_path", "N/A")
             )
             pdf.multi_cell_with_title("Scan Date:", results.get("timestamp", ""))
-            pdf.multi_cell_with_title("Analysis Score:", str(self.analysis_score))
+            pdf.multi_cell_with_title(
+                "Analysis Score:",
+                "N/A" if self.analysis_score is None else str(self.analysis_score),
+            )
             pdf.ln(5)
+
+            gaps = self._detection_gaps(results)
+            if gaps:
+                pdf.add_section_header("Incomplete Scan")
+                pdf.set_font("helvetica", "", 10)
+                for gap in gaps:
+                    pdf.multi_cell(0, 5, gap["message"], new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+                pdf.ln(5)
 
             # AI Dockerfile Analysis (if available)
             if "ai_findings" in results:
@@ -647,7 +939,12 @@ class ReportGenerator:
 
                 if results["dockerfile_scan"]["success"]:
                     pdf.set_font("helvetica", "", 10)
-                    pdf.cell(0, 7, "No Dockerfile linting issues found.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+                    lint_result = (
+                        "The Dockerfile was not fully checked."
+                        if results.get("dockerfile_scan_errors")
+                        else "No Dockerfile linting issues found."
+                    )
+                    pdf.cell(0, 7, lint_result, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
                 else:
                     pdf.set_font("helvetica", "", 10)
                     pdf.cell(0, 7, "Dockerfile linting issues:", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -664,20 +961,29 @@ class ReportGenerator:
 
             # Vulnerability summary
             pdf.add_section_header("Vulnerability Summary")
-            vulnerabilities = results.get("json_data", [])
+            vulnerabilities = self._most_urgent_first(results.get("json_data", []))
+            unrated_note = self._unrated_note(results)
 
-            if not vulnerabilities:
-                pdf.set_font("helvetica", "", 10)
-                pdf.cell(0, 7, "No vulnerabilities found.", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-            else:
+            pdf.set_font("helvetica", "", 10)
+            if not vulnerabilities and (gaps or not unrated_note):
+                pdf.cell(
+                    0, 7,
+                    "No vulnerabilities listed, but the scan is incomplete." if gaps
+                    else "No vulnerabilities found.",
+                    new_x=XPos.LMARGIN, new_y=YPos.NEXT,
+                )
+            elif vulnerabilities:
                 severity_counts = self._count_by_severity(vulnerabilities)
 
-                pdf.set_font("helvetica", "", 10)
                 pdf.cell(0, 7, f"Total vulnerabilities: {len(vulnerabilities)}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
                 for severity, count in severity_counts.items():
                     pdf.cell(0, 7, f"{severity}: {count}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
+            if unrated_note:
+                pdf.multi_cell(0, 7, f"Unrated: {unrated_note}", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+            if vulnerabilities:
                 pdf.ln(5)
 
                 # Top vulnerabilities
@@ -712,6 +1018,20 @@ class ReportGenerator:
                                 0,
                                 4,
                                 f"Title: {title[:100]}{'...' if len(title) > 100 else ''}",
+                                new_x=XPos.LMARGIN,
+                                new_y=YPos.NEXT,
+                            )
+
+                        if vuln.get("KEV"):
+                            kev_line = "KEV: known exploited"
+                            if vuln.get("KEVDueDate"):
+                                kev_line += f", CISA due {vuln['KEVDueDate']}"
+                            if vuln.get("KEVRansomware"):
+                                kev_line += ", known ransomware use"
+                            pdf.multi_cell(
+                                0,
+                                4,
+                                kev_line,
                                 new_x=XPos.LMARGIN,
                                 new_y=YPos.NEXT,
                             )
@@ -752,7 +1072,7 @@ class ReportGenerator:
         logger.info(f"Generating HTML report: {output_file}")
 
         try:
-            vulnerabilities = results.get("json_data", [])
+            vulnerabilities = self._most_urgent_first(results.get("json_data", []))
             scan_mode = results.get("scan_mode", "full")
             severity_counts = self._count_by_severity(vulnerabilities)
 
@@ -776,6 +1096,9 @@ class ReportGenerator:
                 severity_counts=severity_counts,
                 suppressed_count=results.get("suppressed_count"),
                 ignore_file=results.get("ignore_file"),
+                unrated_note=self._unrated_note(results),
+                gaps=self._detection_gaps(results),
+                dockerfile_unchecked=bool(results.get("dockerfile_scan_errors")),
             )
 
             # Save the HTML file
@@ -809,7 +1132,7 @@ class ReportGenerator:
         logger.info(f"Generating Markdown report: {output_file}")
 
         try:
-            vulnerabilities = results.get("json_data", [])
+            vulnerabilities = self._most_urgent_first(results.get("json_data", []))
             scan_mode = results.get("scan_mode", "full")
             severity_counts = self._count_by_severity(vulnerabilities)
 
@@ -826,6 +1149,14 @@ class ReportGenerator:
                 "**Analysis Score:** "
                 f"{self.analysis_score if self.analysis_score is not None else 'N/A'}",
                 "",
+            ]
+            gaps = self._detection_gaps(results)
+            for gap in gaps:
+                lines.extend([
+                    f"> **Incomplete scan:** {self._escape_markdown(gap['message'])}",
+                    "",
+                ])
+            lines += [
                 "## Severity Summary",
                 "",
                 "| Severity | Count |",
@@ -837,36 +1168,44 @@ class ReportGenerator:
                 count = severity_counts.get(severity, 0)
                 if count:
                     lines.append(f"| {severity} | {count} |")
+            unrated_note = self._unrated_note(results)
+            empty = (
+                "No vulnerabilities listed" if unrated_note or gaps
+                else "No vulnerabilities found"
+            )
             if not any(severity_counts.values()):
-                lines.append("| No vulnerabilities found | 0 |")
+                lines.append(f"| {empty} | 0 |")
             lines.append("")
+            if unrated_note:
+                lines.extend([f"> **Unrated:** {unrated_note}", ""])
 
             lines.extend(["## Vulnerabilities", ""])
+            waived = []
+            suppressed = results.get("suppressed_count")
+            if suppressed:
+                ignore_file = self._escape_markdown(
+                    str(results.get("ignore_file", ""))
+                )
+                waived = [
+                    "",
+                    f"> **Waived:** {suppressed} triaged finding(s) "
+                    f"suppressed via ignore file `{ignore_file}`",
+                ]
             if not vulnerabilities:
-                lines.append("No vulnerabilities found.")
-                suppressed = results.get("suppressed_count")
-                if suppressed:
-                    ignore_file = self._escape_markdown(
-                        str(results.get("ignore_file", ""))
-                    )
-                    lines.extend(
-                        [
-                            "",
-                            f"> **Waived:** {suppressed} triaged finding(s) "
-                            f"suppressed via ignore file `{ignore_file}`",
-                        ]
-                    )
+                lines.append(f"{empty}.")
+                lines.extend(waived)
             else:
                 lines.append(
                     f"**Total vulnerabilities:** {len(vulnerabilities)}"
                 )
+                lines.extend(waived)
                 lines.append("")
                 lines.append(
-                    "| ID | Severity | Package | Installed Version | "
+                    "| ID | Severity | KEV | Package | Installed Version | "
                     "Fixed Version | Title |"
                 )
                 lines.append(
-                    "|----|----------|---------|-------------------|"
+                    "|----|----------|-----|---------|-------------------|"
                     "---------------|-------|"
                 )
 
@@ -889,8 +1228,14 @@ class ReportGenerator:
                     title = self._escape_markdown(str(vuln.get("Title") or "N/A"))
                     if len(title) > 80:
                         title = title[:80] + "..."
+                    if vuln.get("KEV"):
+                        kev_marker = "KEV"
+                        if vuln.get("KEVDueDate"):
+                            kev_marker += f" (due {vuln['KEVDueDate']})"
+                    else:
+                        kev_marker = "-"
                     lines.append(
-                        f"| {vuln_id} | {severity} | {pkg_name} | "
+                        f"| {vuln_id} | {severity} | {kev_marker} | {pkg_name} | "
                         f"{installed_version} | {fixed_version} | {title} |"
                     )
 
@@ -935,6 +1280,44 @@ class ReportGenerator:
             .replace("|", "\\|")
             .replace("\n", " ")
         )
+
+    @staticmethod
+    def _detection_gaps(results: Dict) -> List[Dict]:
+        """What the scan could not check, so findings may be missing.
+
+        The CLI records this before it writes reports. Other callers may not,
+        so it is derived here when the results say whether the image scan ran.
+        """
+        record = results.get("completeness")
+        if record is None and "image_scan" in results:
+            record = completeness.build(
+                results, dockerfile_errors=results.get("dockerfile_scan_errors")
+            ).to_dict()
+        return [
+            gap for gap in (record or {}).get("gaps", [])
+            if gap.get("impact") == completeness.DETECTION
+        ]
+
+    @staticmethod
+    def _unrated_note(results: Dict) -> str:
+        """The completeness note on findings without a severity rating."""
+        gaps = (results.get("completeness") or {}).get("gaps", [])
+        return next((gap["message"] for gap in gaps
+                     if gap["code"] == "NO_SEVERITY_RATING"), "")
+
+    @staticmethod
+    def _most_urgent_first(vulnerabilities: List[Dict]) -> List[Dict]:
+        """
+        Order findings for the reports that list only the first ones.
+
+        Known-exploited findings come first, then the most severe. Findings
+        that tie keep the scan order. The input list is not changed.
+        """
+        return sorted(
+            vulnerabilities,
+            key=lambda v: (not v.get("KEV"), -Severity.rank(v.get("Severity"))),
+        )
+
     def _count_by_severity(self, vulnerabilities: List[Dict]) -> Dict[str, int]:
         """
         Count vulnerabilities by severity level.

@@ -39,6 +39,8 @@ Common commands:
     docksec Dockerfile --sarif
 - CycloneDX SBOM of an image for supply-chain tooling:
     docksec --image-only -i myapp:latest --sbom
+- Same SBOM, plus which NTIA/CISA minimum elements it is missing:
+    docksec --image-only -i myapp:latest --sbom-check
 - Fully offline (local Trivy DB, no network, no AI):
     docksec --image-only -i myapp:latest --offline
 
@@ -81,7 +83,8 @@ def _write_append_skill(project_root: str, rel_path: str) -> str:
 
     If the file does not exist it is created with just the DockSec section. If
     it exists and already has a DockSec section, that section is replaced in
-    place (up to the next top-level heading); otherwise the section is appended.
+    place, up to the next ``#`` or ``##`` heading; otherwise the section is
+    appended. Everything outside the section belongs to the user and is kept.
     """
     section = f"{_SECTION_MARKER}\n\n{SKILL_CONTENT}\n"
     path = os.path.join(project_root, rel_path)
@@ -97,17 +100,23 @@ def _write_append_skill(project_root: str, rel_path: str) -> str:
     with open(path, "r", encoding="utf-8") as f:
         existing = f.read()
 
-    idx = existing.find(_SECTION_MARKER)
-    if idx == -1:
+    lines = existing.splitlines(keepends=True)
+    # Compare whole lines: "## DockSec exceptions" and "### DockSec" are the user's.
+    start = next(
+        (i for i, line in enumerate(lines) if line.rstrip() == _SECTION_MARKER), None
+    )
+    if start is None:
         sep = "\n" if existing.endswith("\n") else "\n\n"
         with open(path, "w", encoding="utf-8") as f:
             f.write(existing + sep + section)
         return rel_path
 
-    # Replace from the marker to the next top-level heading (or end of file).
-    after = existing.find("\n## ", idx + len(_SECTION_MARKER))
-    before = existing[:idx]
-    tail = "" if after == -1 else existing[after:]
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].startswith(("# ", "## "))),
+        len(lines),
+    )
+    before = "".join(lines[:start])
+    tail = "".join(lines[end:])
     with open(path, "w", encoding="utf-8") as f:
         f.write(before + section + tail)
     return rel_path

@@ -4,7 +4,8 @@
 
 ## What it catches
 
-A service bind-mounts `/`, `/etc`, `/root`, `/var/run`, `/proc`, or `/sys`.
+A service bind-mounts `/`, `/etc`, `/root`, `/run`, `/var/run`, `/proc`, or `/sys`,
+or a path inside one of them (for example `/etc/passwd` or `/root/.ssh`).
 
 ## Example
 
@@ -64,4 +65,4 @@ ignores:
 ## References
 
 - Implementation: [`docksec/compose_scanner.py`](../../docksec/compose_scanner.py)
-- [All compose rules](README.md) · [Exploit chains](../exploit-chains.md)
+- [All compose rules](README.md) · [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)

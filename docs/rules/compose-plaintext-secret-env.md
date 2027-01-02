@@ -4,7 +4,25 @@
 
 ## What it catches
 
-An `environment` entry whose key names a credential carries a literal value.
+An `environment` entry whose key names a credential carries a literal value, or an
+`environment` value embeds a literal password in a connection URL (such as
+`DATABASE_URL: postgres://user:hunter2@db/app` or `REDIS_URL: redis://:hunter2@cache:6379`).
+
+The same is checked for `build.args`. Build arguments can be read from the image with
+`docker history`.
+
+Credential names match as whole segments after splitting on `_` and `-`, including
+concatenated and plural forms (`GITHUBTOKEN`, `DBPASSWORD`, `CREDENTIALS`, `access-key`).
+`PASS`, `PASSPHRASE` and `PASSCODE` count as the last word of a name (`DB_PASS`,
+`SSH_KEY_PASSPHRASE`), except in nginx directives such as `PROXY_PASS`.
+Quantity knobs on an explicit allowlist are not flagged: `MAX_TOKENS`,
+`TOKENIZERS_PARALLELISM`, `TOKEN_BUDGET`, `MAX_NEW_TOKENS`, and similar names, plus
+documented vendor-prefixed knobs such as `OPENAI_MAX_TOKENS`. Generic prefixes such
+as `APP_`, `MODEL_` and `LLM_` do not exempt a name: `APP_TOKENS_PER_MINUTE`,
+`MODEL_MAX_TOKENS` and `LLM_API_TOKEN` still match, as do `SLACK_TOKENS`,
+`GITHUB_TOKENS`, `TOKENIZER_KEY`, and `PROMPT_TOKENS`. Names that hold a path to a
+secret (`POSTGRES_PASSWORD_FILE`, `API_KEY_PATH`) are not reported. Values of
+allowlisted knobs are still redacted before they reach a model.
 
 ## Example
 
@@ -23,7 +41,7 @@ full git history - rotating it later does not remove it from the past. It is als
 who can run `docker inspect`, and it appears in the process environment where any process in the
 container can read it.
 
-Combined with an exposed port, this becomes an [exploit chain](../exploit-chains.md): the service
+Combined with an exposed port, this becomes an [exploit chain](https://owasp.github.io/DockSec/docs/exploit-chains): the service
 is reachable and the password to it is public.
 
 ## How to fix it
@@ -43,8 +61,17 @@ secrets:
     file: ./db_password.txt   # gitignored, or an external secret
 ```
 
-Interpolation (`POSTGRES_PASSWORD: ${DB_PASSWORD}`) also satisfies this rule, since the value then
-comes from the environment rather than the file.
+For a build argument, use a
+[build secret](https://docs.docker.com/build/building/secrets/) instead: a `secrets` entry under
+`build`, read with `RUN --mount=type=secret`.
+
+Interpolation (`POSTGRES_PASSWORD: ${DB_PASSWORD}` or `$DB_PASSWORD`) also satisfies this rule, since the value then
+comes from the environment rather than the file. A default written in the file
+(`POSTGRES_PASSWORD: ${DB_PASSWORD:-hunter2}`) does not: the default is committed, so it is
+reported.
+
+`MYSQL_RANDOM_ROOT_PASSWORD`, `MARIADB_RANDOM_ROOT_PASSWORD` and `MYSQL_ONETIME_PASSWORD` are not
+reported. They are switches of the official images, and their value (`yes` or `1`) is not a password.
 
 ## When you might keep it
 
@@ -76,4 +103,4 @@ ignores:
 ## References
 
 - Implementation: [`docksec/compose_scanner.py`](../../docksec/compose_scanner.py)
-- [All compose rules](README.md) · [Exploit chains](../exploit-chains.md)
+- [All compose rules](README.md) · [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)

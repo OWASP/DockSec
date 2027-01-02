@@ -21,7 +21,7 @@ services:
 
 Compose puts every service on one default network when none is specified, so any service can
 reach any other. On its own this is minor. It becomes the connectivity half of a
-[lateral movement chain](../exploit-chains.md): an internet-facing service that is compromised can
+[lateral movement chain](https://owasp.github.io/DockSec/docs/exploit-chains): an internet-facing service that is compromised can
 then reach a database it never needed to talk to.
 
 ## How to fix it
@@ -73,4 +73,4 @@ ignores:
 ## References
 
 - Implementation: [`docksec/compose_scanner.py`](../../docksec/compose_scanner.py)
-- [All compose rules](README.md) · [Exploit chains](../exploit-chains.md)
+- [All compose rules](README.md) · [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)

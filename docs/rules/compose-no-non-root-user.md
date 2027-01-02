@@ -5,6 +5,15 @@
 ## What it catches
 
 A service has no `user:` directive, so it runs as whatever the image defaults to - usually root.
+A service that sets `user:` to root (`root`, `0`, `0:0`, `root:staff`) is reported too.
+
+For a service with a local `build:`, the final build stage of its Dockerfile, or the
+stage selected with `target:`, is checked as well: a non-root `USER` there, or in an
+earlier stage it is built on, suppresses the finding. A pulled `image:` is not inspected by the compose scanner, so an image that sets its own
+non-root user can still produce this finding; check it with
+`docker image inspect --format '{{.Config.User}}' <image>` before waiving the
+finding with a note. Remote build contexts and `dockerfile_inline` are not
+inspected.
 
 ## Example
 
@@ -64,4 +73,4 @@ ignores:
 ## References
 
 - Implementation: [`docksec/compose_scanner.py`](../../docksec/compose_scanner.py)
-- [All compose rules](README.md) · [Exploit chains](../exploit-chains.md)
+- [All compose rules](README.md) · [Exploit chains](https://owasp.github.io/DockSec/docs/exploit-chains)

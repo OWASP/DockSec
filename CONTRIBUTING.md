@@ -1,16 +1,17 @@
 # Contributing to DockSec
 
-First off, thank you for considering contributing to DockSec! 🎉
+First off, thank you for considering contributing to DockSec!
 
 It's people like you that make DockSec such a great tool. We welcome contributions from everyone, whether you're fixing a typo, reporting a bug, or implementing a major new feature.
 
-## 📋 Table of Contents
+## Table of Contents
 
 - [Code of Conduct](#code-of-conduct)
 - [How Can I Contribute?](#how-can-i-contribute)
 - [Reporting Bugs](#reporting-bugs)
 - [Suggesting Features](#suggesting-features)
 - [Your First Code Contribution](#your-first-code-contribution)
+- [Google Summer of Code 2027](#google-summer-of-code-2027)
 - [Pull Requests](#pull-requests)
 - [Development Setup](#development-setup)
 - [Code Style Guidelines](#code-style-guidelines)
@@ -18,7 +19,7 @@ It's people like you that make DockSec such a great tool. We welcome contributio
 - [Documentation](#documentation)
 - [Community](#community)
 
-## 📜 Code of Conduct
+## Code of Conduct
 
 This project and everyone participating in it is governed by our commitment to fostering an open and welcoming environment. By participating, you are expected to uphold this code:
 
@@ -27,7 +28,7 @@ This project and everyone participating in it is governed by our commitment to f
 - **Focus on what is best** for the community
 - **Show empathy** towards other community members
 
-## 🤝 How Can I Contribute?
+## How Can I Contribute?
 
 The following diagram illustrates the complete contribution workflow:
 
@@ -94,6 +95,24 @@ Unsure where to begin? Look for issues labeled:
 - `help wanted` - Issues where we need community help
 - `documentation` - Documentation improvements
 
+Optional: [star DockSec on GitHub](https://github.com/OWASP/DockSec) if it helps your work.
+Stars help others discover the project.
+
+### Google Summer of Code 2027
+
+See [the proposal page](docs/gsoc-2027.md) and [issue #262](https://github.com/OWASP/DockSec/issues/262)
+for the proposed project and places to ask questions. Implementation of selected
+scope opens when its GSoC coding period begins and mentors confirm the work plan.
+Before then, maintainers will close or defer implementation tickets and PRs
+within the reserved scope. If you are unsure whether work overlaps, ask in
+[#project-docksec](https://owasp.slack.com/archives/C0APXGCUW7M) on OWASP Slack
+before you start. Prototype reserved work in your own fork and link it in your
+proposal instead of opening a pull request.
+
+Regular maintenance, documentation, and security fixes remain open to everyone.
+A merged PR is optional for GSoC applicants. The proposal page describes ways
+to demonstrate familiarity with DockSec.
+
 ### Pull Requests
 
 1. **Fork the repository** and create your branch from `main`
@@ -104,7 +123,7 @@ Unsure where to begin? Look for issues labeled:
 6. **Write a clear commit message** describing your changes
 7. **Submit a pull request** using our PR template
 
-## 🛠️ Development Setup
+## Development Setup
 
 ### Prerequisites
 
@@ -134,8 +153,7 @@ Unsure where to begin? Look for issues labeled:
 
 3. **Install dependencies**:
    ```bash
-   pip install -e ".[dev]"
-   pip install -r requirements.txt
+   pip install -e ".[ai,dev]"
    ```
 
 4. **Install external tools** (optional, for full testing):
@@ -159,13 +177,10 @@ docksec -h
 pytest tests/
 
 # Check code style
-black --check .
-isort --check-only .
-flake8 .
-mypy .
+ruff check .
 ```
 
-## 🎨 Code Style Guidelines
+## Code Style Guidelines
 
 We follow Python best practices and use automated tools to maintain code quality.
 
@@ -175,29 +190,21 @@ To maintain project integrity and professional standards:
 - **No AI Branding**: Do not use "Cursor Agent", "AI Coding Assistant", or similar AI-specific branding in code comments, documentation, or commit messages.
 - **Clean Commits**: Do not include "Co-authored-by: Cursor" or other automated AI attribution in git commit messages.
 - **Human-Centric**: All code and documentation should be professional, technical, and focused on project functionality.
+- **Plain punctuation**: Use normal hyphens, not em-dashes, and no emojis in code, comments, docs, commits or pull requests.
 
 ### Style Tools
 
-- **Black** for code formatting
-- **isort** for import sorting
-- **flake8** for linting
-- **mypy** for type checking
+- **Ruff** for linting and code quality checks
 
 ### Running Style Checks
 
+Run the following command to check the codebase:
+
 ```bash
-# Format code
-black .
-isort .
-
-# Check linting
-flake8 .
-
-# Type checking
-mypy .
+ruff check .
 ```
 
-## 🧪 Testing
+## Testing
 
 We maintain high test coverage to ensure code quality.
 
@@ -217,7 +224,7 @@ pytest tests/test_docker_scanner.py
 pytest tests/test_docker_scanner.py::test_scan_dockerfile
 ```
 
-## 📚 Documentation
+## Documentation
 
 Good documentation is crucial! When contributing:
 
@@ -230,36 +237,17 @@ Good documentation is crucial! When contributing:
 
 ### User Documentation
 
-- Update **README.md** if you add features
+- Update the website under `website/docs/` if you add or change a feature; README.md only covers the quick start
 - Update **CLI help text** if you change commands
-- Add entries to **CHANGELOG.md**
+- Do not edit **CHANGELOG.md**; entries are added automatically after a pull request is merged
 
-## 🏗️ Project Structure
+## Project Structure
 
-```
-DockSec/
-├── .github/              # GitHub templates and workflows
-├── docksec/              # Main package directory
-│   ├── templates/        # Report templates
-│   ├── cli.py            # Main CLI entry point
-│   ├── docker_scanner.py # Scanning engine
-│   ├── utils.py          # Utility functions
-│   ├── config.py         # Configuration management
-│   ├── config_manager.py # Advanced configuration manager
-│   ├── report_generator.py # Report generation
-│   ├── score_calculator.py # Security scoring
-│   └── setup_external_tools.py # Tool installation helper
-├── tests/                # Test files
-├── requirements.txt      # Dependencies
-├── setup.py              # Package configuration
-├── pyproject.toml        # Build system configuration
-├── README.md             # Main documentation
-├── CONTRIBUTING.md       # This file
-├── CHANGELOG.md          # Version history
-└── SECURITY.md           # Security policy
-```
+[ARCHITECTURE.md](ARCHITECTURE.md) explains the scan pipeline, repository layout,
+and extension points. Use [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) when changing the
+website, terminal, or rendered reports.
 
-## 🔄 Development Workflow
+## Development Workflow
 
 1. **Create a branch** for your changes:
    ```bash
@@ -316,18 +304,16 @@ docs(readme): add installation instructions for Windows
 test(scanner): add unit tests for Trivy integration
 ```
 
-## 🚀 Release Process
+## Release Process
 
 Maintainers follow this process for releases:
 
-1. Update version in `setup.py`
-2. Update `CHANGELOG.md` with release notes
-3. Create a git tag: `git tag v0.0.X`
-4. Push tag: `git push origin v0.0.X`
-5. Build and publish to PyPI: `python -m build && twine upload dist/*`
-6. Create GitHub release with changelog
+1. Merge the release-drafter pull request, which updates `CHANGELOG.md`.
+2. Run the "Release DockSec" workflow with the new calendar version (for example `2026.12.25`).
+   It sets the version in `pyproject.toml` and `CITATION.cff`, tags the release, and publishes
+   the package and the container images. Do not edit the version by hand.
 
-## 💬 Community
+## Community
 
 - **GitHub Issues**: Bug reports and feature requests
 - **GitHub Discussions**: Questions and community discussion
@@ -335,22 +321,22 @@ Maintainers follow this process for releases:
 
 ### Getting Help
 
-- Read the [README](../README.md)
+- Read the [README](README.md)
 - Check [existing issues](https://github.com/OWASP/DockSec/issues)
 - Ask questions in [Discussions](https://github.com/OWASP/DockSec/discussions)
 
-## 📄 License
+## License
 
 By contributing to DockSec, you agree that your contributions will be licensed under the MIT License.
 
-## 🙏 Recognition
+## Recognition
 
 Contributors are recognized in:
 - GitHub contributors page
 - Release notes for significant contributions
 - README acknowledgments (for major features)
 
-## ❓ Questions?
+## Questions?
 
 Don't hesitate to ask! You can:
 
@@ -360,4 +346,4 @@ Don't hesitate to ask! You can:
 
 ---
 
-**Thank you for contributing to DockSec! Your efforts help make Docker security more accessible to everyone.** 🎉
+**Thank you for contributing to DockSec! Your efforts help make Docker security more accessible to everyone.**

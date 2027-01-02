@@ -5,11 +5,14 @@ exploiting it. No test here makes a network call - live behavior is covered by
 the manual verification recorded in the changelog.
 """
 
+import http.client
 import json
+import os
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+import urllib.error
+from unittest.mock import MagicMock, patch
 
 from docksec import epss
 
@@ -29,6 +32,10 @@ class TestPriorityTiers(unittest.TestCase):
 
     def test_low_severity_and_unexploited_is_low_priority(self):
         self.assertEqual(epss.compute_priority("MEDIUM", 0.2), epss.LOW_PRIORITY)
+
+    def test_unrated_but_exploited_ranks_above_low_priority(self):
+        tier = epss.compute_priority("UNKNOWN", 0.95)
+        self.assertGreater(epss.priority_rank(tier), epss.priority_rank(epss.LOW_PRIORITY))
 
     def test_threshold_boundary_is_inclusive(self):
         self.assertEqual(epss.compute_priority("HIGH", 0.90), epss.FIX_NOW)
@@ -143,6 +150,16 @@ class TestFetchAndCache(unittest.TestCase):
             epss.fetch_scores(cves)
         self.assertEqual(mock_batch.call_count, 3)
 
+    def test_stops_after_a_timeout_but_not_after_an_error_answer(self):
+        """Each timeout costs 15 seconds; an error answer is quick."""
+        cves = [f"CVE-2021-{i:05d}" for i in range(250)]
+        error_answer = urllib.error.HTTPError("url", 503, "busy", None, None)
+        for failure, calls in ((TimeoutError(), 1), (error_answer, 3)):
+            with self.subTest(failure=failure), \
+                 patch("urllib.request.urlopen", side_effect=failure) as urlopen:
+                self.assertEqual(epss.fetch_scores(cves), {})
+                self.assertEqual(urlopen.call_count, calls)
+
     def test_unknown_cves_are_simply_absent(self):
         """The API omits CVEs it does not know, so the response is not a 1:1
         mapping of the request."""
@@ -152,6 +169,33 @@ class TestFetchAndCache(unittest.TestCase):
             result = epss.fetch_scores(["CVE-2021-44228", "CVE-9999-99999"])
         self.assertIn("CVE-2021-44228", result)
         self.assertNotIn("CVE-9999-99999", result)
+
+    def test_an_unusable_answer_scores_nothing(self):
+        for answer in (
+            http.client.IncompleteRead(b"{", 100),
+            b"[1]",
+            b'{"data": 5}',
+            b'{"data": ["text"]}',
+        ):
+            response = MagicMock()
+            response.__enter__.return_value.read.side_effect = [answer]
+            with self.subTest(answer=answer), \
+                 patch("urllib.request.urlopen", return_value=response):
+                self.assertEqual(epss.fetch_scores(["CVE-2021-44228"]), {})
+
+    def test_a_damaged_cache_is_ignored(self):
+        cve, now = "CVE-2021-44228", time.time()
+        for content in (
+            b"\xff\xfe",
+            json.dumps({cve: {"fetched_at": now}}).encode(),
+            json.dumps({cve: {"epss": 0.9, "percentile": 0.9, "fetched_at": "x"}}).encode(),
+        ):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
+                with open(os.path.join(tmp, ".docksec_epss_cache.json"), "wb") as handle:
+                    handle.write(content)
+                score = {"epss": 0.5, "percentile": 0.5}
+                with patch("docksec.epss._fetch_batch", return_value={cve: score}):
+                    self.assertEqual(epss.fetch_scores([cve], cache_dir=tmp), {cve: score})
 
     def test_unwritable_cache_dir_does_not_raise(self):
         scores = {"CVE-2021-44228": {"epss": 0.9, "percentile": 0.9}}

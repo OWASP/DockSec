@@ -14,14 +14,36 @@ A finding means the vulnerable version is present in the image. It does not
 mean the vulnerable code path is reachable, or that your application calls it.
 DockSec says so in its coverage notes on every run.
 
-EPSS narrows the list to what is being exploited *somewhere*. It does not tell
-you whether it is exploitable *in your image*.
+EPSS estimates future exploitation likelihood across scored CVEs.
+It does not confirm current exploitation, rule out exploitation for
+low-scoring CVEs, or establish exploitability in your image.
 
 ## Chains cover Compose only
 
 Exploit chain detection reasons over a Docker Compose topology. It does not
 cover Kubernetes manifests, Helm charts, or chains spanning a Dockerfile and a
 Compose file. A single-service Compose file has no cross-service chain to find.
+
+## Included Compose files are not scanned
+
+`--compose` reads only the file you give it. Files pulled in by a top-level
+`include:` are not scanned; they are reported as a detection gap that names
+them. The default policy only warns, so add `--incomplete-policy fail` to exit
+`3` in CI.
+
+## Inline and remote Compose builds are not scanned
+
+A service built from `dockerfile_inline` or from a remote context, such as a Git
+URL, has no Dockerfile on your machine, so its build is not scanned. The service
+is named in a detection gap. Its other settings in the Compose file are still
+checked, and so is its `image:` if it has one.
+
+## Compose variables use only defaults written in the file
+
+`--compose` resolves `${VAR:-default}` and `${VAR-default}` from the file, not
+from `.env` or the shell environment. A bare `${VAR}` is left as written, since
+its value is not known without running Compose somewhere else. The same file
+therefore gives the same findings on every machine.
 
 ## Offline mode has a precondition
 
@@ -45,9 +67,11 @@ Hadolint reports `error` / `warning` / `info` / `style`. DockSec maps those to
 HIGH / MEDIUM / LOW / LOW. That is a deliberate, conservative convention, not a
 measurement, and reasonable people would map it differently.
 
-## SBOM is CycloneDX only
+## SBOM check reads CycloneDX only
 
-SPDX is not emitted.
+`--sbom-check` does not read SPDX. It reports the minimum elements an SBOM is
+missing. It does not fill them in, and it cannot tell whether a value that is
+present is correct. See [SBOM check](./sbom-check).
 
 ## The score is exposure, not a grade
 

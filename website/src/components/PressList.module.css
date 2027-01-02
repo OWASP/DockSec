@@ -1,92 +1,170 @@
+.jump {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ds-space-sm);
+  margin: var(--ds-space-lg) 0;
+}
+
+.jump a {
+  padding: var(--ds-space-sm) 0.75rem;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-surface-raised);
+  color: var(--ifm-font-color-base);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.jump a:hover {
+  border-color: var(--ifm-color-primary);
+}
+
 .section {
   margin-bottom: var(--ds-space-xl);
 }
 
-.blurb {
-  color: var(--ds-text-muted);
-  margin-bottom: var(--ds-space-lg);
+.section h2 {
+  scroll-margin-top: calc(var(--ifm-navbar-height) + var(--ds-space-md));
 }
 
-.list {
+.blurb {
+  color: var(--ds-text-muted);
+}
+
+.gallery .list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  align-items: start;
+  gap: var(--ds-space-md);
   list-style: none;
   padding: 0;
   margin: 0;
-  display: grid;
-  gap: var(--ds-space-md);
 }
 
-.item {
+.list .item {
+  min-width: 0;
+  margin: 0;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  aspect-ratio: 1;
   border: 1px solid var(--ds-border);
-  border-left: 3px solid var(--ifm-color-primary);
   border-radius: var(--ds-radius);
-  padding: var(--ds-space-md);
   background: var(--ds-surface-raised);
+  color: var(--ifm-font-color-base);
+  text-decoration: none;
+}
+
+.featured {
+  border-color: var(--ifm-color-primary);
+}
+
+.card:hover {
+  border-color: var(--ifm-color-primary);
+  color: var(--ifm-font-color-base);
+  text-decoration: none;
+}
+
+.card:focus-visible,
+.jump a:focus-visible,
+.details summary:focus-visible {
+  outline: 3px solid var(--ifm-color-primary);
+  outline-offset: 3px;
+}
+
+.card:hover .title {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.cover {
+  position: relative;
+  display: grid;
+  flex: 1 0 3.5rem;
+  place-items: center;
+  overflow: hidden;
+  padding: var(--ds-space-md);
+  border-radius: calc(var(--ds-radius) - 1px) calc(var(--ds-radius) - 1px) 0 0;
+  border-bottom: 1px solid var(--ds-border);
+  background: var(--ds-press-logo-surface);
+  color: var(--ds-press-logo-text);
+}
+
+.art {
+  position: absolute;
+  inset: 11% 14%;
+  width: 72%;
+  height: 78%;
+  object-fit: contain;
+}
+
+.preview .art {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wordmark {
+  max-width: 100%;
+  text-align: center;
+  font-size: clamp(1rem, 2.3vw, 1.45rem);
+  font-weight: 750;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-space-xs);
+  padding: 0.85rem;
+}
+
+.content .outlet {
+  margin: 0;
+  color: var(--ds-text-muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.content .title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 750;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .meta {
   display: flex;
-  gap: var(--ds-space-sm);
-  align-items: baseline;
   flex-wrap: wrap;
-  font-size: 0.8rem;
+  gap: var(--ds-space-xs) var(--ds-space-sm);
   color: var(--ds-text-muted);
-  margin-bottom: var(--ds-space-xs);
+  font-size: 0.78rem;
 }
 
-.outlet {
-  font-weight: 700;
+.action {
+  margin-top: var(--ds-space-xs);
   color: var(--ifm-color-primary);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.title {
-  font-size: 1.05rem;
+  font-size: 0.78rem;
   font-weight: 700;
-  margin: 0 0 var(--ds-space-xs);
-  line-height: 1.35;
 }
 
-.quote {
-  border-left: 2px solid var(--ds-border);
-  margin: var(--ds-space-sm) 0;
-  padding-left: var(--ds-space-md);
-  font-style: italic;
+.details {
+  margin-top: var(--ds-space-xs);
+  padding: var(--ds-space-xs) var(--ds-space-sm);
   color: var(--ds-text-muted);
+  font-size: 0.875rem;
 }
 
-.summary {
+.details summary {
+  cursor: pointer;
+}
+
+.details p,
+.details blockquote {
   margin: var(--ds-space-sm) 0 0;
-  color: var(--ds-text-muted);
-  font-size: 0.93rem;
-  line-height: 1.6;
-}
-
-/* Shown while a section has no entries yet, so the page is still useful and
-   an editor knows exactly where to add one. */
-.empty {
-  border: 1px dashed var(--ds-border);
-  border-radius: var(--ds-radius);
-  padding: var(--ds-space-lg);
-  text-align: center;
-  color: var(--ds-text-muted);
-  font-size: 0.93rem;
-}
-
-/* Featured entries get a stronger rule, so the handful worth reading first
-   are findable in a long list. */
-.featured {
-  border-left-width: 5px;
-  background: var(--ds-surface);
-}
-
-.tag {
-  font-size: 0.7rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  border: 1px solid var(--ds-border);
-  border-radius: 999px;
-  padding: 0.05rem 0.45rem;
-  color: var(--ds-text-muted);
 }

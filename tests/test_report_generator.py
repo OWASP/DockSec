@@ -4,6 +4,10 @@
 import csv
 import json
 import os
+import re
+import zlib
+
+import pytest
 
 from docksec.report_generator import ReportGenerator
 
@@ -102,6 +106,8 @@ def test_csv_header_row_is_correct(tmp_path, sample_vulnerabilities, sample_scan
         "Status",
         "Target",
         "URL",
+        "KEV",
+        "KEV Due Date",
     ]
     assert header == expected
 
@@ -141,6 +147,8 @@ def test_csv_empty_input_header_only(tmp_path, sample_scan_info):
         "Status",
         "Target",
         "URL",
+        "KEV",
+        "KEV Due Date",
     ]
     assert rows[0] == expected
 
@@ -233,6 +241,36 @@ def test_html_no_unfilled_placeholders(
         content = f.read()
     assert "{{" not in content
     assert "}}" not in content
+
+
+def test_html_shows_an_unrated_box_only_when_needed(tmp_path):
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    for severity, shown in (("UNKNOWN", True), ("LOW", False)):
+        path = rg.generate_html_report(make_results([{"Severity": severity}]))
+        with open(path, encoding="utf-8") as f:
+            assert ('severity-label">Unrated' in f.read()) is shown
+
+
+def test_reports_mention_unlisted_unrated_findings(tmp_path, monkeypatch):
+    from fpdf import FPDF
+
+    class PlainPDF(FPDF):
+        def __init__(self):
+            super().__init__()
+            self.set_compression(False)
+
+    monkeypatch.setattr("docksec.report_generator.FPDF", PlainPDF)
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    gap = {"code": "NO_SEVERITY_RATING", "message": "29 unrated findings"}
+    results = {**make_results([]), "completeness": {"gaps": [gap]}}
+    paths = rg.generate_all_reports(
+        results, formats=["json", "pdf", "html", "markdown"]
+    )
+    for path in paths.values():
+        with open(path, "rb") as f:
+            content = f.read()
+        assert gap["message"].encode() in content, path
+        assert b"No vulnerabilities found" not in content, path
 
 
 def test_html_special_characters_are_escaped(tmp_path):
@@ -410,9 +448,9 @@ def test_html_renders_vulnerabilities_table_and_truncation(tmp_path):
     assert "Total vulnerabilities:</strong> 60" in content
     assert "Showing 50 of 60 vulnerabilities" in content
     assert "CVE-2024-1000" in content
-    assert "CVE-2024-1049" in content
-    # The 51st vulnerability (index 50, id 1050) should not appear in the table
-    assert "CVE-2024-1050" not in content
+    # All 30 CRITICAL findings are listed, so the 10 left out are HIGH.
+    assert "CVE-2024-1058" in content
+    assert "CVE-2024-1059" not in content
 
 
 def test_html_empty_vulnerabilities_renders_success_state(tmp_path):
@@ -509,7 +547,7 @@ def test_markdown_report_table_includes_fixed_versions(
     with open(output_path, encoding="utf-8") as f:
         content = f.read()
     assert (
-        "| ID | Severity | Package | Installed Version | Fixed Version | Title |"
+        "| ID | Severity | KEV | Package | Installed Version | Fixed Version | Title |"
         in content
     )
     assert "CVE-2023-1234" in content
@@ -546,6 +584,43 @@ def test_markdown_report_empty_vulnerabilities(tmp_path, sample_scan_info):
     with open(output_path, encoding="utf-8") as f:
         content = f.read()
     assert "No vulnerabilities found." in content
+
+
+def _markdown_with_waivers(tmp_path, vulns, suppressed):
+    results = make_results(vulns)
+    if suppressed:
+        results["suppressed_count"] = suppressed
+        results["ignore_file"] = ".docksec-ignore.yml"
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    with open(rg.generate_markdown_report(results), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_markdown_waiver_note_shown_when_findings_remain(
+    tmp_path, sample_vulnerabilities
+):
+    content = _markdown_with_waivers(tmp_path, sample_vulnerabilities, 3)
+    # Above the table, with the blank lines that Markdown needs around a quote.
+    assert (
+        f"**Total vulnerabilities:** {len(sample_vulnerabilities)}\n\n"
+        "> **Waived:** 3 triaged finding(s) suppressed via ignore file "
+        "`.docksec-ignore.yml`\n\n"
+        "| ID | Severity |"
+    ) in content
+
+
+def test_markdown_waiver_note_shown_when_all_findings_suppressed(tmp_path):
+    content = _markdown_with_waivers(tmp_path, [], 5)
+    assert (
+        "No vulnerabilities found.\n\n"
+        "> **Waived:** 5 triaged finding(s) suppressed via ignore file "
+        "`.docksec-ignore.yml`\n"
+    ) in content
+
+
+def test_markdown_has_no_waiver_note_without_waivers(tmp_path, sample_vulnerabilities):
+    for vulns in (sample_vulnerabilities, []):
+        assert "Waived" not in _markdown_with_waivers(tmp_path, vulns, 0)
 
 
 # ---------- FORMAT SELECTION TESTS ----------
@@ -678,6 +753,67 @@ def test_sarif_report_dedupes_rules_by_vulnerability_id(tmp_path, sample_scan_in
     assert len(run["results"]) == 2
 
 
+def test_sarif_report_uses_final_stage_severity_for_eol_rule(tmp_path):
+    vulns = [
+        {"VulnerabilityID": "DOCKSEC-EOL-BASE", "Severity": "LOW", "Line": 1},
+        {"VulnerabilityID": "DL3008", "Severity": "LOW", "Line": 2},
+        {"VulnerabilityID": "DOCKSEC-EOL-BASE", "Severity": "HIGH", "Line": 3},
+    ]
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    output_path = rg.generate_sarif_report(make_results(vulns))
+    with open(output_path) as f:
+        run = json.load(f)["runs"][0]
+
+    rules = run["tool"]["driver"]["rules"]
+    assert [rule["id"] for rule in rules] == ["DOCKSEC-EOL-BASE", "DL3008"]
+    assert rules[0]["defaultConfiguration"]["level"] == "error"
+    assert rules[0]["properties"]["security-severity"] == "7.0"
+    assert [result["level"] for result in run["results"]] == ["note", "note", "error"]
+
+
+@pytest.mark.parametrize("higher_first", [False, True])
+def test_sarif_report_uses_highest_numeric_cvss_for_duplicate_cve(tmp_path, higher_first):
+    vulns = [
+        {"VulnerabilityID": "CVE-2023-0001", "Severity": "MEDIUM", "CVSS": 4.2},
+        {"VulnerabilityID": "CVE-2023-0001", "Severity": "CRITICAL", "CVSS": "10.0"},
+    ]
+    expected_levels = ["warning", "error"]
+    if higher_first:
+        vulns.reverse()
+        expected_levels.reverse()
+
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    output_path = rg.generate_sarif_report(make_results(vulns))
+    with open(output_path) as f:
+        run = json.load(f)["runs"][0]
+
+    (rule,) = run["tool"]["driver"]["rules"]
+    assert rule["defaultConfiguration"]["level"] == "error"
+    assert rule["properties"]["security-severity"] == "10.0"
+    assert [result["level"] for result in run["results"]] == expected_levels
+
+
+@pytest.mark.parametrize("severity, score", [("HIGH", "7.0"), ("UNKNOWN", None)])
+def test_sarif_report_merges_kev_from_later_duplicate(tmp_path, severity, score):
+    vulns = [
+        {"VulnerabilityID": "CVE-2023-0001", "Severity": severity, "KEV": False},
+        {"VulnerabilityID": "CVE-2023-0001", "Severity": "UNKNOWN", "KEV": True},
+    ]
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+    output_path = rg.generate_sarif_report(make_results(vulns))
+    with open(output_path) as f:
+        run = json.load(f)["runs"][0]
+
+    (rule,) = run["tool"]["driver"]["rules"]
+    tags = ["kev", "known-exploited"]
+    assert rule["properties"]["tags"] == tags
+    assert rule["properties"].get("security-severity") == score
+    first_result, second_result = run["results"]
+    assert first_result["properties"] == {"kev": False}
+    assert second_result["properties"]["kev"] is True
+    assert second_result["properties"]["tags"] == tags
+
+
 def test_sarif_report_empty_vulnerabilities_no_crash(tmp_path, sample_scan_info):
     rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
     results = make_results([], sample_scan_info)
@@ -699,8 +835,8 @@ def test_sarif_severity_level_mapping():
 
 
 def test_sarif_region_parses_compose_target_line_number():
-    region = ReportGenerator._sarif_region("docker-compose.yml:web:12")
-    assert region == {"startLine": 12}
+    assert ReportGenerator._sarif_region("docker-compose.yml:web:12") == {"startLine": 12}
+    assert ReportGenerator._sarif_region("deploy/docker-compose.yml:web:8") == {"startLine": 8}
 
 
 def test_sarif_region_none_for_non_numeric_target():
@@ -710,10 +846,389 @@ def test_sarif_region_none_for_non_numeric_target():
     assert ReportGenerator._sarif_region("") is None
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        "postgres:16",
+        "ubuntu:2204",
+        "localhost:5000/app:16",
+        "registry.example.com:5000/org/app:2024",
+        "repo:1@sha256:1234",
+        "http://example.com:8080",
+        "docker-compose.yml:web:0",
+        "docker-compose.yml::12",
+        ":web:12",
+    ],
+)
+def test_sarif_region_ignores_image_tags_and_invalid_targets(target):
+    assert ReportGenerator._sarif_region(target) is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        None,
+        "",
+        "Dockerfile",
+        "my service (Dockerfile)",
+        "web (   )",
+    ],
+)
+def test_extract_service_target_path_rejects_non_service_targets(target):
+    assert ReportGenerator._extract_service_target_path(target) is None
+
+
+@pytest.mark.parametrize(
+    ("path_str", "base_dir"),
+    [
+        ("", None),
+        ("   ", None),
+        ("file:///etc/passwd", None),
+        ("/repo/services/web/Dockerfile", None),
+        (r"C:\repo\services\web\Dockerfile", "/repo"),
+        ("C:Dockerfile", None),
+        ("postgres:16", None),
+        ("localhost:5000/app:16", None),
+        ("../outside/Dockerfile", None),
+        (".", None),
+    ],
+)
+def test_normalize_sarif_uri_rejects_unsafe_paths(path_str, base_dir):
+    assert ReportGenerator._normalize_sarif_uri(path_str, base_dir=base_dir) is None
+
+
+def test_normalize_sarif_uri_handles_relpath_value_error(monkeypatch):
+    def _raise_value_error(_path, _start):
+        raise ValueError("paths are on different drives")
+
+    monkeypatch.setattr(os.path, "relpath", _raise_value_error)
+    assert (
+        ReportGenerator._normalize_sarif_uri(
+            "/repo/services/web/Dockerfile", base_dir="/repo"
+        )
+        is None
+    )
+
+
+def test_sarif_compose_context_handles_image_only_and_escaping_paths():
+    assert ReportGenerator._sarif_compose_context(
+        {"dockerfile_path": "N/A - Image-only scan"}
+    ) == (None, "")
+    assert ReportGenerator._sarif_compose_context({}) == (None, "")
+    _, prefix = ReportGenerator._sarif_compose_context(
+        {"dockerfile_path": "../outside/docker-compose.yml"}
+    )
+    assert prefix == ""
+    _, root_prefix = ReportGenerator._sarif_compose_context(
+        {"dockerfile_path": "docker-compose.yml"}
+    )
+    assert root_prefix == ""
+    _, subdir_prefix = ReportGenerator._sarif_compose_context(
+        {"dockerfile_path": "deploy/docker-compose.yml"}
+    )
+    assert subdir_prefix == "deploy"
+
+
+@pytest.mark.parametrize("line", [True, False, 0, -5])
+def test_sarif_region_rejects_booleans_and_non_positive_lines(line):
+    assert ReportGenerator._sarif_region("Dockerfile", line) is None
+
+
+def test_sarif_report_provenance_numeric_tag_and_bool_line(tmp_path):
+    vulns = [
+        {
+            "VulnerabilityID": "image-unsigned",
+            "Target": "postgres:16",
+            "PkgName": "postgres",
+            "InstalledVersion": "16",
+            "Severity": "MEDIUM",
+            "Title": "Image is not signed",
+            "Line": None,
+        },
+        {
+            "VulnerabilityID": "image-unsigned",
+            "Target": "ubuntu:2204",
+            "PkgName": "ubuntu",
+            "InstalledVersion": "2204",
+            "Severity": "MEDIUM",
+            "Title": "Image is not signed",
+            "Line": None,
+        },
+        {
+            "VulnerabilityID": "DL3008",
+            "Target": "Dockerfile",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "MEDIUM",
+            "Title": "Pin versions in apt get install",
+            "Line": True,
+        },
+    ]
+    rg = ReportGenerator(image_name="postgres:16", results_dir=str(tmp_path))
+    output_path = rg.generate_sarif_report(make_results(vulns), tool_version="1.2.3")
+    with open(output_path) as f:
+        results = json.load(f)["runs"][0]["results"]
+
+    for result in results:
+        phys = result["locations"][0]["physicalLocation"]
+        assert "region" not in phys
+
+
+def test_sarif_report_compose_service_dockerfile_locations(tmp_path):
+    compose_dir = tmp_path / "workspace"
+    compose_dir.mkdir()
+    compose_file = compose_dir / "docker-compose.yml"
+    abs_service_df = compose_dir / "services" / "api" / "Dockerfile"
+    outside_df = tmp_path / "outside" / "Dockerfile"
+
+    vulns = [
+        {
+            "VulnerabilityID": "compose-privileged",
+            "Target": "docker-compose.yml:web:8",
+            "PkgName": "docker-compose",
+            "InstalledVersion": "N/A",
+            "Severity": "CRITICAL",
+            "Title": "Privileged Container",
+        },
+        {
+            "VulnerabilityID": "DL3008",
+            "Target": "web (./services/web/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "MEDIUM",
+            "Title": "Pin versions in apt get install",
+            "Line": 12,
+        },
+        {
+            "VulnerabilityID": "DL3009",
+            "Target": r"worker (services\worker\Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "LOW",
+            "Title": "Delete apt-get lists",
+            "Line": 4,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": f"api ({abs_service_df})",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 9,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": "escape (../outside/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 7,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": f"outside ({outside_df})",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 11,
+        },
+        {
+            "VulnerabilityID": "CVE-2025-0001",
+            "Target": "db (postgres:16)",
+            "PkgName": "openssl",
+            "InstalledVersion": "3.0.0",
+            "Severity": "HIGH",
+            "Title": "OpenSSL issue",
+        },
+    ]
+
+    rg = ReportGenerator(image_name="Multiple Services", results_dir=str(tmp_path))
+    scan_results = make_results(vulns)
+    scan_results["dockerfile_path"] = str(compose_file)
+    scan_results["scan_mode"] = "compose"
+    output_path = rg.generate_sarif_report(scan_results, tool_version="1.2.3")
+    with open(output_path) as f:
+        locations = [
+            r["locations"][0]["physicalLocation"]
+            for r in json.load(f)["runs"][0]["results"]
+        ]
+
+    assert locations == [
+        {"artifactLocation": {"uri": "docker-compose.yml"}, "region": {"startLine": 8}},
+        {"artifactLocation": {"uri": "services/web/Dockerfile"}, "region": {"startLine": 12}},
+        {"artifactLocation": {"uri": "services/worker/Dockerfile"}, "region": {"startLine": 4}},
+        {"artifactLocation": {"uri": "services/api/Dockerfile"}, "region": {"startLine": 9}},
+        {"artifactLocation": {"uri": "docker-compose.yml"}},
+        {"artifactLocation": {"uri": "docker-compose.yml"}},
+        {"artifactLocation": {"uri": "docker-compose.yml"}},
+    ]
+
+
+def test_sarif_report_compose_subdirectory_prefixes_service_uris(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    deploy = workspace / "deploy"
+    web_df = deploy / "services" / "web" / "Dockerfile"
+    outside_df = tmp_path / "outside" / "Dockerfile"
+    deploy.mkdir(parents=True)
+    monkeypatch.chdir(workspace)
+
+    vulns = [
+        {
+            "VulnerabilityID": "compose-privileged",
+            "Target": "deploy/docker-compose.yml:web:8",
+            "PkgName": "docker-compose",
+            "InstalledVersion": "N/A",
+            "Severity": "CRITICAL",
+            "Title": "Privileged Container",
+        },
+        {
+            "VulnerabilityID": "DL3008",
+            "Target": f"web ({web_df})",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "MEDIUM",
+            "Title": "Pin versions in apt get install",
+            "Line": 12,
+        },
+        {
+            "VulnerabilityID": "DL3009",
+            "Target": "web (./services/web/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "LOW",
+            "Title": "Delete apt-get lists",
+            "Line": 10,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": "api (deploy/services/api/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 5,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": "shared (../shared/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 3,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": f"outside ({outside_df})",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 7,
+        },
+        {
+            "VulnerabilityID": "DS002",
+            "Target": "escape (../../outside/Dockerfile)",
+            "PkgName": "dockerfile",
+            "InstalledVersion": "N/A",
+            "Severity": "HIGH",
+            "Title": "Image runs as root",
+            "Line": 9,
+        },
+    ]
+
+    rg = ReportGenerator(image_name="Multiple Services", results_dir=str(tmp_path))
+    scan_results = make_results(vulns)
+    scan_results["dockerfile_path"] = "deploy/docker-compose.yml"
+    scan_results["scan_mode"] = "compose"
+    output_path = rg.generate_sarif_report(scan_results, tool_version="1.2.3")
+    with open(output_path) as f:
+        locations = [
+            r["locations"][0]["physicalLocation"]
+            for r in json.load(f)["runs"][0]["results"]
+        ]
+
+    assert locations == [
+        {"artifactLocation": {"uri": "deploy/docker-compose.yml"}, "region": {"startLine": 8}},
+        {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 12}},
+        {"artifactLocation": {"uri": "deploy/services/web/Dockerfile"}, "region": {"startLine": 10}},
+        {"artifactLocation": {"uri": "deploy/services/api/Dockerfile"}, "region": {"startLine": 5}},
+        {"artifactLocation": {"uri": "shared/Dockerfile"}, "region": {"startLine": 3}},
+        {"artifactLocation": {"uri": "deploy/docker-compose.yml"}},
+        {"artifactLocation": {"uri": "deploy/docker-compose.yml"}},
+    ]
+
+
+def test_sarif_location_does_not_rewrite_non_dockerfile_service_targets():
+    # Non-dockerfile findings with a Line and "service (image:tag)" Target must
+    # stay anchored to the default artifact URI and keep their region.
+    vuln = {
+        "VulnerabilityID": "image-unsigned",
+        "Target": "db (postgres:16)",
+        "PkgName": "postgres",
+        "Severity": "MEDIUM",
+        "Line": 12,
+    }
+    uri, region = ReportGenerator._sarif_location(vuln, "docker-compose.yml")
+    assert uri == "docker-compose.yml"
+    assert region == {"startLine": 12}
+
+    # Even with PkgName == "dockerfile", an image reference with a colon must
+    # not be emitted as a SARIF artifact URI.
+    bad_df_vuln = {
+        "VulnerabilityID": "DL3008",
+        "Target": "web (postgres:16)",
+        "PkgName": "dockerfile",
+        "Severity": "MEDIUM",
+        "Line": 12,
+    }
+    uri, region = ReportGenerator._sarif_location(bad_df_vuln, "docker-compose.yml")
+    assert uri == "docker-compose.yml"
+    assert region is None
+
+
 def test_sarif_artifact_uri_uses_dockerfile_basename(tmp_path, sample_scan_info):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
     results = {"dockerfile_path": "/some/deep/path/Dockerfile"}
     assert rg._sarif_artifact_uri(results) == "Dockerfile"
+
+
+@pytest.mark.parametrize("absolute", [True, False])
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("Dockerfile", "Dockerfile"),
+        ("services/api/Dockerfile", "services/api/Dockerfile"),
+        ("./deploy/docker-compose.yml", "deploy/docker-compose.yml"),
+        ("../other/Dockerfile", "Dockerfile"),
+    ],
+)
+def test_sarif_results_point_at_the_file_in_its_subfolder(
+    tmp_path, monkeypatch, path, expected, absolute
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    results = make_results([{
+        "VulnerabilityID": "DS002",
+        "Target": path,
+        "PkgName": "dockerfile",
+        "Severity": "HIGH",
+        "Title": "Image runs as root",
+        "Line": 3,
+    }])
+    # The scanner stores the resolved path, a Compose scan the one it was given.
+    results["dockerfile_path"] = os.path.abspath(path) if absolute else path
+    rg = ReportGenerator(image_name="docksec_report", results_dir=str(tmp_path))
+    with open(rg.generate_sarif_report(results)) as f:
+        (result,) = json.load(f)["runs"][0]["results"]
+    assert result["locations"][0]["physicalLocation"] == {
+        "artifactLocation": {"uri": expected},
+        "region": {"startLine": 3},
+    }
 
 
 def test_sarif_artifact_uri_falls_back_to_image_name_for_image_only_scans(tmp_path):
@@ -737,6 +1252,103 @@ def test_sarif_rule_omits_help_uri_when_no_primary_url():
     vuln = {"VulnerabilityID": "compose-x", "Severity": "LOW", "Title": "Issue"}
     rule = ReportGenerator._sarif_rule("compose-x", vuln)
     assert "helpUri" not in rule
+
+
+@pytest.mark.parametrize(
+    ("severity", "expected"),
+    [
+        ("CRITICAL", "9.0"),
+        ("HIGH", "7.0"),
+        ("MEDIUM", "5.0"),
+        ("LOW", "3.0"),
+    ],
+)
+def test_sarif_rule_falls_back_when_cvss_is_na(severity, expected):
+    vuln = {
+        "VulnerabilityID": "compose-docker-socket-mount",
+        "Severity": severity,
+        "Title": "Docker socket mounted into container",
+        "CVSS": "N/A",
+    }
+    rule = ReportGenerator._sarif_rule(vuln["VulnerabilityID"], vuln)
+    assert rule["properties"]["security-severity"] == expected
+
+
+def test_sarif_rule_omits_security_severity_for_unknown_with_na_cvss():
+    vuln = {
+        "VulnerabilityID": "compose-unknown",
+        "Severity": "UNKNOWN",
+        "Title": "Unknown severity finding",
+        "CVSS": "N/A",
+    }
+    rule = ReportGenerator._sarif_rule(vuln["VulnerabilityID"], vuln)
+    assert "security-severity" not in rule["properties"]
+
+
+@pytest.mark.parametrize(
+    ("cvss", "expected"),
+    [
+        ("9.8", "9.8"),
+        (7.5, "7.5"),
+        (" 5.3 ", "5.3"),
+        (0.0, "0.0"),
+        ("0.0", "0.0"),
+        ("10.0", "10.0"),
+        ("N/A", "7.0"),
+        ("none", "7.0"),
+        ("", "7.0"),
+        (None, "7.0"),
+        (True, "7.0"),
+        (False, "7.0"),
+        ("nan", "7.0"),
+        ("inf", "7.0"),
+        ("-inf", "7.0"),
+        ("-0.1", "7.0"),
+        ("10.1", "7.0"),
+    ],
+)
+def test_sarif_security_severity_validates_numeric_range(cvss, expected):
+    vuln = {"Severity": "HIGH", "CVSS": cvss}
+    assert ReportGenerator._sarif_security_severity(vuln) == expected
+
+
+def test_sarif_report_compose_rules_emit_numeric_security_severity(tmp_path, sample_scan_info):
+    compose_findings = [
+        {
+            "VulnerabilityID": "compose-docker-socket-mount",
+            "Target": "docker-compose.yml:web:5",
+            "PkgName": "docker-compose",
+            "InstalledVersion": "N/A",
+            "FixedVersion": None,
+            "Severity": "CRITICAL",
+            "Title": "Docker socket mounted into container",
+            "Description": "Mounting the Docker socket grants host root access.",
+            "Status": "affected",
+            "CVSS": "N/A",
+            "PrimaryURL": "https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-docker-socket-mount.md",
+        },
+        {
+            "VulnerabilityID": "compose-no-read-only-rootfs",
+            "Target": "docker-compose.yml:web:3",
+            "PkgName": "docker-compose",
+            "InstalledVersion": "N/A",
+            "FixedVersion": None,
+            "Severity": "MEDIUM",
+            "Title": "Container root filesystem is writable",
+            "Description": "Set read_only: true.",
+            "Status": "affected",
+            "CVSS": "N/A",
+            "PrimaryURL": "https://github.com/OWASP/DockSec/blob/main/docs/rules/compose-no-read-only-rootfs.md",
+        },
+    ]
+    rg = ReportGenerator(image_name="compose-stack", results_dir=str(tmp_path))
+    results = make_results(compose_findings, sample_scan_info)
+    output_path = rg.generate_sarif_report(results, tool_version="1.2.3")
+    with open(output_path) as f:
+        doc = json.load(f)
+    rules_by_id = {r["id"]: r for r in doc["runs"][0]["tool"]["driver"]["rules"]}
+    assert rules_by_id["compose-docker-socket-mount"]["properties"]["security-severity"] == "9.0"
+    assert rules_by_id["compose-no-read-only-rootfs"]["properties"]["security-severity"] == "5.0"
 
 
 # ---------- CYCLONEDX SBOM TESTS ----------
@@ -779,3 +1391,57 @@ def test_cyclonedx_report_handles_1_4_tools_list(tmp_path):
 def test_cyclonedx_report_rejects_invalid_json(tmp_path):
     rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
     assert rg.generate_cyclonedx_report("not json {", tool_version="1.0") == ""
+
+
+# ---------- SPDX SBOM TESTS ----------
+
+
+def test_spdx_report_writes_file_and_credits_docksec(tmp_path):
+    rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
+    trivy_sbom = {
+        "spdxVersion": "SPDX-2.3",
+        "creationInfo": {
+            "creators": ["Organization: aquasecurity", "Tool: trivy-0.77.0"],
+            "created": "2026-01-01T00:00:00Z",
+        },
+        "packages": [{"name": "openssl", "versionInfo": "1.1.1"}],
+    }
+    path = rg.generate_spdx_report(json.dumps(trivy_sbom), "9.9.9")
+    assert path.endswith(".spdx.json")
+    with open(path, encoding="utf-8") as f:
+        written = json.load(f)
+    # DockSec is the only addition; the rest of Trivy's document is untouched.
+    trivy_sbom["creationInfo"]["creators"].append("Tool: DockSec-9.9.9")
+    assert written == trivy_sbom
+
+
+def test_spdx_report_rejects_invalid_json(tmp_path):
+    rg = ReportGenerator(image_name="myapp:latest", results_dir=str(tmp_path))
+    assert rg.generate_spdx_report("not json {", tool_version="1.0") == ""
+    assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.parametrize("report", ["html", "markdown", "pdf"])
+def test_short_reports_list_the_most_urgent_findings_first(tmp_path, report):
+    # Trivy orders by package name, so the worst findings can come last.
+    vulns = [
+        {"VulnerabilityID": f"CVE-2024-{1000 + i}", "Severity": "HIGH", "PkgName": "apt"}
+        for i in range(60)
+    ]
+    vulns.append({"VulnerabilityID": "CVE-2024-2000", "Severity": "CRITICAL", "PkgName": "zlib"})
+    vulns.append(
+        {"VulnerabilityID": "CVE-2024-3000", "Severity": "LOW", "PkgName": "zstd", "KEV": True}
+    )
+    scan_order = list(vulns)
+    rg = ReportGenerator(image_name="test-image", results_dir=str(tmp_path))
+
+    with open(getattr(rg, f"generate_{report}_report")(make_results(vulns)), "rb") as f:
+        content = f.read()
+    if report == "pdf":
+        streams = re.findall(rb"stream\n(.*?)\nendstream", content, re.DOTALL)
+        content = b"".join(zlib.decompress(s) for s in streams if s[:1] == b"x")
+
+    found = re.findall(rb"CVE-2024-\d+", content)
+    assert found[:3] == [b"CVE-2024-3000", b"CVE-2024-2000", b"CVE-2024-1000"]
+    # JSON, CSV and SARIF list everything and keep the scan order.
+    assert vulns == scan_order

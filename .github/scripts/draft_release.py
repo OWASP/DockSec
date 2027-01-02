@@ -38,7 +38,7 @@ import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 
-MODEL = "claude-opus-5-5"
+MODEL = "claude-sonnet-5-5"
 BRANCH = "release/next"
 CHANGELOG = Path("CHANGELOG.md")
 STATE_MARKER = re.compile(r"<!-- drafter-state: ([A-Za-z0-9+/=]+) -->")
@@ -235,7 +235,7 @@ def ask_model(prs: list[dict], section: str) -> dict:
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
         system=SYSTEM,
-        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
+        output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
         messages=[{"role": "user", "content":
                    f"<unreleased>\n{section}\n</unreleased>\n\n"
                    f"<pull_requests>\n{listing}\n</pull_requests>"}],

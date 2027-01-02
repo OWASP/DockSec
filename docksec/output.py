@@ -21,13 +21,15 @@ import sys
 from typing import Dict, Iterable, List, Optional
 
 from rich.box import SQUARE
-from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from docksec.console import DockSecConsole
+
+
 # Module-level state configured once by the CLI.
 _state = {"quiet": False, "no_color": False, "json_mode": False}
-_console: Optional[Console] = None
+_console: Optional[DockSecConsole] = None
 
 # Severity display order and colors used across the summary.
 _SEVERITY_STYLES = [
@@ -51,15 +53,17 @@ def configure(quiet: bool = False, no_color: bool = False, json_mode: bool = Fal
     _state["json_mode"] = json_mode
     global _console
     stream = sys.stderr if json_mode else sys.stdout
-    _console = Console(file=stream, no_color=no_color, highlight=False)
+    _console = DockSecConsole(file=stream, no_color=no_color, highlight=False)
 
 
-def get_console() -> Console:
+def get_console() -> DockSecConsole:
     """Return the shared console, creating a default one if needed."""
     global _console
     if _console is None:
         stream = sys.stderr if _state["json_mode"] else sys.stdout
-        _console = Console(file=stream, no_color=_state["no_color"], highlight=False)
+        _console = DockSecConsole(
+            file=stream, no_color=_state["no_color"], highlight=False
+        )
     return _console
 
 
@@ -147,13 +151,19 @@ def error(message: str) -> None:
 
 
 def severity_table(counts: Dict[str, int]) -> None:
-    """Render the box-drawing severity summary (Critical/High/Medium/Low)."""
+    """Render the box-drawing severity summary (Critical/High/Medium/Low).
+
+    An Unrated column is added only when there is something to put in it.
+    """
     console = get_console()
+    columns = list(_SEVERITY_STYLES)
+    if counts.get("UNKNOWN"):
+        columns.append(("UNKNOWN", "Unrated", "magenta"))
     table = Table(box=SQUARE, show_edge=True, pad_edge=True, expand=False)
-    for _key, header, style in _SEVERITY_STYLES:
+    for _key, header, style in columns:
         table.add_column(header, justify="center", style=style, header_style=style)
     row = []
-    for key, _header, style in _SEVERITY_STYLES:
+    for key, _header, style in columns:
         value = counts.get(key, 0)
         row.append(Text(str(value), style=f"bold {style}" if value else "dim"))
     table.add_row(*row)
@@ -162,8 +172,12 @@ def severity_table(counts: Dict[str, int]) -> None:
     console.print(table)
 
 
-def score(value, rating: Optional[str] = None) -> None:
-    """Render the security score with a color-coded rating band."""
+def score(value, rating: Optional[str] = None, incomplete: bool = False) -> None:
+    """Render the security score with a color-coded rating band.
+
+    ``incomplete`` marks a scan with a detection gap. Findings may be missing,
+    so the score can only be too high: POOR stays, any better band does not.
+    """
     console = get_console()
     try:
         numeric = float(value)
@@ -172,6 +186,8 @@ def score(value, rating: Optional[str] = None) -> None:
         return
 
     band, style = _score_band(numeric)
+    if incomplete and band != "POOR":
+        band, style = "INCOMPLETE", "yellow"
     label = rating or band
     if not is_quiet():
         console.print()
@@ -227,10 +243,12 @@ _PRIORITY_STYLES = {
 }
 
 
-def priority_summary(counts: Dict[str, int]) -> None:
-    """Render the EPSS priority breakdown, most urgent first.
+def priority_summary(counts: Dict[str, int], kev_count: int = 0) -> None:
+    """Render the priority breakdown, most urgent first.
 
     Severity says how bad a finding would be; this says what to do first.
+    KEV-listed findings are already inside the Fix Now count; the KEV line
+    says how many of them are confirmed exploited, not just predicted.
     """
     from docksec.epss import PRIORITY_LABELS, PRIORITY_ORDER
 
@@ -250,6 +268,15 @@ def priority_summary(counts: Dict[str, int]) -> None:
                 (f" {count}", "bold"),
             )
         )
+    if kev_count:
+        _line(
+            Text.assemble(
+                ("  ", "default"),
+                (f"{'KEV':<13}", "bold red"),
+                (f" {kev_count}", "bold"),
+                ("  known exploited (CISA KEV)", "dim"),
+            )
+        )
 
 
 def fix_plan(plan) -> None:
@@ -267,7 +294,12 @@ def fix_plan(plan) -> None:
         for item in plan.package_upgrades:
             ids = ", ".join(item["ids"])
             more = "" if item["finding_count"] <= len(item["ids"]) else f" +{item['finding_count'] - len(item['ids'])}"
-            _line(Text.assemble(("  > ", "dim"), (item["command"], "green")))
+            command = Text.assemble(("  > ", "dim"), (item["command"], "green"))
+            # In a compose run the same package can need a different version in
+            # each image, so say which image the command is for.
+            if item.get("image"):
+                command.append(f"  ({item['image']})", style="dim")
+            _line(command)
             # The commands are ordered by priority, which is invisible in a long
             # list unless each row says which tier put it there.
             priority = item.get("priority")
@@ -280,13 +312,31 @@ def fix_plan(plan) -> None:
                 f"  ({ids}{more})",
                 style="dim",
             )
+            if item.get("kev"):
+                kev_text = "  KEV: known exploited"
+                if item.get("kev_due_date"):
+                    kev_text += f", CISA due {item['kev_due_date']}"
+                detail.append(kev_text, style="bold red")
             _line(detail)
 
     if plan.dockerfile_edits:
         console.print()
         _line(Text("Dockerfile changes", style="bold cyan"))
         for edit in plan.dockerfile_edits:
-            location = f" (line {edit['line']})" if edit.get("line") else ""
+            lines = ", ".join(str(line) for line in edit["lines"])
+            label = "lines" if len(edit["lines"]) > 1 else "line"
+            # In a compose run the same rule can fire in more than one
+            # Dockerfile, so name the service and file the way Fix commands
+            # name the image (#763). A single-file scan still prints only
+            # the line numbers.
+            location_parts = []
+            if edit.get("service"):
+                location_parts.append(edit["service"])
+                if edit.get("file"):
+                    location_parts.append(str(edit["file"]))
+            if lines:
+                location_parts.append(f"{label} {lines}")
+            location = f" ({', '.join(location_parts)})" if location_parts else ""
             _line(
                 Text.assemble(
                     ("  - ", "cyan"),
@@ -300,13 +350,13 @@ def fix_plan(plan) -> None:
         console.print()
         _line(Text("Compose changes", style="bold cyan"))
         for edit in plan.compose_edits:
-            service = f" ({edit['service']})" if edit.get("service") else ""
+            services = f" ({', '.join(edit['services'])})" if edit["services"] else ""
             _line(
                 Text.assemble(
                     ("  - ", "cyan"),
                     (f"[{edit['severity']}] ", "dim"),
                     (edit["instruction"], "default"),
-                    (service, "dim"),
+                    (services, "dim"),
                 )
             )
 
@@ -488,6 +538,72 @@ def coverage(notes: Iterable[str], gaps: Iterable[str] = ()) -> None:
         _line(Text.assemble(("  ! ", "yellow"), (gap, "yellow")))
     for note in notes:
         _line(Text.assemble(("  . ", "dim"), (note, "dim")))
+
+
+# The full list is in --json.
+_SBOM_CHECK_NAMES = 5
+
+
+def _percent(part: int, total: int) -> str:
+    """A whole percentage that never rounds a partial gap to 0% or 100%."""
+    value = 100 * part / total
+    if 0 < value < 1:
+        return "<1%"
+    if 99 < value < 100:
+        return ">99%"
+    return f"{value:.0f}%"
+
+
+def sbom_check(report: Optional[Dict]) -> None:
+    """Render the SBOM check. Quiet mode keeps only the total per standard."""
+    if not report:
+        return
+
+    total = report["components_checked"]
+    if not is_quiet():
+        get_console().print()
+        _line(Text("SBOM minimum elements", style="bold cyan"))
+        _line(Text(f"  {total} component(s) checked, including the image itself", style="dim"))
+
+    for standard in report["standards"]:
+        elements = standard["elements"]
+        met = sum(1 for element in elements if element["passed"])
+        label = f"SBOM {standard['name']}" if is_quiet() else f"  {standard['name']}"
+        _line(
+            Text.assemble(
+                (label, "bold"),
+                (
+                    f"  {met} of {len(elements)} elements present",
+                    "green" if standard["passed"] else "yellow",
+                ),
+            )
+        )
+        if is_quiet():
+            continue
+        for element in elements:
+            if element["passed"]:
+                _line(Text.assemble(("    pass  ", "green"), (element["name"], "default")))
+                continue
+            names: List[str] = []
+            if element["scope"] == "component" and total:
+                count = element["missing_count"]
+                detail = (
+                    f"{_percent(count, total)} of components "
+                    f"({count} of {total}) have {element['gap']}"
+                )
+                names = element["missing_components"]
+            else:
+                detail = element["gap"]
+            _line(
+                Text.assemble(
+                    ("    FAIL  ", "red"), (element["name"], "default"), (f": {detail}", "default")
+                )
+            )
+            if names:
+                more = len(names) - _SBOM_CHECK_NAMES
+                suffix = f" +{more} more" if more > 0 else ""
+                shown = ", ".join(names[:_SBOM_CHECK_NAMES])
+                _line(Text(f"          {shown}{suffix}", style="dim"))
 
 
 def report_results(paths: Dict[str, str], results_dir: str) -> None:

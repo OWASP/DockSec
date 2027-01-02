@@ -1,6 +1,6 @@
 # Examples
 
-Ten examples with documented expected findings. Each insecure file has a
+Twelve examples with documented expected findings. Each insecure file has a
 hardened counterpart, so the delta is the lesson rather than the absolute
 number.
 
@@ -23,6 +23,8 @@ docksec examples/dockerfile/Dockerfile.node-insecure --scan-only
 | `Dockerfile.java-hardened` | none | - |
 | `Dockerfile.golang-multistage` | 2 LOW | DS026, DL3066 |
 | `Dockerfile.buildkit-secrets` | none | - |
+| `Dockerfile.ai-serving-insecure` | 2 HIGH, 2 MEDIUM (static AI checks; plus Trivy/Hadolint findings below when those scanners run) | DS031, DS002, DS026, DL3059, DL3064, `dockerfile-ai-baked-credential`, `dockerfile-ai-pickle-model`, `dockerfile-ai-unverified-model-download` |
+| `Dockerfile.ai-serving-hardened` | none | - |
 
 Two of these are worth a second look:
 
@@ -58,7 +60,7 @@ The hardened stack reports zero configuration findings but still shows CVEs
 from its pinned base images. That is deliberate and worth understanding: the
 configuration is correct, and the remaining findings are in upstream packages
 with no fix available. A scanner that showed zero here would be hiding
-something. See [python:3.12-slim case study](https://owasp.github.io/DockSec/docs/case-studies/python-slim).
+something. See the [python:3.12-slim case study](https://owasp.github.io/DockSec/docs/case-studies/python-slim).
 
 ## Config file
 

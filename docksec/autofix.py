@@ -18,19 +18,22 @@ The conservatism is the point. Three rules govern what is applied:
 """
 
 import difflib
+import json
 import os
 import re
 import shutil
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
+from docksec.dockerfile import build_stages, final_stages, final_user
+from docksec.provenance import DockerfileError, _instruction_records, find_base_images
 from docksec.utils import get_custom_logger
 
 logger = get_custom_logger(__name__)
 
 # Edit kinds this module knows how to apply. A fix plan entry whose edit_kind is
 # absent from here is reported as needing review rather than attempted.
-APPLICABLE_EDITS = {"add_user", "add_healthcheck", "apt_no_recommends", "add_to_copy"}
+APPLICABLE_EDITS = {"add_user", "apt_no_recommends", "add_to_copy"}
 
 # Deliberately excluded, with reasons:
 #
@@ -41,11 +44,34 @@ APPLICABLE_EDITS = {"add_user", "add_healthcheck", "apt_no_recommends", "add_to_
 #       means knowing where the project keeps secrets.
 #   DS017 / DL3059 (combine RUN layers) - rewriting shell across lines risks
 #       changing behaviour.
+#   An explicit `USER root`, or an image without a shell (DS002, DL3002) - see
+#       _user_needs_review. Only a missing USER is added, together with the user
+#       it switches to, and not when the file already sets that user up.
+#   add_healthcheck (DS026) - only the project knows what "ready" means for its
+#       service. A generic check such as "PID 1 exists" makes the rule pass and
+#       the finding count as resolved while nothing useful is checked.
 UNSAFE_EDITS = {
     "pin_base_image": "choosing a version is a judgement call; an inapplicable tag breaks the build",
+    "add_healthcheck": "only you know what ready means for this service; add a HEALTHCHECK that tests it",
 }
 
 DEFAULT_USER = "appuser"
+
+_ACCOUNT_COMMANDS = {"useradd", "adduser", "groupadd", "addgroup"}
+# Where a shell ends a command or starts a comment. Quoted and escaped text is
+# matched too, so that a separator or "#" inside it ends nothing.
+_SHELL_TOKEN = re.compile(
+    r"""(?P<quoted>\\.|"(?:\\.|[^"\\])*"|'[^']*')|(?<![^\s;&|()])#.*|[;&|()]"""
+)
+# What can stand next to a name: the exec form, quotes, redirections and the like.
+_NAME_BOUNDARY = re.compile(r"""[\s\[\],"'`<>;&|()]+""")
+
+# What ADD can do and COPY cannot: fetch a URL or a Git repository, and unpack.
+_ADD_ONLY_OPTIONS = {"--checksum", "--keep-git-dir", "--unpack"}
+_REMOTE_SOURCE = re.compile(r"[a-z][a-z0-9+.-]*://|[\w.-]+@[^/:]+:|github\.com/", re.IGNORECASE)
+_ARCHIVE_SOURCE = re.compile(
+    r"\.tar\b|\.(?:t[bgx]z|tbz?2|tlz|tpz|tzst|gz|bz2|xz|lz|lzma|zst|z|zip)$", re.IGNORECASE
+)
 
 
 class FixResult:
@@ -108,47 +134,91 @@ def working_tree_is_dirty(path: str) -> Optional[bool]:
         return None
 
 
-def _find_last_instruction_index(lines: List[str], instructions: Tuple[str, ...]) -> int:
-    """Index of the last line starting with one of these instructions, or -1."""
-    found = -1
-    for index, line in enumerate(lines):
-        stripped = line.strip().upper()
-        if any(stripped.startswith(f"{name} ") or stripped == name for name in instructions):
-            found = index
-    return found
+def _image_without_shell(lines: List[str]) -> Optional[str]:
+    """The image the final stage starts from when a RUN line cannot work in it."""
+    first_stage = final_stages(lines)[-1]
+    if not first_stage or first_stage[0][1][0].upper() != "FROM":
+        return None
+    index, words = first_stage[0]
+    written = next((word for word in words[1:] if not word.startswith("--")), "")
+    # Fills in build arguments. Leaves out scratch, so that one is as written.
+    images = {line: resolved for line, _, resolved in find_base_images("".join(lines))}
+    image = images.get(index + 1) or written
+    if image.lower() == "scratch" or "distroless" in image.lower():
+        return image
+    return None
+
+
+def _sets_up_default_user(words: List[str]) -> bool:
+    """Whether a RUN instruction creates a user or group named DEFAULT_USER."""
+    shell = " ".join(words[1:])
+    commands, start = [], 0
+    for token in _SHELL_TOKEN.finditer(shell):
+        if not token["quoted"]:
+            commands.append(shell[start:token.start()])
+            start = token.end()
+    commands.append(shell[start:])
+    for command in commands:
+        names = _NAME_BOUNDARY.split(command)
+        for position, name in enumerate(names):
+            if os.path.basename(name) in _ACCOUNT_COMMANDS and DEFAULT_USER in names[position + 1:]:
+                return True
+    return False
+
+
+def _user_needs_review(lines: List[str]) -> Optional[str]:
+    """Why --fix cannot set the user of the final image, or None when it can.
+
+    Changing `USER root` would need a user that exists in the image and can read
+    and write what the service needs, which the Dockerfile alone does not tell.
+    Without a shell, the RUN line that creates the user breaks the build.
+    An appuser the file already sets up may not be able to read and write what
+    the service needs either, so it is not switched to.
+    """
+    found = final_user(lines)
+    if found:
+        if found[1].split(":")[0].lower() not in ("root", "0"):
+            return None
+        return (f"line {found[0] + 1} sets 'USER {found[1]}'; "
+                "create the user and check file permissions before switching")
+    image = _image_without_shell(lines)
+    if image:
+        return (f"'{image}' has no shell to create a user with; set a numeric one such as "
+                "'USER 65532:65532' and check file permissions")
+    for stage in reversed(final_stages(lines)):
+        for index, words in stage:
+            if words[0].upper() == "RUN" and _sets_up_default_user(words):
+                return (f"line {index + 1} already sets up '{DEFAULT_USER}' but nothing switches to it; "
+                        f"check the account, then add 'USER {DEFAULT_USER}' if the service does not "
+                        "need root to start")
+    return None
 
 
 def _add_user(lines: List[str]) -> Tuple[List[str], Optional[str]]:
-    """Insert a non-root USER before the final CMD/ENTRYPOINT.
+    """Insert a non-root USER before the final CMD/ENTRYPOINT of the last stage.
 
-    A USER line placed after CMD has no effect, so position matters. When the
-    image has no CMD or ENTRYPOINT at all the line is appended, which is still
-    correct.
+    When that stage has no CMD or ENTRYPOINT the line is appended, which is
+    still correct.
     """
-    if any(line.strip().upper().startswith("USER ") and
-           line.strip().split()[1].lower() not in ("root", "0")
-           for line in lines if len(line.strip().split()) > 1):
+    if final_user(lines):
         return lines, None
 
-    # Replace an explicit `USER root` rather than adding a second USER line.
-    for index, line in enumerate(lines):
-        parts = line.strip().split()
-        if len(parts) > 1 and parts[0].upper() == "USER" and parts[1].lower() in ("root", "0"):
-            new_lines = list(lines)
-            new_lines[index] = f"USER {DEFAULT_USER}\n"
-            return new_lines, f"replaced 'USER {parts[1]}' with 'USER {DEFAULT_USER}' on line {index + 1}"
-
-    insert_at = _find_last_instruction_index(lines, ("CMD", "ENTRYPOINT"))
+    commands = [index for index, words in build_stages(lines)[-1]
+                if words[0].upper() in ("CMD", "ENTRYPOINT")]
+    insert_at = commands[-1] if commands else -1
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
     block = [
-        "# Added by docksec --fix: run as a non-root user\n",
-        f"RUN useradd --create-home --shell /bin/false {DEFAULT_USER} || "
-        f"adduser -D -s /bin/false {DEFAULT_USER}\n",
-        f"USER {DEFAULT_USER}\n",
+        f"# Added by docksec --fix: run as a non-root user{newline}",
+        # The base image or a heredoc may hold the user already, out of sight of the file.
+        f"RUN id -u {DEFAULT_USER} >/dev/null 2>&1 || "
+        f"useradd --create-home --shell /bin/false {DEFAULT_USER} || "
+        f"adduser -D -s /bin/false {DEFAULT_USER}{newline}",
+        f"USER {DEFAULT_USER}{newline}",
     ]
     new_lines = list(lines)
     if insert_at == -1:
         if new_lines and not new_lines[-1].endswith("\n"):
-            new_lines[-1] += "\n"
+            new_lines[-1] += newline
         new_lines.extend(block)
         return new_lines, f"appended 'USER {DEFAULT_USER}'"
 
@@ -156,49 +226,74 @@ def _add_user(lines: List[str]) -> Tuple[List[str], Optional[str]]:
     return new_lines, f"inserted 'USER {DEFAULT_USER}' before line {insert_at + 1}"
 
 
-def _add_healthcheck(lines: List[str]) -> Tuple[List[str], Optional[str]]:
-    """Insert a HEALTHCHECK before the final CMD/ENTRYPOINT.
-
-    The command is deliberately generic: DockSec cannot know what this service
-    considers healthy, so the inserted line checks that the main process is
-    alive and carries a comment telling the user to replace it.
-    """
-    if any(line.strip().upper().startswith("HEALTHCHECK") for line in lines):
-        return lines, None
-
-    insert_at = _find_last_instruction_index(lines, ("CMD", "ENTRYPOINT"))
-    block = [
-        "# Added by docksec --fix: replace this with a real readiness check\n",
-        "HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \\\n",
-        "  CMD [ -d /proc/1 ] || exit 1\n",
-    ]
-    new_lines = list(lines)
-    if insert_at == -1:
-        if new_lines and not new_lines[-1].endswith("\n"):
-            new_lines[-1] += "\n"
-        new_lines.extend(block)
-        return new_lines, "appended a placeholder HEALTHCHECK"
-
-    new_lines[insert_at:insert_at] = block
-    return new_lines, f"inserted a placeholder HEALTHCHECK before line {insert_at + 1}"
-
-
 def _apt_no_recommends(lines: List[str]) -> Tuple[List[str], Optional[str]]:
-    """Add --no-install-recommends to apt-get install invocations."""
-    pattern = re.compile(r"(apt-get\s+(?:-[\w-]+\s+)*install)(?!\s+[^\n]*--no-install-recommends)")
-    new_lines, touched = [], []
-    for index, line in enumerate(lines):
-        if "apt-get" in line and "install" in line and "--no-install-recommends" not in line:
-            replaced = pattern.sub(r"\1 --no-install-recommends", line, count=1)
-            if replaced != line:
-                touched.append(index + 1)
-                new_lines.append(replaced)
+    """Add --no-install-recommends to apt-get install invocations in RUN instructions.
+
+    Works on whole instructions so comments, ENV/LABEL strings, and heredoc bodies
+    are left alone. Each apt-get install is checked on its own, so a flag on one
+    install does not stop the others in the same RUN, and a flag placed on a
+    continuation line is not duplicated.
+    """
+    install = re.compile(r"apt-get\s+(?:-[\w-]+\s+)*install")
+    # The flag belongs to an install only if it comes before the end of that
+    # shell command: &&, ||, ;, |, or a newline that is not a line continuation.
+    flag_in_same_command = re.compile(
+        r"(?:(?!&&|\|\||;|\||(?<!\\)(?<!\\\r)\n)[\s\S])*?--no-install-recommends"
+    )
+    new_lines, touched = list(lines), []
+    for _, instruction, indices in _instruction_records("".join(lines)):
+        words = instruction.split()
+        if not words or words[0].upper() != "RUN":
+            continue
+        if "apt-get" not in instruction or "install" not in instruction:
+            continue
+        text = "".join(lines[index] for index in indices)
+        # Positions in text just after "install" for each install without the flag.
+        # apt-get accepts options before "install" too, so the flag may sit in the match.
+        positions = [
+            match.end()
+            for match in install.finditer(text)
+            if "--no-install-recommends" not in match.group(0)
+            and not flag_in_same_command.match(text, match.end())
+        ]
+        if not positions:
+            continue
+        start = 0
+        for line_index in indices:
+            line = lines[line_index]
+            end = start + len(line)
+            columns = [pos - start for pos in positions if start < pos <= end]
+            start = end
+            if not columns:
                 continue
-        new_lines.append(line)
+            edited = line
+            for column in sorted(columns, reverse=True):
+                edited = edited[:column] + " --no-install-recommends" + edited[column:]
+            new_lines[line_index] = edited
+            if line_index + 1 not in touched:
+                touched.append(line_index + 1)
 
     if not touched:
         return lines, None
     return new_lines, f"added --no-install-recommends on line(s) {', '.join(map(str, touched))}"
+
+
+def _copy_can_replace(arguments: List[str]) -> bool:
+    """Whether COPY does the same as ADD with these arguments."""
+    options = [word for word in arguments if word.startswith("--")]
+    if any(option.split("=")[0] in _ADD_ONLY_OPTIONS for option in options):
+        return False
+    paths = [word for word in arguments if not word.startswith("--")]
+    try:
+        # The JSON form: ADD ["source", "destination"]
+        paths = [str(path) for path in json.loads(" ".join(paths))]
+    except (TypeError, ValueError):
+        paths = [path.strip("\"'") for path in paths]
+    # The last path is the destination.
+    return not any(
+        "$" in source or _REMOTE_SOURCE.match(source) or _ARCHIVE_SOURCE.search(source)
+        for source in paths[:-1]
+    )
 
 
 def _add_to_copy(lines: List[str]) -> Tuple[List[str], Optional[str]]:
@@ -206,23 +301,18 @@ def _add_to_copy(lines: List[str]) -> Tuple[List[str], Optional[str]]:
 
     ADD from a URL or of a tarball has behaviour COPY does not replicate
     (fetching, auto-extraction), so those are left alone - converting them would
-    silently change what the build produces.
+    break the build or silently change what it produces. A variable in a source
+    can hold either one, so it is left alone too.
     """
-    new_lines, touched = [], []
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped.upper().startswith("ADD "):
-            new_lines.append(line)
+    new_lines, touched = list(lines), []
+    for index, words in (item for stage in build_stages(lines) for item in stage):
+        if words[0].upper() != "ADD":
             continue
-        arguments = stripped[4:].strip()
-        if re.match(r"https?://|git@|github\.com", arguments, re.IGNORECASE):
-            new_lines.append(line)
+        if not _copy_can_replace(words[1:]):
             continue
-        if re.search(r"\.(tar|tgz|tar\.gz|tar\.bz2|tar\.xz|zip)\b", arguments, re.IGNORECASE):
-            new_lines.append(line)
-            continue
-        new_lines.append(line.replace("ADD ", "COPY ", 1).replace("add ", "COPY ", 1))
-        touched.append(index + 1)
+        new_lines[index] = re.sub(r"^(\s*)ADD\b", r"\1COPY", lines[index], flags=re.IGNORECASE)
+        if new_lines[index] != lines[index]:
+            touched.append(index + 1)
 
     if not touched:
         return lines, None
@@ -231,7 +321,6 @@ def _add_to_copy(lines: List[str]) -> Tuple[List[str], Optional[str]]:
 
 EDIT_HANDLERS = {
     "add_user": _add_user,
-    "add_healthcheck": _add_healthcheck,
     "apt_no_recommends": _apt_no_recommends,
     "add_to_copy": _add_to_copy,
 }
@@ -277,7 +366,8 @@ def apply_to_dockerfile(
     """
     result = FixResult()
 
-    with open(dockerfile_path, "r", encoding="utf-8") as handle:
+    # newline="" here and below keeps the line endings of the file as they are.
+    with open(dockerfile_path, "r", encoding="utf-8", newline="") as handle:
         result.original_content = handle.read()
 
     lines = result.original_content.splitlines(keepends=True)
@@ -288,7 +378,16 @@ def apply_to_dockerfile(
         handler = EDIT_HANDLERS.get(edit["edit_kind"])
         if not handler:
             continue
-        new_lines, description = handler(lines)
+        try:
+            reason = _user_needs_review(lines) if handler is _add_user else None
+            new_lines, description = (lines, None) if reason else handler(lines)
+        except DockerfileError as exc:
+            result.skipped.insert(0, {**edit, "reason": f"{exc}; fix that first"})
+            continue
+        if reason:
+            # First, because the output only shows the first few manual items.
+            result.skipped.insert(0, {**edit, "reason": reason})
+            continue
         if description is None:
             # The condition was already satisfied - nothing to do, and saying
             # otherwise would overstate what the run changed.
@@ -307,14 +406,25 @@ def apply_to_dockerfile(
         return result
 
     if backup:
-        backup_path = f"{dockerfile_path}.bak"
+        backup_path = _free_backup_path(dockerfile_path)
         shutil.copy2(dockerfile_path, backup_path)
         result.backup_path = backup_path
 
-    with open(dockerfile_path, "w", encoding="utf-8") as handle:
+    with open(dockerfile_path, "w", encoding="utf-8", newline="") as handle:
         handle.write(result.new_content)
 
     return result
+
+
+def _free_backup_path(path: str) -> str:
+    """Return ``path.bak``, or ``path.bak.1`` and so on when that name is taken."""
+    candidate = f"{path}.bak"
+    number = 0
+    # lexists: copying onto a dangling link would write to the link's target.
+    while os.path.lexists(candidate):
+        number += 1
+        candidate = f"{path}.bak.{number}"
+    return candidate
 
 
 def rescan(dockerfile_path: str, offline: bool = False) -> Optional[int]:
