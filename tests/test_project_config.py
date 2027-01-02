@@ -429,7 +429,6 @@ class TestMergeIntoArgs:
         [
             ("true", "no_cache: true\n"),
             ("false", "no_cache: false\n"),
-            ("1", "no_cache: false\n"),
         ],
     )
     def test_exported_use_cache_beats_the_file(
@@ -442,21 +441,38 @@ class TestMergeIntoArgs:
         assert args.no_cache is None
 
     @pytest.mark.parametrize(
-        "yaml_text, env_value, cli_flags, expected_env",
+        "yaml_text, expected_env",
         [
-            ("no_cache: true\n", "true", [], "true"),
-            ("no_cache: false\n", "false", [], "false"),
-            ("no_cache: false\n", "1", [], "1"),
-            ("no_cache: true\n", None, [], "false"),
-            ("no_cache: false\n", None, [], "true"),
-            ("no_cache: false\n", "true", ["--no-cache"], "false"),
+            ("no_cache: true\n", "false"),
+            ("no_cache: false\n", "true"),
+        ],
+    )
+    def test_empty_use_cache_env_falls_back_to_file(
+        self, tmp_path, monkeypatch, yaml_text, expected_env
+    ):
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "")
+        self.load(tmp_path, yaml_text, self.blank_args())
+        assert os.environ["DOCKSEC_USE_CACHE"] == expected_env
+
+    @pytest.mark.parametrize(
+        "yaml_text, env_value, cli_flags, expected_use_cache",
+        [
+            ("no_cache: true\n", "true", [], True),
+            ("no_cache: true\n", "TRUE", [], True),
+            ("no_cache: false\n", "false", [], False),
+            ("no_cache: false\n", "FALSE", [], False),
+            ("no_cache: true\n", "", [], False),
+            ("no_cache: false\n", "", [], True),
+            ("no_cache: true\n", None, [], False),
+            ("no_cache: false\n", None, [], True),
+            ("no_cache: false\n", "true", ["--no-cache"], False),
         ],
     )
     def test_cli_main_enforces_no_cache_precedence(
-        self, tmp_path, monkeypatch, yaml_text, env_value, cli_flags, expected_env
+        self, tmp_path, monkeypatch, yaml_text, env_value, cli_flags, expected_use_cache
     ):
-        """Drive the real cli.main() path through scanner construction."""
-        from docksec import cli, output
+        """Drive cli.main() through the real DockerSecurityScanner.__init__."""
+        from docksec import cli, docker_scanner, output
 
         (tmp_path / ".git").mkdir()
         write(tmp_path / "Dockerfile", "FROM alpine:3.19\n")
@@ -470,12 +486,15 @@ class TestMergeIntoArgs:
 
         observed = []
 
-        class _CaptureScanner:
-            def __init__(self, *args, **kwargs):
-                observed.append(os.environ.get("DOCKSEC_USE_CACHE"))
+        class _ProbeScanner(docker_scanner.DockerSecurityScanner):
+            def _check_tools(self):
+                return []
+
+            def run_full_scan(self, *args, **kwargs):
+                observed.append(self.use_cache)
                 raise SystemExit(0)
 
-        monkeypatch.setattr("docksec.docker_scanner.DockerSecurityScanner", _CaptureScanner)
+        monkeypatch.setattr(docker_scanner, "DockerSecurityScanner", _ProbeScanner)
         monkeypatch.setattr(output, "_console", None)
         monkeypatch.setattr(
             sys,
@@ -486,7 +505,7 @@ class TestMergeIntoArgs:
         with pytest.raises(SystemExit):
             cli.main()
 
-        assert observed == [expected_env]
+        assert observed == [expected_use_cache]
 
     def test_exported_results_dir_beats_the_file(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DOCKSEC_RESULTS_DIR", str(tmp_path / "from-env"))

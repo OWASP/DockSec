@@ -898,7 +898,8 @@ def _main_impl(audit_state: _AuditState) -> int:
     if args.compact_output:
         os.environ["DOCKSEC_COMPACT_OUTPUT"] = "true"
 
-    # --no-cache: the scanner (and every per-service scanner in compose runs)
+    # --no-cache from the CLI overrides both DOCKSEC_USE_CACHE and .docksec.yml;
+    # DockerSecurityScanner (and every per-service scanner in compose runs)
     # reads DOCKSEC_USE_CACHE at construction time.
     if args.no_cache:
         os.environ["DOCKSEC_USE_CACHE"] = "false"
