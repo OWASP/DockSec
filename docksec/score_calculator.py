@@ -164,6 +164,10 @@ class SecurityScoreCalculator:
         ):
             breakdown['configuration'] = None
 
+        # The same for a compose file that cannot be read or has no services.
+        if results.get('scan_mode') == 'compose' and results.get('total_services') == 0:
+            breakdown['dockerfile'] = breakdown['configuration'] = None
+
         # Weighted average over the axes that were actually measured. Weights
         # are renormalized across the measured set so an unmeasured axis is
         # neither a free 100 nor a penalty.
@@ -341,14 +345,10 @@ class SecurityScoreCalculator:
         """The Dockerfile text of a scan.
 
         For a compose scan dockerfile_path is the compose file, so only the
-        Dockerfiles written inside it are read: nothing else checks them. A
-        backslash at the end of one must not pull in the next FROM.
+        Dockerfiles written inside it are read: nothing else checks them.
         """
         if results.get('scan_mode') == 'compose':
-            return '\n'.join(
-                text.rstrip().rstrip('\\')
-                for text in results.get('inline_dockerfiles', [])
-            )
+            return '\n'.join(results.get('inline_dockerfiles', []))
         return cls._read_dockerfile(results.get('dockerfile_path', ''))
 
     @staticmethod
@@ -650,7 +650,9 @@ class SecurityScoreCalculator:
         # reproducible and may pull a future image with unknown vulnerabilities.
         # ------------------------------------------------------------------
         if dockerfile_content:
-            penalty = self._base_image_penalty(dockerfile_content)
+            # Each inline Dockerfile has its own build arguments and stages.
+            dockerfiles = results.get('inline_dockerfiles', []) if is_compose else [dockerfile_content]
+            penalty = max(map(self._base_image_penalty, dockerfiles), default=0)
             if penalty:
                 logger.debug("Config score: mutable base image tag detected (-%s)", penalty)
                 score -= penalty

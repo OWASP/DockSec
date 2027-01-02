@@ -12,6 +12,7 @@ from docksec.compose_scanner import (
     ComposeScanner,
     expand_compose_defaults,
 )
+from docksec.score_calculator import SecurityScoreCalculator
 
 @pytest.fixture
 def valid_compose_file(tmp_path):
@@ -496,6 +497,18 @@ def test_compose_orchestrator_passes_inline_dockerfiles_to_the_score(tmp_path):
     results = ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
 
     assert results["inline_dockerfiles"] == ["FROM alpine\nUSER root\n"]
+
+
+@pytest.mark.parametrize(
+    "content", ["services: [this is not a mapping", "services: {}", "include: [other.yml]"]
+)
+def test_a_compose_file_without_services_gets_no_score(tmp_path, content):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(content)
+
+    results = ComposeOrchestrator(str(compose), scan_only=True).run_full_scan()
+
+    assert SecurityScoreCalculator().get_score_breakdown(results)["overall"] is None
 
 
 def test_compose_orchestrator_unparseable_file_reports_zero_services(tmp_path):
