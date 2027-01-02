@@ -269,3 +269,6 @@ incomplete with the gap `FINDINGS_HIDDEN_BY_SCANNER_SETTINGS`, so
 `--incomplete-policy fail` exits `3`. To accept a finding without a gap, add it to
 [`.docksec-ignore.yml`](#waivers). Ignore comments inside the Dockerfile are
 applied and not counted.
+
+If the ignore file named in `TRIVY_IGNOREFILE` or `ignorefile` does not exist,
+DockSec prints a warning and uses no ignore file, not even `.trivyignore`.

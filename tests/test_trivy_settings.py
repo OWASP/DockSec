@@ -347,10 +347,24 @@ class TestIgnoreFile:
         assert trivy[-1].config == {}
         assert "ignorefile" in warnings.texts()[0]
 
-    def test_missing_file_falls_back_to_the_default(self, workdir, trivy, monkeypatch):
+    @pytest.mark.parametrize("named_in", ["environment", "trivy.yaml"])
+    def test_missing_file_is_not_replaced_by_the_default(
+        self, workdir, trivy, warnings, monkeypatch, named_in
+    ):
+        """Without --ignorefile, Trivy would read .trivyignore and DockSec would not report it."""
         (workdir / ".trivyignore").write_text("x")
+        if named_in == "environment":
+            monkeypatch.setenv("TRIVY_IGNOREFILE", "missing")
+        else:
+            (workdir / "trivy.yaml").write_text("ignorefile: missing\n")
+        assert trivy_settings.ignore_file() is None
+        assert self.used(trivy) not in (None, ".trivyignore", "missing")
+        assert len(warnings.texts()) == 1 and "missing" in warnings.texts()[0]
+
+    def test_missing_file_without_a_default(self, trivy, warnings, monkeypatch):
         monkeypatch.setenv("TRIVY_IGNOREFILE", "missing")
-        assert self.used(trivy) == ".trivyignore"
+        assert self.used(trivy) is None
+        assert "missing" in warnings.texts()[0]
 
     def test_comparison_uses_an_empty_file(self, workdir, trivy):
         (workdir / ".trivyignore").write_text("x")

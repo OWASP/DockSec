@@ -77,6 +77,14 @@ def test_ignore_file_name_that_is_not_text(run, project, name):
     assert "DS002" in ids, res.describe()
 
 
+def test_missing_ignore_file_is_not_replaced(run, project):
+    (project / ".trivyignore").write_text("DS-0002\n")
+    (project / "trivy.yaml").write_text("ignorefile: missing.txt\n")
+    res, ids, gaps = scan(run, project)
+    assert "DS002" in ids and not gaps, res.describe()
+    assert "missing.txt" in res.err, res.describe()
+
+
 def test_no_gap_without_ignore_files(run, project):
     res, ids, gaps = scan(run, project)
     assert {"DS002", "DL3018"} <= ids and not gaps, res.describe()

@@ -279,21 +279,26 @@ def run_scan(
 ) -> subprocess.CompletedProcess:
     """``run`` for a command that scans, which also applies the ignore file."""
     path = ignore_file()
-    if path is None:
+    if path is None and not os.path.exists(DEFAULT_IGNORE_FILE):
         return run(cmd, **kwargs)
     # Named explicitly, so Trivy cannot use another file than DockSec reports. To
     # use none, it needs an empty file: Trivy 0.74 reads .trivyignore when the
     # value is empty.
-    with contextlib.nullcontext(path) if use_ignore_file else temporary_file("", ".txt") as used:
+    with (
+        contextlib.nullcontext(path) if path and use_ignore_file else temporary_file("", ".txt")
+    ) as used:
         return run([*cmd[:2], "--ignorefile", used, *cmd[2:]], **kwargs)
 
 
 def ignore_file() -> Optional[str]:
     """The path of the ignore file to apply, or None if there is none."""
-    for path in (_effective().get("ignorefile"), DEFAULT_IGNORE_FILE):
-        if path and os.path.exists(path):
-            return path
-    return None
+    path = _effective().get("ignorefile")
+    if path and not os.path.exists(path):
+        # Trivy refuses to run. Another file could hide findings nobody meant to waive.
+        _warn_once(f"The Trivy ignore file {path} does not exist, so no ignore file is used")
+        return None
+    path = path or DEFAULT_IGNORE_FILE
+    return path if os.path.exists(path) else None
 
 
 def fingerprint() -> str:
