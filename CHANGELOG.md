@@ -4,6 +4,49 @@ All notable changes to DockSec are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- **The press page shows outlet-branded square cards.** All press, podcast,
+  video, talk and authored entries appear as responsive cards with publisher
+  marks or video previews, and jump links lead to each of the four sections.
+  Original destinations and section anchors are unchanged. (#780)
+
+- **The homepage shows GitHub stars, contributors, open issues and one combined
+  Downloads + pulls count.** The count adds PyPI downloads, Docker Hub pulls and
+  the GHCR package total, with source links and a snapshot timestamp. It
+  refreshes hourly and keeps the last snapshot if a source fails. (#776)
+
+- **The end-of-life check now covers Docker Official Images pulled from Amazon
+  ECR Public.** `public.ecr.aws/docker/library/` is read as Docker Hub, so an
+  end-of-life image there gets the same HIGH finding. `--fail-on high` can start
+  failing on such Dockerfiles. Other ECR Public repositories are still skipped
+  and counted in the coverage note. (#757)
+
+### Fixed
+
+- **The documentation site and README showed outdated release examples and had
+  accessibility problems.** README pins now use DockSec 2027.1.1, and current
+  website examples and the navbar use the package version. The homepage GitHub
+  Actions and GitLab snippets were corrected, the install command is readable in
+  light mode, and the homepage and search page now have a main landmark for
+  keyboard and screen reader navigation. (#770)
+
+- **Compose fix plans merged Dockerfile edits from different services and named
+  the wrong file.** Edits are now grouped per service and keep each service's
+  Dockerfile path, and the fix plan shows the service and Dockerfile for Compose
+  runs. Single-Dockerfile output is unchanged. (#768)
+
+- **`compose-plaintext-secret-env` now also checks `build.args` in Compose
+  files.** Before, a token written literally in `build.args` (map or list form)
+  produced no finding. The finding keeps the same rule ID, so waivers and the
+  score cap of 20 apply, and its subject is `build.args.NAME` so a baseline can
+  tell it from an `environment` entry of the same name. Arguments without a
+  value or with a variable such as `${NPM_TOKEN}` are not reported. A stack with
+  a literal secret there now gets a HIGH finding, so `--fail-on high` can start
+  failing, and the score version is now 18. (#761)
+
+## 2027.1.1
+
 ### Security
 
 - **Compose and Dockerfile secrets with `key=val` inside the value are now fully
