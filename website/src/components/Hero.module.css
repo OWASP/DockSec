@@ -49,6 +49,10 @@
   margin: 0 auto var(--ds-space-lg);
 }
 
+.privacy {
+  margin: 0 0 var(--ds-space-lg);
+}
+
 .actions {
   display: flex;
   gap: var(--ds-space-sm);
@@ -72,6 +76,13 @@
   padding: 0.65rem 0.9rem;
   cursor: pointer;
   transition: border-color 0.15s ease;
+}
+
+.install code {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  padding: 0;
 }
 
 .install:hover,

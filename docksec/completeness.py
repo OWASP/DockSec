@@ -249,6 +249,15 @@ def build(
             f"could not be found ({paths}); their builds were not inspected.",
         )
 
+    unscanned_builds = results.get("unscanned_builds") or []
+    if unscanned_builds:
+        builds = ", ".join(f"{b['service']}: {b['reason']}" for b in unscanned_builds)
+        completeness.detection_gap(
+            "COMPOSE_BUILD_NOT_SCANNED",
+            f"The Dockerfile of {len(unscanned_builds)} compose service(s) was not "
+            f"scanned because it is not a local file ({builds}).",
+        )
+
     failed_services = results.get("failed_services") or []
     if failed_services:
         names = []

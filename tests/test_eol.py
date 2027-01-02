@@ -604,6 +604,125 @@ class TestCliWiring(_DockerfileTestCase):
         self.assertEqual(results["json_data"], [])
 
 
+class TestComposeServices(_DockerfileTestCase):
+    """The Dockerfile of a compose service is checked like a single one."""
+
+    def _stack(self, dockerfiles, target=None):
+        """One service per Dockerfile, named by its folder."""
+        lines = ["services:"]
+        for name, content in dockerfiles.items():
+            folder = Path(self._tmp.name) / name
+            folder.mkdir()
+            (folder / "Dockerfile").write_text(content, encoding="utf-8")
+            lines += [f"  {name}:", "    build:", f"      context: ./{name}"]
+            lines += [f"      target: {target}"] if target else []
+        lines += ["  db:", "    image: postgres:16", ""]
+        path = Path(self._tmp.name) / "compose.yml"
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return str(path)
+
+    def _main(self, compose, *extra_argv):
+        from docksec.cli import main
+
+        scan = {
+            "json_data": [],
+            "dockerfile_scan": {"skipped": False, "success": True, "output": ""},
+            "image_scan": {"skipped": True, "success": True, "output": ""},
+        }
+        argv = ["docksec", "-c", compose, "--scan-only", "--json", "--no-config"]
+        with (
+            patch("sys.argv", [*argv, *extra_argv]),
+            patch("docksec.compose_scanner.DockerSecurityScanner") as service_scanner,
+            patch("docksec.docker_scanner.DockerSecurityScanner") as cls,
+            patch("docksec.eol.date") as fake_date,
+            patch("docksec.ignore.find_default_ignore_file", return_value=None),
+        ):
+            fake_date.today.return_value = TODAY
+            fake_date.fromisoformat = date.fromisoformat
+            service_scanner.return_value.run_full_scan.side_effect = (
+                lambda *_, **__: {**scan, "json_data": []}
+            )
+            service_scanner.return_value.run_image_only_scan.side_effect = (
+                lambda *_, **__: {**scan, "json_data": []}
+            )
+            scanner = cls.return_value
+            scanner.get_security_score.return_value = 90.0
+            scanner.generate_all_reports.return_value = {}
+            scanner.RESULTS_DIR = self.cache_dir
+            code = 0
+            with patch("builtins.print"):
+                try:
+                    main()
+                except SystemExit as exc:
+                    code = exc.code or 0
+        results = scanner.generate_all_reports.call_args.args[0]
+        found = [f for f in results["json_data"] if f["VulnerabilityID"] == eol.RULE_ID]
+        return found, results, code
+
+    def test_an_end_of_life_base_image_is_reported_and_gated(self):
+        compose = self._stack({"web": "FROM python:3.8-slim\nUSER app\n"})
+
+        (finding,), results, code = self._main(compose, "--fail-on", "high")
+
+        self.assertEqual(finding["Severity"], "HIGH")
+        self.assertEqual(finding["Line"], 1)
+        service, _, path = finding["Target"].partition(" ")
+        self.assertEqual(service, "web")
+        self.assertTrue(path.endswith(os.path.join("web", "Dockerfile)")))
+        self.assertEqual(results["eol_check"]["checked"], 1)
+        self.assertEqual(code, 1)
+
+    def test_offline_and_no_eol_skip_the_lookup(self):
+        compose = self._stack({"web": "FROM python:3.8-slim\n"})
+        for flag in ("--offline", "--no-eol"):
+            with self.subTest(flag=flag):
+                self.fetch.reset_mock()
+
+                found, results, _ = self._main(compose, flag)
+
+                self.fetch.assert_not_called()
+                self.assertEqual(found, [])
+                self.assertFalse(results["eol_check"]["enabled"])
+
+    def test_the_build_target_decides_which_stage_ships(self):
+        content = (
+            "FROM python:3.8-slim AS dev\nUSER app\n"
+            "FROM python:3.13-slim AS prod\nUSER app\n"
+        )
+        for target, severity in (("dev", "HIGH"), ("0", "HIGH"), ("prod", "MEDIUM"),
+                                 (None, "MEDIUM"), ("missing", "MEDIUM")):
+            with self.subTest(target=target):
+                (finding,), _ = self.scan(content, build_target=target)
+                self.assertEqual(finding["Severity"], severity)
+        (finding,), _, _ = self._main(self._stack({"web": content}, target="dev"))
+        self.assertEqual(finding["Severity"], "HIGH")
+
+    def test_one_unreadable_dockerfile_does_not_hide_the_others(self):
+        compose = self._stack({
+            "broken": "FROM python:3.8-slim\nRUN <<EOF\necho hi\n",
+            "web": "FROM python:3.8-slim\n",
+        })
+
+        (finding,), results, _ = self._main(compose)
+
+        self.assertTrue(finding["Target"].startswith("web ("))
+        self.assertEqual(
+            results["eol_check"]["failed_products"], ["the base images of broken"]
+        )
+
+    def test_a_product_is_looked_up_once_also_when_it_fails(self):
+        compose = self._stack({
+            "a": "FROM python:3.8-slim\n", "b": "FROM python:3.13-slim\n",
+        })
+        self.fetch.side_effect = lambda product: None
+
+        found, results, _ = self._main(compose)
+
+        self.assertEqual(found, [])
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertEqual(results["eol_check"]["failed_products"], ["python"])
+
+
 class TestCompleteness(unittest.TestCase):
     def _results(self, eol_check=None):
         results = {
