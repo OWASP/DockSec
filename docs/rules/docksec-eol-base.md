@@ -10,6 +10,9 @@ within 90 days. Support dates come from [endoflife.date](https://endoflife.date)
 A tag can name two releases, and each is checked: `python:3.11-slim-bookworm` runs Python 3.11 on
 Debian 12, and `node:18-alpine3.20` runs Node.js 18 on Alpine 3.20.
 
+In a Compose scan, the Dockerfile of every service with a `build:` is checked. `build.target` decides
+which stage ships.
+
 A build stage that does not ship in the final image is reported one level lower: MEDIUM past end
 of life, LOW within 90 days.
 

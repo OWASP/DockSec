@@ -1239,15 +1239,25 @@ def _main_impl(audit_state: _AuditState) -> int:
             # Only product names are sent; a failed lookup is recorded as a
             # detection gap rather than failing the scan.
             eol_summary = None
-            if not run_compose_analysis and not args.image_only and args.dockerfile:
+            service_dockerfiles = results.get("service_dockerfiles") or []
+            if service_dockerfiles or (
+                not run_compose_analysis and not args.image_only and args.dockerfile
+            ):
                 from docksec import eol as eol_mod
                 eol_enabled = not args.no_eol and not args.offline
                 try:
-                    eol_findings, eol_summary = eol_mod.scan(
-                        args.dockerfile,
-                        cache_dir=scanner.RESULTS_DIR,
-                        enabled=eol_enabled,
-                    )
+                    if run_compose_analysis:
+                        eol_findings, eol_summary = eol_mod.scan_services(
+                            service_dockerfiles,
+                            cache_dir=scanner.RESULTS_DIR,
+                            enabled=eol_enabled,
+                        )
+                    else:
+                        eol_findings, eol_summary = eol_mod.scan(
+                            args.dockerfile,
+                            cache_dir=scanner.RESULTS_DIR,
+                            enabled=eol_enabled,
+                        )
                 except Exception as exc:
                     # An advisory, network-fed check must not abort the scan.
                     from docksec.utils import get_custom_logger
