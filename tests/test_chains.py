@@ -274,6 +274,20 @@ class TestExposedEscapePath(unittest.TestCase):
                         [c["chain_id"] for c in found], ["chain-exposed-escape-path"]
                     )
 
+    def test_socket_mount_interpolation_and_windows_drive_parsing(self):
+        self.assertEqual(
+            chains._parse_volume("${DOCKER_SOCK:-/var/run/docker.sock}:/s"),
+            ("${DOCKER_SOCK:-/var/run/docker.sock}", False),
+        )
+        self.assertEqual(
+            chains._parse_volume(r"${DOCKER_SOCK:-C:\docker\docker.sock}:/s"),
+            (r"${DOCKER_SOCK:-C:\docker\docker.sock}", False),
+        )
+        self.assertEqual(
+            chains._parse_volume(r"C:\docker\docker.sock:/s:ro"),
+            (r"C:\docker\docker.sock", True),
+        )
+
     def test_privileged_plus_exposure_is_critical(self):
         found = chains.detect(_stack({
             "web": {"image": "nginx", "ports": ["80:80"], "privileged": True}

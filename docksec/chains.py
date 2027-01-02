@@ -226,6 +226,42 @@ def _is_true(value) -> bool:
     return str(value).lower() in ("true", "yes", "on", "y")
 
 
+def _split_short_volume(spec: str) -> List[str]:
+    """Split a short-syntax volume at colons outside Compose interpolations."""
+    parts = []
+    current = []
+    brace_depth = 0
+    index = 0
+    while index < len(spec):
+        if spec[index:index + 2] == "${":
+            brace_depth += 1
+            current.extend(("$", "{"))
+            index += 2
+            continue
+        char = spec[index]
+        if char == "}" and brace_depth:
+            brace_depth -= 1
+            current.append(char)
+            index += 1
+            continue
+        if char == ":" and brace_depth == 0:
+            is_windows_drive = (
+                index == 1
+                and spec[0].isalpha()
+                and index + 1 < len(spec)
+                and spec[index + 1] in ("/", "\\")
+            )
+            if not is_windows_drive:
+                parts.append("".join(current))
+                current = []
+                index += 1
+                continue
+        current.append(char)
+        index += 1
+    parts.append("".join(current))
+    return parts
+
+
 def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
     """Return ``(source, read_only)`` for a named volume or host bind mount, else ``None``."""
     if isinstance(entry, dict):
@@ -240,7 +276,7 @@ def _parse_volume(entry) -> Optional[Tuple[str, bool]]:
     text = str(entry).strip()
     if ":" not in text:
         return None
-    parts = text.split(":")
+    parts = _split_short_volume(text)
     source = parts[0].strip()
     if not source:
         return None
@@ -264,22 +300,51 @@ def _mounts_docker_socket(entry) -> bool:
         return False
 
     source, _ = parsed
-    if source.rstrip("/") in (
-        "${XDG_RUNTIME_DIR}/docker.sock",
-        "~/.docker/run/docker.sock",
-    ):
-        return True
-    if not source.startswith("/"):
-        return False
+    source = source.rstrip("/")
+
+    def is_known_path(path: str) -> bool:
+        normalized = _normalize_posix_path(path)
+        return (
+            normalized in ("/var/run/docker.sock", "/run/docker.sock")
+            or re.fullmatch(
+                r"/run/user/\d+/(?:[^/]+/)*docker\.sock", normalized
+            ) is not None
+        )
+
+    xdg_match = re.fullmatch(
+        r"(?:\$XDG_RUNTIME_DIR|\$\{XDG_RUNTIME_DIR\})(?:/(.*))?", source
+    )
+    if xdg_match:
+        suffix = posixpath.normpath(
+            (xdg_match.group(1) or "docker.sock").lstrip("/")
+        )
+        return (
+            not suffix.startswith("..")
+            and re.fullmatch(r"(?:[^/]+/)*docker\.sock", suffix) is not None
+        )
+
+    xdg_default = re.fullmatch(
+        r"\$\{XDG_RUNTIME_DIR:-([^}]+)\}(?:/(.*))?", source
+    )
+    if xdg_default:
+        suffix = (xdg_default.group(2) or "").lstrip("/")
+        return is_known_path(posixpath.join(xdg_default.group(1), suffix))
+
+    docker_default = re.fullmatch(r"\$\{DOCKER_SOCK:-([^}]+)\}", source)
+    if docker_default:
+        return is_known_path(docker_default.group(1))
 
     normalized = _normalize_posix_path(source)
-    return (
-        normalized in (
-            "/var/run/docker.sock",
-            "/run/docker.sock",
-        )
-        or re.fullmatch(r"/run/user/\d+/docker\.sock", normalized) is not None
-    )
+    if normalized == "/~/.docker/run/docker.sock":
+        return True
+
+    if source.startswith("/"):
+        return is_known_path(source)
+
+    parent_prefix = re.match(r"^(?:\.\./)+", source)
+    if not parent_prefix:
+        return False
+    return is_known_path("/" + source[parent_prefix.end():])
 
 
 def _is_sensitive_host_path(source: str) -> bool:

@@ -80,4 +80,4 @@ ignores:
 ## References
 
 - Implementation: [`docksec/compose_scanner.py`](https://github.com/OWASP/DockSec/blob/main/docksec/compose_scanner.py)
-- [All compose rules](index.md) ? [Exploit chains](../exploit-chains.md)
+- [All compose rules](index.md) - [Exploit chains](../exploit-chains.md)
