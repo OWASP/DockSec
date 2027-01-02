@@ -24,7 +24,7 @@ Dockerfile changes
   - [HIGH] Add a non-root USER before CMD/ENTRYPOINT (line 7)
 
 Compose changes
-  - [HIGH] Move the value to a Docker secret and reference it with a _FILE variable (db)
+  - [HIGH] Move the value to a Docker secret and reference it with a _FILE variable, or use a build secret for build args (db)
 
 Applying all of the above resolves 4 of 5 finding(s); 1 has no mechanical fix yet.
 

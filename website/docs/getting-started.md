@@ -29,14 +29,14 @@ published to both GHCR and Docker Hub:
 docker run --rm -v "$PWD:/github/workspace" \
   -e INPUT_DOCKERFILE=Dockerfile \
   -e INPUT_SCAN_ONLY=true \
-  ghcr.io/owasp/docksec:2026.12.30
+  ghcr.io/owasp/docksec:DOCKSEC_RELEASE_VERSION
 ```
 
 ```bash
 docker run --rm -v "$PWD:/github/workspace" \
   -e INPUT_DOCKERFILE=Dockerfile \
   -e INPUT_SCAN_ONLY=true \
-  owasp/docksec:2026.12.30
+  owasp/docksec:DOCKSEC_RELEASE_VERSION
 ```
 
 Check that everything is in place:
@@ -74,7 +74,7 @@ docksec --compose docker-compose.yml --scan-only
 ## Gate a build
 
 ```bash
-docksec Dockerfile --scan-only --fail-on high
+docksec Dockerfile --scan-only --fail-on high --incomplete-policy fail
 ```
 
 Exit codes are deliberately distinct, because "found problems" and "could not
@@ -87,13 +87,13 @@ look" need different responses in CI:
 | `2` | Usage error - bad flags or missing input |
 | `3` | Incomplete scan - a scanner could not run |
 
-Exit `3` matters. A scan that could not inspect an image is not a clean scan,
-and treating it as one is how a broken gate passes silently.
+Use `--incomplete-policy fail` to make detection gaps fail the gate with
+exit `3`. The default policy, `warn`, reports gaps and continues.
 
 ## Add the AI pass
 
-Optional, and off by default. It correlates over the finished finding set
-rather than reading the file on its own:
+Install the optional AI dependencies and configure a provider to get AI
+analysis of the scan findings:
 
 ```bash
 pip install "docksec[ai]"
@@ -101,8 +101,9 @@ export ANTHROPIC_API_KEY=...
 docksec Dockerfile --provider anthropic
 ```
 
-Secret-looking values are masked before anything reaches a provider. Run
-`--scan-only` if you would rather nothing left the machine at all.
+DockSec masks recognized secret patterns before sending content to an AI
+provider. Use `--scan-only` to skip the AI pass. For network isolation, see
+[offline mode and tool telemetry](./privacy#offline-mode).
 
 ## Next
 

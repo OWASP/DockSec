@@ -493,6 +493,56 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         score = self.calc._calculate_config_score(_results(), content)
         self.assertEqual(score, 65.0)
 
+    def test_scanner_helper_disable_and_none_are_not_healthchecks(self):
+        """Scoring uses the Compose scanner helper for disable and NONE."""
+        from docksec.compose_scanner import _service_defines_healthcheck
+
+        disabled = {"healthcheck": {"disable": True, "test": ["CMD", "true"]}}
+        none_test = {"healthcheck": {"test": ["NONE"]}}
+        active = {"healthcheck": {"test": ["CMD", "true"]}}
+        self.assertFalse(_service_defines_healthcheck(disabled))
+        self.assertFalse(_service_defines_healthcheck(none_test))
+        self.assertTrue(_service_defines_healthcheck(active))
+        self.assertEqual(
+            self.calc._calculate_config_score(
+                _results(),
+                "services:\n  web:\n    image: nginx:1.31.6-alpine\n"
+                "    healthcheck:\n      disable: true\n"
+                '      test: ["CMD", "true"]\n',
+            ),
+            65.0,
+        )
+        self.assertEqual(
+            self.calc._calculate_config_score(
+                _results(),
+                "services:\n  web:\n    image: nginx:1.31.6-alpine\n"
+                "    healthcheck:\n"
+                '      test: ["NONE"]\n',
+            ),
+            65.0,
+        )
+
+    def test_compose_malformed_healthcheck_list_or_string_deducts(self):
+        """A healthcheck list or string is not a mapping, so it is missing."""
+        cases = (
+            'services:\n  web:\n    image: nginx:1.31.6-alpine\n'
+            '    healthcheck: ["CMD", "true"]\n',
+            "services:\n  web:\n    image: nginx:1.31.6-alpine\n"
+            '    healthcheck: "CMD true"\n',
+        )
+        for content in cases:
+            with self.subTest(content=content):
+                with self.assertLogs(
+                    "docksec.score_calculator", level="DEBUG"
+                ) as captured:
+                    self.assertEqual(self._compose_score(content), 65.0)
+                self.assertTrue(
+                    any(
+                        "healthcheck is not a mapping" in line
+                        for line in captured.output
+                    )
+                )
+
     _HC = '    healthcheck:\n      test: ["CMD", "true"]\n'
 
     def _compose_score(self, content):
@@ -503,6 +553,7 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         for content in (
             "include:\n  - other.yaml\n",
             "include:\n  - other.yaml\nservices: {}\n",
+            "include:\n  - other.yaml\nservices: null\n",
         ):
             with self.subTest(content=content):
                 with self.assertLogs(
@@ -516,6 +567,18 @@ class TestComposeConfigurationAxis(unittest.TestCase):
                         for line in captured.output
                     )
                 )
+
+    def test_compose_services_null_or_non_dict_are_consistent(self):
+        """null and non-mapping services match: skip only when include is present."""
+        cases = {
+            "services: null\n": 65.0,
+            "services:\n  - web\n": 65.0,
+            "include:\n  - other.yaml\nservices: null\n": 75.0,
+            "include:\n  - other.yaml\nservices:\n  - web\n": 75.0,
+        }
+        for content, expected in cases.items():
+            with self.subTest(content=content):
+                self.assertEqual(self._compose_score(content), expected)
 
     def test_compose_mixed_stack_deducts(self):
         """One healthy service does not cover another without a healthcheck."""

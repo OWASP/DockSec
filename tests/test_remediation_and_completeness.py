@@ -12,6 +12,8 @@ from pathlib import Path
 from docksec import completeness as completeness_mod
 from docksec.remediation import (
     _best_fixed_version,
+    _compose_dockerfile_origin,
+    _looks_like_compose_file,
     _service_from_target,
     _upgrade_command,
     build_plan,
@@ -298,6 +300,47 @@ class TestFixPlan(unittest.TestCase):
         self.assertEqual(plan.total_count, 4)
         self.assertIn("resolves 3 of 4", plan.completion_claim())
 
+    def test_compose_dockerfile_edits_stay_per_service_and_file(self):
+        """Same rule on the same line in two service Dockerfiles was one edit
+        attributed to docker-compose.yml (#763)."""
+        findings = [
+            _rule("DS002", line=12, target="web (web/Dockerfile)"),
+            _rule("DS002", line=12, target="api (api/Dockerfile)"),
+        ]
+        plan = build_plan(findings, dockerfile_path="docker-compose.yml")
+        edits = {
+            (edit.get("service"), edit["file"]): edit["lines"]
+            for edit in plan.dockerfile_edits
+        }
+        self.assertEqual(edits, {
+            ("web", "web/Dockerfile"): [12],
+            ("api", "api/Dockerfile"): [12],
+        })
+        self.assertEqual(plan.resolved_count, 2)
+        self.assertTrue(all(
+            edit["file"] != "docker-compose.yml" for edit in plan.dockerfile_edits
+        ))
+
+    def test_compose_dockerfile_edit_still_merges_lines_in_one_file(self):
+        findings = [
+            _rule("DL3059", "LOW", line=20, target="web (web/Dockerfile)"),
+            _rule("DL3059", "LOW", line=22, target="web (web/Dockerfile)"),
+        ]
+        plan = build_plan(findings, dockerfile_path="compose.yaml")
+        (edit,) = plan.dockerfile_edits
+        self.assertEqual(edit["file"], "web/Dockerfile")
+        self.assertEqual(edit["service"], "web")
+        self.assertEqual(edit["lines"], [20, 22])
+        self.assertEqual(edit["finding_count"], 2)
+
+    def test_single_dockerfile_edits_keep_one_entry_per_rule(self):
+        findings = [_rule("DL3059", "LOW", line=line) for line in (20, 22)]
+        plan = build_plan(findings, dockerfile_path="Dockerfile")
+        (edit,) = plan.dockerfile_edits
+        self.assertEqual(edit["file"], "Dockerfile")
+        self.assertIsNone(edit.get("service"))
+        self.assertEqual(edit["lines"], [20, 22])
+
     def test_findings_without_a_mechanical_fix_are_counted_unresolved(self):
         findings = [
             _vuln("zlib", "1.2.11", None, vuln_id="CVE-NOFIX"),
@@ -535,6 +578,25 @@ class TestServiceFromTarget(unittest.TestCase):
         for target, expected in cases.items():
             with self.subTest(target=target):
                 self.assertEqual(_service_from_target(target), expected)
+
+    def test_compose_dockerfile_origin_splits_service_and_path(self):
+        self.assertEqual(
+            _compose_dockerfile_origin("web (web/Dockerfile)"),
+            ("web", "web/Dockerfile"),
+        )
+        self.assertEqual(
+            _compose_dockerfile_origin(r"api (C:\repo\api\Dockerfile)"),
+            ("api", r"C:\repo\api\Dockerfile"),
+        )
+        for target in ("Dockerfile", "my service (Dockerfile)", "web (   )", None, ""):
+            with self.subTest(target=target):
+                self.assertEqual(_compose_dockerfile_origin(target), (None, None))
+
+    def test_compose_filenames_are_recognised(self):
+        self.assertTrue(_looks_like_compose_file("docker-compose.yml"))
+        self.assertTrue(_looks_like_compose_file("/repo/compose.yaml"))
+        self.assertFalse(_looks_like_compose_file("web/Dockerfile"))
+        self.assertFalse(_looks_like_compose_file("Dockerfile"))
 
 
 class TestSuggestBaseImagePin(unittest.TestCase):

@@ -603,6 +603,61 @@ def test_cli_reports_a_missing_dockerfile_as_a_gap(
         assert "api: Dockerfile.missing" in gap["message"]
 
 
+@pytest.mark.parametrize("image", ["", "    image: example/api:1.0\n"])
+@pytest.mark.parametrize(
+    "build, reason",
+    [
+        ("{context: ., dockerfile_inline: FROM alpine}", "dockerfile_inline"),
+        ("https://user:s3cret@example.com/app.git", "remote build context"),
+        ("{context: 'git@github.com:example/app.git'}", "remote build context"),
+        (".", None),
+    ],
+)
+def test_cli_reports_a_build_without_a_local_dockerfile_as_a_gap(
+    tmp_path, mocker, capsys, build, reason, image
+):
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3.20\n")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  api:\n    build: {build}\n{image}")
+    mocker.patch(
+        "docksec.docker_scanner.DockerSecurityScanner._check_tools",
+        return_value=[],
+    )
+    scanner = mocker.patch("docksec.compose_scanner.DockerSecurityScanner").return_value
+    ok = {"success": True, "output": ""}
+    scanner.run_image_only_scan.return_value = {"image_scan": ok, "json_data": []}
+    scanner.run_full_scan.return_value = {
+        "dockerfile_scan": ok, "image_scan": ok, "json_data": []
+    }
+    mocker.patch.dict("os.environ")
+    # The CLI binds its console to capsys's stream; undo that after the test.
+    mocker.patch("docksec.output._console", None)
+    mocker.patch.dict("docksec.output._state")
+    argv = ["docksec", "--compose", str(compose), "--scan-only", "--offline"]
+    argv += ["--no-config", "--no-epss", "--json", "--fail-on", "critical"]
+    argv += ["--incomplete-policy", "fail", "--output-dir", str(tmp_path)]
+    mocker.patch("sys.argv", argv)
+
+    exit_code = 0
+    try:
+        cli.main()
+    except SystemExit as exc:
+        exit_code = exc.code or 0
+
+    completeness = json.loads(capsys.readouterr().out)["scan_info"]["completeness"]
+    if reason is None:
+        assert exit_code == 0
+        assert completeness["complete"]
+        return
+    assert exit_code == 3
+    (gap,) = completeness["gaps"]
+    assert gap["impact"] == "detection"
+    assert gap["code"] == "COMPOSE_BUILD_NOT_SCANNED"
+    assert f"api: {reason}" in gap["message"]
+    # A URL can hold a token, so it is not repeated.
+    assert "s3cret" not in gap["message"]
+
+
 def test_compose_orchestrator_passes_offline_to_service_scanners(valid_compose_file, mocker):
     mock_scanner = mocker.patch('docksec.compose_scanner.DockerSecurityScanner')
     mock_scanner.return_value.run_image_only_scan.return_value = {
@@ -976,6 +1031,33 @@ def test_plaintext_secret_env_detects_url_passwords(tmp_path, env_block, expecte
     assert bool(findings) is expected_finding
     if expected_finding:
         assert "hunter2" not in str(findings[0])
+
+
+@pytest.mark.parametrize(
+    "args, subjects",
+    [
+        ("{NPM_TOKEN: hunter2, NODE_ENV: production}", ["build.args.NPM_TOKEN"]),
+        ("[NPM_TOKEN=hunter2, NODE_ENV=production]", ["build.args.NPM_TOKEN"]),
+        ("{NPM_TOKEN: '${NPM_TOKEN:-hunter2}'}", ["build.args.NPM_TOKEN"]),
+        ("{PIP_INDEX_URL: 'https://ci:hunter2@pypi.example.com'}", ["build.args.PIP_INDEX_URL"]),
+        # The value comes from the shell.
+        ("{NPM_TOKEN: '${NPM_TOKEN}', DB_PASSWORD: }", []),
+        ("[NPM_TOKEN]", []),
+    ],
+)
+def test_plaintext_secret_env_covers_build_args(tmp_path, args, subjects):
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(f"services:\n  web:\n    build:\n      context: .\n      args: {args}\n")
+
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    findings = [
+        f for f in scanner.scan()
+        if f["VulnerabilityID"] == "compose-plaintext-secret-env"
+    ]
+    assert [f["Subject"] for f in findings] == subjects
+    assert all(f["Severity"] == "HIGH" for f in findings)
+    assert "hunter2" not in str(findings)
 
 
 def test_a_refused_scanner_propagates_instead_of_failing_a_service(valid_compose_file, mocker):

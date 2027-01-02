@@ -71,7 +71,11 @@ _UNKNOWN_COMPOSE_HEALTHCHECK = (
 #      BOM no longer hides them
 #  16: names that end in PASS, PASSPHRASE or PASSCODE, such as DB_PASS, are
 #      credentials in ENV and in a compose environment
-#  17: the HEALTHCHECK check reads the final image's instruction, so
+#  17: end-of-life base images in the Dockerfiles of compose services are
+#      scored, as in a single-file scan
+#  18: plaintext secrets in the build args of a compose service are scored like
+#      those in its environment
+#  19: the HEALTHCHECK check reads the final image's instruction, so
 #      HEALTHCHECK NONE, a comment, or a check only in a build stage now
 #      deducts. Compose YAML needs an active healthcheck on every local
 #      service (same-file extends followed); disable: true or test: NONE
@@ -85,7 +89,7 @@ _UNKNOWN_COMPOSE_HEALTHCHECK = (
 # changes the fix order, never the score, and adding those signals needed
 # no version bump. Pinned by
 # test_priority_and_exploitation_signals_do_not_move_the_score.
-SCORE_VERSION = 17
+SCORE_VERSION = 19
 
 
 class SecurityScoreCalculator:
@@ -573,12 +577,12 @@ class SecurityScoreCalculator:
         unknown and is not deducted.
         """
         services = data.get("services")
-        if not services:
+        # null, missing, empty, and non-mapping services are the same: local
+        # healthchecks are unknown when include is present, otherwise missing.
+        if not isinstance(services, dict) or not services:
             if "include" in data:
                 logger.debug(_UNKNOWN_COMPOSE_HEALTHCHECK)
                 return True
-            return False
-        if not isinstance(services, dict):
             return False
         return all(cls._compose_service_healthy(services, name) for name in services)
 
@@ -614,6 +618,10 @@ class SecurityScoreCalculator:
             if isinstance(healthcheck, dict):
                 merged.update(healthcheck)
             elif healthcheck is not None:
+                logger.debug(
+                    "Config score: Compose healthcheck is not a mapping; "
+                    "treating as disabled"
+                )
                 merged = {"disable": True}
 
         if _service_defines_healthcheck({"healthcheck": merged}):

@@ -13,6 +13,7 @@ from docksec.chains import (
     _is_root_user,
     _is_sensitive_host_path,
     _is_true,
+    _key_value_pairs,
     _mounts_docker_socket,
     _normalize_posix_path,
     _parse_volume,
@@ -307,29 +308,31 @@ class ComposeScanner:
                 )
 
     def _check_plaintext_secret_env(self, service: str, config: dict, default_line: int):
-        env = config.get('environment', {})
-        if isinstance(env, list):
-            # Handle list format: - VAR=value
-            for item in env:
-                if isinstance(item, str) and '=' in item:
-                    k, v = item.split('=', 1)
-                    if (self._is_secret_key(k) and v and not starts_with_variable(v)) or has_url_password(v):
-                        self._add_finding(
-                            "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
-                            "A likely secret in an environment value.",
-                            "Move to Docker secrets or an injected secret store; never commit.",
-                            service, self._get_line(env, default_line), str(k)
-                        )
-        elif isinstance(env, dict):
-            for k, v in env.items():
-                val = "" if v is None else str(v)
-                if (self._is_secret_key(k) and val and not starts_with_variable(val)) or has_url_password(val):
-                    self._add_finding(
-                        "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
-                        "A likely secret in an environment value.",
-                        "Move to Docker secrets or an injected secret store; never commit.",
-                        service, self._get_line(env, default_line), str(k)
-                    )
+        env = config.get('environment')
+        for key in self._plaintext_secret_keys(env):
+            self._add_finding(
+                "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Environment Variable",
+                "A likely secret in an environment value.",
+                "Move to Docker secrets or an injected secret store; never commit.",
+                service, self._get_line(env, default_line), key
+            )
+        build = config.get('build')
+        args = build.get('args') if isinstance(build, dict) else None
+        for key in self._plaintext_secret_keys(args):
+            self._add_finding(
+                "compose-plaintext-secret-env", Severity.HIGH, "Plaintext Secret Build Argument",
+                "A likely secret in a build argument, which can stay in the image history.",
+                "Use a build secret (RUN --mount=type=secret) instead; never commit the value.",
+                service, self._get_line(args, default_line), f"build.args.{key}"
+            )
+
+    def _plaintext_secret_keys(self, variables: Any) -> List[str]:
+        """The names in a map or a list of KEY=value that hold a literal secret."""
+        return [
+            key for key, value in _key_value_pairs(variables)
+            if (self._is_secret_key(key) and value and not starts_with_variable(value))
+            or has_url_password(value)
+        ]
 
     def _is_secret_key(self, key: str) -> bool:
         return is_secret_env_key(key)
@@ -677,9 +680,13 @@ class ComposeOrchestrator:
         any_dockerfile_linted = False
         failed_services = []
         missing_dockerfiles: List[Dict[str, str]] = []
+        # Builds without a Dockerfile on this machine, which are never read.
+        unscanned_builds: List[Dict[str, str]] = []
         # Images scanned without an OS package list, so a clean result proves
         # nothing about their OS packages.
         no_os_inventory: List[Dict[str, str]] = []
+        # Read again by the end-of-life check, which runs after the scan.
+        service_dockerfiles: List[Dict[str, Optional[str]]] = []
         
         for service_name, config in services.items():
             if not isinstance(config, dict):
@@ -700,6 +707,13 @@ class ComposeOrchestrator:
                     dockerfile_path = os.path.join(context, dockerfile)
                 if dockerfile_path:
                     dockerfile_path = os.path.expanduser(dockerfile_path)
+            elif build:
+                # Without the URL of a remote context, which can hold a token.
+                inline = isinstance(build, dict) and build.get('dockerfile_inline')
+                unscanned_builds.append({
+                    "service": service_name,
+                    "reason": "dockerfile_inline" if inline else "remote build context"
+                })
                     
             if dockerfile_path and not os.path.isfile(dockerfile_path):
                 # Try relative to compose file
@@ -716,6 +730,14 @@ class ComposeOrchestrator:
                     })
                     dockerfile_path = None
                     
+            if dockerfile_path:
+                stage = build.get('target') if isinstance(build, dict) else None
+                service_dockerfiles.append({
+                    "service": service_name,
+                    "path": dockerfile_path,
+                    "target": None if stage is None else str(stage),
+                })
+
             if not dockerfile_path and not image_name:
                 continue
                 
@@ -857,9 +879,11 @@ class ComposeOrchestrator:
             'image_name': "Multiple Services",
             'missing_dockerfiles': missing_dockerfiles,
             'no_os_inventory': no_os_inventory,
+            'service_dockerfiles': service_dockerfiles,
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
             'total_services': len(services),
+            'unscanned_builds': unscanned_builds,
             'included_files': self.scanner.get_included_files()
         }
