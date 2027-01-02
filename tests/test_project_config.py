@@ -386,8 +386,12 @@ class TestMergeIntoArgs:
         args = self.blank_args()
         self.load(tmp_path, "offline: true\nno_cache: true\nno_redact: true\n", args)
         assert args.offline is True
-        assert args.no_cache is True
+        assert os.environ["DOCKSEC_USE_CACHE"] == "false"
         assert args.no_redact is True
+
+    def test_no_cache_false_in_file_enables_cache_in_environment(self, tmp_path):
+        self.load(tmp_path, "no_cache: false\n", self.blank_args())
+        assert os.environ["DOCKSEC_USE_CACHE"] == "true"
 
     def test_explicit_false_in_file_is_applied(self, tmp_path):
         """An explicit false must be distinguishable from an absent key."""
@@ -420,28 +424,69 @@ class TestMergeIntoArgs:
         self.load(tmp_path, "severity: CRITICAL\n", self.blank_args())
         assert os.environ["DOCKSEC_DEFAULT_SEVERITY"] == "LOW"
 
-    def test_exported_use_cache_true_beats_file_no_cache_true(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("DOCKSEC_USE_CACHE", "true")
-        args = self.blank_args()
-        self.load(tmp_path, "no_cache: true\n", args)
-        assert args.no_cache is False
-
-    @pytest.mark.parametrize("env_value", ["false", "FALSE", "0"])
-    def test_exported_use_cache_false_beats_file_no_cache_false(
-        self, tmp_path, monkeypatch, env_value
+    @pytest.mark.parametrize(
+        "env_value, yaml_text",
+        [
+            ("true", "no_cache: true\n"),
+            ("false", "no_cache: false\n"),
+            ("1", "no_cache: false\n"),
+        ],
+    )
+    def test_exported_use_cache_beats_the_file(
+        self, tmp_path, monkeypatch, env_value, yaml_text
     ):
         monkeypatch.setenv("DOCKSEC_USE_CACHE", env_value)
         args = self.blank_args()
-        self.load(tmp_path, "no_cache: false\n", args)
-        assert args.no_cache is True
+        self.load(tmp_path, yaml_text, args)
+        assert os.environ["DOCKSEC_USE_CACHE"] == env_value
+        assert args.no_cache is None
 
-    def test_exported_use_cache_true_preserves_env_after_cli_sync(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("DOCKSEC_USE_CACHE", "TRUE")
-        args = self.blank_args()
-        self.load(tmp_path, "no_cache: true\n", args)
-        if args.no_cache:
-            os.environ["DOCKSEC_USE_CACHE"] = "false"
-        assert os.environ["DOCKSEC_USE_CACHE"] == "TRUE"
+    @pytest.mark.parametrize(
+        "yaml_text, env_value, cli_flags, expected_env",
+        [
+            ("no_cache: true\n", "true", [], "true"),
+            ("no_cache: false\n", "false", [], "false"),
+            ("no_cache: false\n", "1", [], "1"),
+            ("no_cache: true\n", None, [], "false"),
+            ("no_cache: false\n", None, [], "true"),
+            ("no_cache: false\n", "true", ["--no-cache"], "false"),
+        ],
+    )
+    def test_cli_main_enforces_no_cache_precedence(
+        self, tmp_path, monkeypatch, yaml_text, env_value, cli_flags, expected_env
+    ):
+        """Drive the real cli.main() path through scanner construction."""
+        from docksec import cli, output
+
+        (tmp_path / ".git").mkdir()
+        write(tmp_path / "Dockerfile", "FROM alpine:3.19\n")
+        write(tmp_path / ".docksec.yml", yaml_text)
+        os.chdir(tmp_path)
+
+        if env_value is None:
+            monkeypatch.delenv("DOCKSEC_USE_CACHE", raising=False)
+        else:
+            monkeypatch.setenv("DOCKSEC_USE_CACHE", env_value)
+
+        observed = []
+
+        class _CaptureScanner:
+            def __init__(self, *args, **kwargs):
+                observed.append(os.environ.get("DOCKSEC_USE_CACHE"))
+                raise SystemExit(0)
+
+        monkeypatch.setattr("docksec.docker_scanner.DockerSecurityScanner", _CaptureScanner)
+        monkeypatch.setattr(output, "_console", None)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["docksec", "Dockerfile", "--scan-only", "--offline", *cli_flags],
+        )
+
+        with pytest.raises(SystemExit):
+            cli.main()
+
+        assert observed == [expected_env]
 
     def test_exported_results_dir_beats_the_file(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DOCKSEC_RESULTS_DIR", str(tmp_path / "from-env"))

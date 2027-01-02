@@ -116,25 +116,15 @@ def _load_project_config(args, output):
         if value is not None and getattr(args, attr, None) is None:
             setattr(args, attr, value)
 
-    # output_dir and no_cache also have environment variable equivalents.
-    # Preserve CLI > env > file > default by checking the env var before
-    # falling back to the config file.
+    # output_dir also has an environment variable equivalent. Only apply the
+    # config file value when neither --output-dir nor DOCKSEC_RESULTS_DIR was
+    # set, preserving CLI > env > file > default.
     if (
         file_config.output_dir is not None
         and getattr(args, "output_dir", None) is None
         and not os.getenv("DOCKSEC_RESULTS_DIR")
     ):
         args.output_dir = file_config.output_dir
-
-    # DOCKSEC_USE_CACHE has inverted polarity relative to no_cache and is read
-    # as (value.lower() == "true") in DockerSecurityScanner. Resolve args.no_cache
-    # from the env var's actual value so env > file holds for both true and false.
-    if getattr(args, "no_cache", None) is None:
-        env_use_cache = os.getenv("DOCKSEC_USE_CACHE")
-        if env_use_cache:
-            args.no_cache = env_use_cache.lower() != "true"
-        elif file_config.no_cache is not None:
-            args.no_cache = file_config.no_cache
 
     # A trust policy that is written down but never applied would be a false
     # sense of safety, so having one turns the check on.
@@ -145,12 +135,15 @@ def _load_project_config(args, output):
     if file_config.formats is not None and args.format is None:
         args.format = ",".join(file_config.formats)
 
-    # Provider and model travel via environment variables. Only set them when
-    # the env var is absent, so an explicitly exported value still wins.
+    # Provider, model, and no_cache travel via environment variables. Only set
+    # them when the env var is absent, so an explicitly exported value still
+    # wins (and CLI flags override both later in _main_impl).
     if file_config.provider and not os.getenv("LLM_PROVIDER"):
         os.environ["LLM_PROVIDER"] = file_config.provider
     if file_config.model and not os.getenv("LLM_MODEL"):
         os.environ["LLM_MODEL"] = file_config.model
+    if file_config.no_cache is not None and not os.getenv("DOCKSEC_USE_CACHE"):
+        os.environ["DOCKSEC_USE_CACHE"] = "false" if file_config.no_cache else "true"
 
     return file_config, config_path
 
