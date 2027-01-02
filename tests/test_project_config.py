@@ -75,7 +75,22 @@ class TestSchemaValidation:
         ("image: app\n    issuer: x\n    subject: '   '", "must not be empty or whitespace"),
         ("image: app\n    issuer: x\n    subject_regexp: '   '", "must not be empty or whitespace"),
         ("image: app\n    issuer: x\n    subject_regexp: '[unclosed'", "invalid regular expression"),
-        ("image: app\n    issuer: x\n    subject_regexp: 'foo)bar'", "invalid regular expression"),
+        ("image: app\n    issuer: x\n    subject_regexp: '[]'", "unclosed '\\['"),
+        ("image: app\n    issuer: x\n    subject_regexp: 'foo)bar'", "unmatched '\\)'"),
+        ("image: app\n    issuer: x\n    subject_regexp: '(unclosed'", "unclosed '\\('"),
+        ("image: app\n    issuer: x\n    subject_regexp: 'foo\\'", "trailing backslash"),
+        ("image: app\n    issuer: x\n    subject_regexp: '[a\\'", "trailing backslash"),
+        ("image: app\n    issuer: x\n    subject_regexp: '*invalid'", "nothing to repeat"),
+        ("image: app\n    issuer: x\n    subject_regexp: 'a|+b'", "nothing to repeat"),
+        ("image: app\n    issuer: x\n    subject_regexp: 'a*+'", "nothing to repeat"),
+        ("image: app\n    issuer: x\n    subject_regexp: '(?:*bad)'", "nothing to repeat"),
+        ("image: app\n    issuer: x\n    subject_regexp: 'https://github.com/acme/(?!fork).*'", "unsupported RE2 group syntax"),
+        ("image: app\n    issuer: x\n    subject_regexp: '(?=prod).*'", "unsupported RE2 group syntax"),
+        ("image: app\n    issuer: x\n    subject_regexp: '(?<=a)b'", "unsupported RE2 group syntax"),
+        ("image: app\n    issuer: x\n    subject_regexp: '(?<!a)b'", "unsupported RE2 group syntax"),
+        ("image: app\n    issuer: x\n    subject_regexp: '(?>a)'", "unsupported RE2 group syntax"),
+        ("image: app\n    issuer: x\n    subject_regexp: '(a)(?P=a)'", "unsupported RE2 group syntax"),
+        ("image: app\n    issuer: x\n    subject_regexp: '(?P<org'", "unclosed named group"),
         ("image: app\n    issuer: x\n    subjct: a", "unknown setting"),
     ])
     def test_unusable_trust_policy_is_an_error(self, tmp_path, policy, message):
@@ -83,6 +98,32 @@ class TestSchemaValidation:
         path = write(tmp_path / ".docksec.yml", f"trust_policy:\n  - {policy}\n")
         with pytest.raises(ConfigFileError, match=message):
             load_config_file(path)
+
+    @pytest.mark.parametrize(
+        "pattern",
+        [
+            r"https://github\.com/acme/.*",
+            r"https://github\.com/acme/.*\z",
+            r"https://github\.com/\pL+/.*",
+            r"https://github\.com/\p{L}+/.*",
+            r"https://github\.com/[[:alpha:]]+/.*",
+            r"(?i)https://github\.com/acme/.*",
+            r"(?U:https://github\.com/acme/.*)",
+            r"(?P<org>[a-z]+)/.*",
+            r"(?:https://github\.com/acme|https://gitlab\.com/acme)/.*",
+            r"\Q[literal(\E/.*",
+            r"\Q[literal-to-end",
+            r"[]a]+/[^]b]+/[\]]+",
+            r"https://github\.com/acme/.+?",
+        ],
+    )
+    def test_trust_policy_accepts_valid_re2_patterns(self, pattern):
+        entry = TrustPolicyEntry(
+            image="ghcr.io/acme/*",
+            issuer="https://token.actions.githubusercontent.com",
+            subject_regexp=pattern,
+        )
+        assert entry.subject_regexp == pattern
 
     def test_trust_policy_strips_surrounding_whitespace(self):
         entry = TrustPolicyEntry(
