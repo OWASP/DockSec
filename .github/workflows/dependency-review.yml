@@ -19,4 +19,8 @@ jobs:
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           comment-summary-in-pr: always
+          # Temporary waiver: pillow@13.0.0 is a transitive dependency of fpdf2
+          # with no patched PyPI release (>13.0.0) yet, and DockSec never calls
+          # PIL.ImageMath. Remove once pillow>=13.1.0 is published and locked.
+          allow-ghsas: GHSA-rr9w-vmjp-9cg9
     timeout-minutes: 5

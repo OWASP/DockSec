@@ -64,14 +64,15 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: '3.13'
+          python-version: '3.12'
+          enable-cache: true
 
       - name: Install the Anthropic SDK
         # Hash-locked, so every package that runs next to the tokens is pinned.
-        run: pip install --require-hashes --no-deps -r .github/requirements-agents.txt
+        run: uv pip install --system --require-hashes --no-deps -r .github/requirements-agents.txt
 
       - name: Find the run to report on
         id: run

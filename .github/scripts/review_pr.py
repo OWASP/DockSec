@@ -44,7 +44,7 @@ MAX_SUMMARY_CHARS = 3000
 # being pulled in.
 SENSITIVE = [
     ".github/*", "action.yml", "entrypoint.sh", "Dockerfile",
-    ".pre-commit-hooks.yaml", "pyproject.toml", "requirements*.txt",
+    ".pre-commit-hooks.yaml", "pyproject.toml", "uv.lock", "requirements*.txt",
     "website/package.json", "website/package-lock.json",
 ]
 

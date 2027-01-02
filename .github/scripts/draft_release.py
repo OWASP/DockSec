@@ -47,7 +47,7 @@ MAX_ENTRY_CHARS = 1200
 MAX_BODY_CHARS = 4000
 # A bot pull request (Dependabot) goes to the model only when it changes what
 # users install or run; every other bot pull request counts as internal.
-RUNTIME_FILES = {"requirements.txt", "pyproject.toml", "Dockerfile"}
+RUNTIME_FILES = {"requirements.txt", "pyproject.toml", "uv.lock", "Dockerfile"}
 
 SCHEMA = {
     "type": "object",

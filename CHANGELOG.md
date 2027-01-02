@@ -415,6 +415,17 @@ All notable changes to DockSec are documented in this file.
 
 ### Changed
 
+- **Dependency management migrated to `uv` with hash-verified Python 3.12
+  lockfiles and a 5-day supply-chain cooldown.** Direct dependencies in
+  `pyproject.toml` are pinned to exact versions, transitive packages are locked
+  with SHA-256 hashes in `uv.lock`, `qa/requirements.txt`, and
+  `.github/requirements-agents.txt`, and `[tool.uv]` / `.github/dependabot.yml`
+  enforce a 5-day cooldown (`exclude-newer = "5 days"`). CI workflows,
+  `Makefile`, and `Dockerfile` now install via SHA-pinned `uv` with `--locked`
+  or `--require-hashes`, `.dockerignore` uses a deny-by-default allowlist, and
+  `.gitignore` excludes `.env.*`, key/certificate files, local AI configs, and
+  scan artifacts. (#109, #536)
+
 - **An unfinished AI reply now fails the AI pass.** A reply cut off by a token
   limit, a safety filter or a dropped stream could be read as a complete
   analysis with fewer findings, or none. DockSec now checks the provider's stop

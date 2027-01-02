@@ -16,26 +16,22 @@ jobs:
 
     strategy:
       matrix:
-        python-version: ['3.12', '3.13']
+        python-version: ['3.12']
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+    - name: Set up uv (Python ${{ matrix.python-version }})
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         python-version: ${{ matrix.python-version }}
+        enable-cache: true
 
     - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e ".[ai,dev]"
+      run: uv sync --locked --all-extras
 
-    - name: Build and install package
-      run: |
-        pip install build
-        python -m build
-        pip install -e .
+    - name: Build package
+      run: uv build
 
     - name: Setup Hadolint
       run: |
@@ -53,14 +49,10 @@ jobs:
         sudo apt-get install -y trivy
 
     - name: Run unit tests
-      run: |
-        pip install -e ".[dev]"
-        pytest tests/ -v
+      run: uv run --locked pytest tests/ -v
 
     - name: Lint Python code with ruff
-      run: |
-        pip install ruff
-        ruff check .
+      run: uv run --locked ruff check .
 
     - name: Lint Dockerfiles with Hadolint
       run: |
@@ -72,8 +64,8 @@ jobs:
 
     - name: Verify CLI installs correctly
       run: |
-        docksec --version
-        docksec --help
+        uv run --locked docksec --version
+        uv run --locked docksec --help
 
     - name: Run scan-only mode (no AI required)
       run: |
@@ -86,12 +78,12 @@ jobs:
         CMD ["sh"]
         EOF
         docker pull alpine:latest
-        docksec test_dir/Dockerfile --scan-only -i alpine:latest
+        uv run --locked docksec test_dir/Dockerfile --scan-only -i alpine:latest
         rm -rf test_dir
 
     - name: Run image-only scan
       run: |
-        docksec --image-only -i alpine:latest
+        uv run --locked docksec --image-only -i alpine:latest
 
     - name: Upload scan results
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,0 +1,5 @@
+# What the end-to-end suite needs besides DockSec itself.
+# Regenerate qa/requirements.txt with:
+#   uv pip compile --universal --python-version 3.12 --generate-hashes --exclude-newer "5 days" --output-file=qa/requirements.txt qa/requirements.in
+pytest==9.2.0
+jsonschema==4.26.0
