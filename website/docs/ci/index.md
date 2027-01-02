@@ -7,9 +7,9 @@ Copy-pasteable configurations for the common CI systems. Every example is built
 on the same three things, so adapting one to a system not listed here is
 straightforward:
 
-- **Exit codes.** `0` clean, `1` findings at or above `--fail-on`, `2` usage
-  error, `3` the scan could not complete. Any CI system fails a step on a
-  non-zero exit, so `--fail-on` is all the wiring a gate needs.
+- **Exit codes.** `0` means the command succeeded, `1` means findings met
+  `--fail-on`, `2` means a usage error, and `3` means a runtime error.
+  Use `--incomplete-policy fail` to fail CI on a reported detection gap.
 - **`--json`** for anything that needs to consume results programmatically.
 - **`--sarif`** for platforms that render findings inline on a pull request.
 
@@ -99,8 +99,9 @@ runners with intermittent network.
 docksec Dockerfile --scan-only --offline --fail-on high
 ```
 
-`--offline` makes no network calls, including the EPSS lookup, and uses the
-Trivy database already on the runner. Refresh that database on a schedule -
+`--offline` skips DockSec network lookups and uses the Trivy database already
+on the runner. Set `TRIVY_DISABLE_TELEMETRY=true` to disable Trivy telemetry.
+See [offline mode](/docs/privacy#offline-mode). Refresh the database on a schedule -
 a stale vulnerability database is a silent source of wrong results, and
 `docksec doctor` reports its age.
 
