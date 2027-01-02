@@ -264,9 +264,10 @@ class TestDocksecConfigResultsDir(unittest.TestCase):
         import docksec.config as config_mod
 
         try:
-            with patch.dict(os.environ, {"DOCKSEC_RESULTS_DIR": ""}):
-                importlib.reload(config_mod)
-            self.assertEqual(config_mod.RESULTS_DIR, config_mod.DEFAULT_RESULTS_DIR)
+            for blank in ("", "   "):
+                with patch.dict(os.environ, {"DOCKSEC_RESULTS_DIR": blank}):
+                    importlib.reload(config_mod)
+                self.assertEqual(config_mod.RESULTS_DIR, config_mod.DEFAULT_RESULTS_DIR)
         finally:
             importlib.reload(config_mod)
 

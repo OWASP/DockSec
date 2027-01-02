@@ -70,6 +70,10 @@ class TestSchemaValidation:
         ("image: app@sha256:ab\n    issuer: x\n    subject: a", "leave out the tag"),
         ("image: app\n    subject: a", "issuer"),
         ("image: app\n    issuer: x\n    subject: ''", "subject"),
+        ("image: '   '\n    issuer: x\n    subject: a", "must not be empty or whitespace"),
+        ("image: app\n    issuer: '   '\n    subject: a", "must not be empty or whitespace"),
+        ("image: app\n    issuer: x\n    subject: '   '", "must not be empty or whitespace"),
+        ("image: app\n    issuer: x\n    subject_regexp: '   '", "must not be empty or whitespace"),
         ("image: app\n    issuer: x\n    subjct: a", "unknown setting"),
     ])
     def test_unusable_trust_policy_is_an_error(self, tmp_path, policy, message):
@@ -77,6 +81,23 @@ class TestSchemaValidation:
         path = write(tmp_path / ".docksec.yml", f"trust_policy:\n  - {policy}\n")
         with pytest.raises(ConfigFileError, match=message):
             load_config_file(path)
+
+    def test_trust_policy_preserves_non_blank_values_verbatim(self):
+        entry = TrustPolicyEntry(
+            image="ghcr.io/acme/*",
+            issuer="https://token.actions.githubusercontent.com",
+            subject=None,
+            subject_regexp="https://github\\.com/acme/.* ",
+        )
+        assert entry.subject_regexp == "https://github\\.com/acme/.* "
+
+        exact = TrustPolicyEntry(
+            image="ghcr.io/acme/*",
+            issuer="https://token.actions.githubusercontent.com",
+            subject=" signer@example.com ",
+            subject_regexp=None,
+        )
+        assert exact.subject == " signer@example.com "
 
     def test_trust_policy_allows_a_registry_port(self):
         entry = TrustPolicyEntry(image="localhost:5000/*", issuer="x", subject="a")
@@ -283,7 +304,13 @@ class TestMergeIntoArgs:
 
     @pytest.fixture(autouse=True)
     def clean_env(self, monkeypatch):
-        for key in ("LLM_PROVIDER", "LLM_MODEL", "DOCKSEC_DEFAULT_SEVERITY"):
+        for key in (
+            "LLM_PROVIDER",
+            "LLM_MODEL",
+            "DOCKSEC_DEFAULT_SEVERITY",
+            "DOCKSEC_USE_CACHE",
+            "DOCKSEC_RESULTS_DIR",
+        ):
             monkeypatch.delenv(key, raising=False)
         # These tests chdir into a tmp_path to exercise discovery; restore the
         # original directory so the rest of the suite is unaffected.
@@ -356,6 +383,11 @@ class TestMergeIntoArgs:
         assert args.no_cache is True
         assert args.no_redact is True
 
+    def test_no_cache_false_in_file_sets_args_no_cache_false(self, tmp_path):
+        args = self.blank_args()
+        self.load(tmp_path, "no_cache: false\n", args)
+        assert args.no_cache is False
+
     def test_explicit_false_in_file_is_applied(self, tmp_path):
         """An explicit false must be distinguishable from an absent key."""
         args = self.blank_args()
@@ -387,6 +419,237 @@ class TestMergeIntoArgs:
         self.load(tmp_path, "severity: CRITICAL\n", self.blank_args())
         assert os.environ["DOCKSEC_DEFAULT_SEVERITY"] == "LOW"
 
+    @pytest.mark.parametrize(
+        "env_value, yaml_text, expected_no_cache",
+        [
+            ("true", "no_cache: true\n", False),
+            ("false", "no_cache: false\n", True),
+        ],
+    )
+    def test_exported_use_cache_beats_the_file(
+        self, tmp_path, monkeypatch, env_value, yaml_text, expected_no_cache
+    ):
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", env_value)
+        args = self.blank_args()
+        self.load(tmp_path, yaml_text, args)
+        assert args.no_cache is expected_no_cache
+
+    @pytest.mark.parametrize(
+        "env_value, yaml_text, expected_no_cache",
+        [
+            ("", "no_cache: true\n", True),
+            ("   ", "no_cache: true\n", True),
+            ("", "no_cache: false\n", False),
+        ],
+    )
+    def test_empty_use_cache_env_falls_back_to_file(
+        self, tmp_path, monkeypatch, env_value, yaml_text, expected_no_cache
+    ):
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", env_value)
+        args = self.blank_args()
+        self.load(tmp_path, yaml_text, args)
+        assert args.no_cache is expected_no_cache
+
+    def test_invalid_use_cache_env_exits_2_during_config_load(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "garbage")
+        with pytest.raises(SystemExit) as exc:
+            self.load(tmp_path, "no_cache: true\n", self.blank_args())
+        assert exc.value.code == 2
+
+    @pytest.mark.parametrize(
+        "yaml_text, env_value, cli_flags, expected_use_cache",
+        [
+            ("no_cache: true\n", "true", [], True),
+            ("no_cache: true\n", "TRUE", [], True),
+            ("no_cache: true\n", " TRUE ", [], True),
+            ("no_cache: false\n", "false", [], False),
+            ("no_cache: false\n", "FALSE", [], False),
+            ("no_cache: false\n", " FALSE ", [], False),
+            ("no_cache: true\n", "", [], False),
+            ("no_cache: true\n", "   ", [], False),
+            ("no_cache: false\n", "", [], True),
+            ("no_cache: false\n", "   ", [], True),
+            ("no_cache: true\n", None, [], False),
+            ("no_cache: false\n", None, [], True),
+            ("no_cache: false\n", "true", ["--no-cache"], False),
+            (None, "false", ["--no-config"], False),
+            (None, "", ["--no-config"], True),
+            (None, "   ", ["--no-config"], True),
+            (None, None, ["--no-config"], True),
+        ],
+    )
+    def test_cli_main_enforces_no_cache_precedence(
+        self, tmp_path, monkeypatch, yaml_text, env_value, cli_flags, expected_use_cache
+    ):
+        """Drive cli.main() through the real DockerSecurityScanner.__init__."""
+        from docksec import cli, docker_scanner, output
+
+        (tmp_path / ".git").mkdir()
+        write(tmp_path / "Dockerfile", "FROM alpine:3.19\n")
+        if yaml_text is not None:
+            write(tmp_path / ".docksec.yml", yaml_text)
+        os.chdir(tmp_path)
+
+        if env_value is None:
+            monkeypatch.delenv("DOCKSEC_USE_CACHE", raising=False)
+        else:
+            monkeypatch.setenv("DOCKSEC_USE_CACHE", env_value)
+
+        observed = []
+
+        class _ProbeScanner(docker_scanner.DockerSecurityScanner):
+            def _check_tools(self):
+                return []
+
+            def run_full_scan(self, *args, **kwargs):
+                observed.append(self.use_cache)
+                raise SystemExit(0)
+
+        monkeypatch.setattr(docker_scanner, "DockerSecurityScanner", _ProbeScanner)
+        monkeypatch.setattr(output, "_console", None)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["docksec", "Dockerfile", "--scan-only", "--offline", *cli_flags],
+        )
+
+        with pytest.raises(SystemExit):
+            cli.main()
+
+        assert observed == [expected_use_cache]
+        if yaml_text == "no_cache: false\n" and env_value is None and not cli_flags:
+            assert "DOCKSEC_USE_CACHE" not in os.environ
+
+    def test_cli_main_rejects_invalid_use_cache_env_without_config_file(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from docksec import cli, output
+
+        (tmp_path / ".git").mkdir()
+        write(tmp_path / "Dockerfile", "FROM alpine:3.19\n")
+        os.chdir(tmp_path)
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "garbage")
+        monkeypatch.setattr(output, "_console", None)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["docksec", "Dockerfile", "--scan-only", "--offline", "--no-config"],
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+
+        assert exc.value.code == 2
+        captured = capsys.readouterr()
+        assert "Invalid DOCKSEC_USE_CACHE" in captured.out + captured.err
+
+    @pytest.mark.parametrize(
+        "yaml_text, env_value, cli_flags, expected_use_cache",
+        [
+            ("no_cache: true\n", None, [], False),
+            ("no_cache: true\n", "true", [], True),
+            ("no_cache: false\n", "true", ["--no-cache"], False),
+        ],
+    )
+    def test_compose_per_service_scanner_honors_no_cache_precedence(
+        self, tmp_path, monkeypatch, yaml_text, env_value, cli_flags, expected_use_cache
+    ):
+        """Per-service scanners in compose mode observe resolved DOCKSEC_USE_CACHE."""
+        from docksec import cli, compose_scanner, docker_scanner, output
+
+        (tmp_path / ".git").mkdir()
+        write(tmp_path / "Dockerfile", "FROM alpine:3.19\n")
+        write(
+            tmp_path / "docker-compose.yml",
+            "services:\n  web:\n    build: .\n",
+        )
+        write(tmp_path / ".docksec.yml", yaml_text)
+        os.chdir(tmp_path)
+
+        if env_value is None:
+            monkeypatch.delenv("DOCKSEC_USE_CACHE", raising=False)
+        else:
+            monkeypatch.setenv("DOCKSEC_USE_CACHE", env_value)
+
+        observed = []
+
+        class _ProbeScanner(docker_scanner.DockerSecurityScanner):
+            def _check_tools(self):
+                return []
+
+            def run_full_scan(self, *args, **kwargs):
+                observed.append(self.use_cache)
+                raise SystemExit(0)
+
+        monkeypatch.setattr(compose_scanner, "DockerSecurityScanner", _ProbeScanner)
+        monkeypatch.setattr(output, "_console", None)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "docksec",
+                "--compose",
+                "docker-compose.yml",
+                "--scan-only",
+                "--offline",
+                *cli_flags,
+            ],
+        )
+
+        with pytest.raises(SystemExit):
+            cli.main()
+
+        assert observed == [expected_use_cache]
+
+    def test_exported_results_dir_beats_the_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOCKSEC_RESULTS_DIR", str(tmp_path / "from-env"))
+        args = self.blank_args()
+        self.load(tmp_path, "output_dir: ./from-file\n", args)
+        assert args.output_dir is None
+
+    @pytest.mark.parametrize("env_value", ["", "   "])
+    def test_blank_results_dir_env_falls_back_to_file(
+        self, tmp_path, monkeypatch, env_value
+    ):
+        monkeypatch.setenv("DOCKSEC_RESULTS_DIR", env_value)
+        args = self.blank_args()
+        self.load(tmp_path, "output_dir: ./from-file\n", args)
+        assert args.output_dir == "./from-file"
+
+    def test_output_dir_from_file_is_applied_when_env_unset(self, tmp_path):
+        args = self.blank_args()
+        self.load(tmp_path, "output_dir: ./from-file\n", args)
+        assert args.output_dir == "./from-file"
+
+    def test_cli_no_cache_and_output_dir_beat_env_and_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "true")
+        monkeypatch.setenv("DOCKSEC_RESULTS_DIR", str(tmp_path / "from-env"))
+        args = self.blank_args(no_cache=True, output_dir=str(tmp_path / "from-cli"))
+        self.load(tmp_path, "no_cache: false\noutput_dir: ./from-file\n", args)
+        assert args.no_cache is True
+        assert os.environ["DOCKSEC_USE_CACHE"] == "false"
+        assert args.output_dir == str(tmp_path / "from-cli")
+
+    def test_direct_scanner_rejects_invalid_use_cache_env(self, tmp_path, monkeypatch):
+        from docksec import docker_scanner
+
+        dockerfile = write(tmp_path / "Dockerfile", "FROM alpine:3.19\n")
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "ture")
+
+        class _NoToolCheckScanner(docker_scanner.DockerSecurityScanner):
+            def _check_tools(self):
+                return []
+
+        with pytest.raises(ValueError, match="Invalid DOCKSEC_USE_CACHE"):
+            _NoToolCheckScanner(
+                dockerfile_path=dockerfile,
+                image_name=None,
+                scan_only=True,
+                offline=True,
+            )
+
     def test_formats_list_becomes_a_comma_string(self, tmp_path):
         args = self.blank_args()
         self.load(tmp_path, "formats: [html, json]\n", args)
@@ -411,7 +674,13 @@ class TestCliIntegration:
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         full_env = {**os.environ, "PYTHONPATH": repo_root, "NO_COLOR": "1"}
         # Keep the developer's own environment from leaking into precedence tests.
-        for key in ("DOCKSEC_DEFAULT_SEVERITY", "LLM_PROVIDER", "LLM_MODEL"):
+        for key in (
+            "DOCKSEC_DEFAULT_SEVERITY",
+            "DOCKSEC_USE_CACHE",
+            "DOCKSEC_RESULTS_DIR",
+            "LLM_PROVIDER",
+            "LLM_MODEL",
+        ):
             full_env.pop(key, None)
         full_env.update(env or {})
         return subprocess.run(
@@ -460,6 +729,27 @@ class TestCliIntegration:
         result = self.run(project, "Dockerfile", "--scan-only")
         assert result.returncode == 2
         assert "unknown setting" in result.stdout + result.stderr
+
+    def test_blank_trust_policy_field_exits_2(self, project):
+        write(
+            project / ".docksec.yml",
+            "trust_policy:\n"
+            "  - image: ghcr.io/acme/*\n"
+            "    issuer: https://token.actions.githubusercontent.com\n"
+            "    subject_regexp: '   '\n",
+        )
+        result = self.run(project, "Dockerfile", "--scan-only")
+        assert result.returncode == 2
+        assert "must not be empty or whitespace" in result.stdout + result.stderr
+
+    def test_env_results_dir_overrides_config_file(self, project):
+        env_dir = project / "env-reports"
+        write(project / ".docksec.yml", "output_dir: ./file-reports\n")
+        result = self.run(
+            project, "Dockerfile", "--scan-only",
+            env={"DOCKSEC_RESULTS_DIR": str(env_dir)},
+        )
+        assert str(env_dir) in result.stdout
 
     def test_missing_explicit_config_exits_2(self, project):
         result = self.run(project, "Dockerfile", "--scan-only", "--config", "absent.yml")

@@ -43,6 +43,31 @@ def get_version() -> str:
 
     return "unknown"
 
+def _resolve_no_cache(args, file_no_cache: Optional[bool], output) -> None:
+    """Resolve no_cache using CLI > DOCKSEC_USE_CACHE > .docksec.yml > default.
+
+    Syncs DOCKSEC_USE_CACHE="false" immediately when caching is disabled so
+    every downstream DockerSecurityScanner (including Compose per-service
+    scanners) observes the resolved setting on every execution path.
+    """
+    from docksec.config import parse_use_cache_env
+
+    try:
+        env_use_cache = parse_use_cache_env()
+    except ValueError as exc:
+        output.error(str(exc))
+        sys.exit(2)
+
+    if getattr(args, "no_cache", None) is None:
+        if env_use_cache is not None:
+            args.no_cache = not env_use_cache
+        elif file_no_cache is not None:
+            args.no_cache = file_no_cache
+
+    if getattr(args, "no_cache", None):
+        os.environ["DOCKSEC_USE_CACHE"] = "false"
+
+
 def _load_project_config(args, output):
     """Discover, load, and apply the repo-level config file.
 
@@ -73,20 +98,21 @@ def _load_project_config(args, output):
     except ImportError:  # python-dotenv is a core dep; tolerate its absence
         pass
 
-    if args.no_config:
-        return DocksecFileConfig(), None
+    config_path = None
+    if not args.no_config:
+        if args.config_file:
+            # An explicitly named file that is missing is a usage error; a merely
+            # absent auto-discovered file is not.
+            if not os.path.isfile(args.config_file):
+                output.error(f"Config file not found: {args.config_file}")
+                sys.exit(2)
+            config_path = args.config_file
+        else:
+            config_path = find_config_file()
 
-    if args.config_file:
-        # An explicitly named file that is missing is a usage error; a merely
-        # absent auto-discovered file is not.
-        if not os.path.isfile(args.config_file):
-            output.error(f"Config file not found: {args.config_file}")
-            sys.exit(2)
-        config_path = args.config_file
-    else:
-        config_path = find_config_file()
-        if not config_path:
-            return DocksecFileConfig(), None
+    if not config_path:
+        _resolve_no_cache(args, None, output)
+        return DocksecFileConfig(), None
 
     try:
         file_config, warnings = load_config_file(config_path)
@@ -107,16 +133,26 @@ def _load_project_config(args, output):
 
     for attr, value in (
         ("fail_on", file_config.fail_on),
-        ("output_dir", file_config.output_dir),
         ("ignore_file", file_config.ignore_file),
         ("baseline", file_config.baseline),
         ("offline", file_config.offline),
         ("no_redact", file_config.no_redact),
-        ("no_cache", file_config.no_cache),
         ("verify_images", file_config.verify_images),
     ):
         if value is not None and getattr(args, attr, None) is None:
             setattr(args, attr, value)
+
+    # output_dir and no_cache also have environment variable equivalents.
+    # Only apply the config file value when neither the CLI flag nor the
+    # environment variable was set, preserving CLI > env > file > default.
+    if (
+        file_config.output_dir is not None
+        and getattr(args, "output_dir", None) is None
+        and not (os.getenv("DOCKSEC_RESULTS_DIR") or "").strip()
+    ):
+        args.output_dir = file_config.output_dir
+
+    _resolve_no_cache(args, file_config.no_cache, output)
 
     # A trust policy that is written down but never applied would be a false
     # sense of safety, so having one turns the check on.
@@ -886,11 +922,6 @@ def _main_impl(audit_state: _AuditState) -> int:
     # Set compact output mode if requested
     if args.compact_output:
         os.environ["DOCKSEC_COMPACT_OUTPUT"] = "true"
-
-    # --no-cache: the scanner (and every per-service scanner in compose runs)
-    # reads DOCKSEC_USE_CACHE at construction time.
-    if args.no_cache:
-        os.environ["DOCKSEC_USE_CACHE"] = "false"
 
     if args.verbose and not os.getenv("DOCKSEC_LOG_LEVEL"):
         os.environ["DOCKSEC_LOG_LEVEL"] = "INFO"

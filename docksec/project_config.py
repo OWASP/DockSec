@@ -124,6 +124,15 @@ class TrustPolicyEntry(BaseModel):
         ),
     )
 
+    @field_validator("image", "issuer", "subject", "subject_regexp")
+    @classmethod
+    def _check_non_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("must not be empty or whitespace")
+        return value
+
     @field_validator("image")
     @classmethod
     def _check_image(cls, value: str) -> str:

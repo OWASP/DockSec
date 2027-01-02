@@ -59,8 +59,30 @@ BASE_DIR: str = os.path.abspath(os.path.dirname(__file__))
 # it, so importing docksec.config never touches the filesystem.
 # Users can customize by setting: export DOCKSEC_RESULTS_DIR=/custom/path
 DEFAULT_RESULTS_DIR: str = os.path.join(os.path.expanduser("~"), ".docksec", "results")
-RESULTS_DIR: str = os.getenv("DOCKSEC_RESULTS_DIR") or DEFAULT_RESULTS_DIR
+RESULTS_DIR: str = (os.getenv("DOCKSEC_RESULTS_DIR") or "").strip() or DEFAULT_RESULTS_DIR
 TEMPLATES_DIR: str = os.path.join(BASE_DIR, "templates")
+
+
+def parse_use_cache_env(value: Optional[str] = None) -> Optional[bool]:
+    """Parse DOCKSEC_USE_CACHE when set and non-empty.
+
+    Returns True or False for 'true'/'false' (case-insensitive), None when
+    unset or blank, and raises ValueError for unrecognized values so typos
+    fail fast instead of silently disabling the cache.
+    """
+    raw = os.getenv("DOCKSEC_USE_CACHE") if value is None else value
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if not normalized:
+        return None
+    if normalized == "true":
+        return True
+    if normalized == "false":
+        return False
+    raise ValueError(
+        f"Invalid DOCKSEC_USE_CACHE value {raw!r}. Valid values: true, false"
+    )
 
 
 def get_html_template() -> str:

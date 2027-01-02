@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from docksec import completeness as completeness_mod
 from docksec import output as ui  # aliased; a local var named `output` is used below
-from docksec.config import RESULTS_DIR
+from docksec.config import RESULTS_DIR, parse_use_cache_env
 from docksec.errors import CompromisedScannerError  # re-exported for callers of this module
 from docksec.enums import Severity
 from docksec.utils import get_custom_logger
@@ -411,7 +411,8 @@ class DockerSecurityScanner:
         
         # Initialize cache
         self.cache = ScanResultsCache(self.RESULTS_DIR)
-        self.use_cache = os.getenv("DOCKSEC_USE_CACHE", "true").lower() == "true"
+        env_use_cache = parse_use_cache_env()
+        self.use_cache = True if env_use_cache is None else env_use_cache
 
         # A compose stack routinely names images the user has never pulled, and
         # refusing to fetch them reports every service as unscanned. Pulling is
