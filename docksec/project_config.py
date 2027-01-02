@@ -49,7 +49,6 @@ wrong severity while the team believes their committed policy is in force.
 """
 
 import os
-import re
 
 from pydantic import (
     BaseModel,
@@ -69,107 +68,6 @@ SCHEMA_URL = "https://raw.githubusercontent.com/OWASP/DockSec/main/docs/docksec-
 # Must stay in step with the --format choices in cli.py; a test asserts they
 # match. Omitting "markdown" here made a documented config value a hard error.
 VALID_FORMATS = ("json", "csv", "pdf", "html", "markdown")
-
-
-_RE2_POSIX_CLASS_RE = re.compile(
-    r"\[:\^?(?:alnum|alpha|ascii|blank|cntrl|digit|graph|lower|"
-    r"print|punct|space|upper|word|xdigit):\]"
-)
-_UNSUPPORTED_RE2_GROUP_PREFIXES = ("=", "!", "<=", "<!", ">", "P=")
-
-
-def _validate_subject_regexp(pattern: str) -> None:
-    """Pre-check ``subject_regexp`` for delimiter/escape errors and Perl-only groups.
-
-    cosign evaluates ``subject_regexp`` with Go's RE2 engine (wrapped in
-    ``^(?:...)$``). This lightweight pre-check rejects only syntax that Go RE2
-    never accepts - unbalanced ``[]`` or ``()``, trailing escapes outside
-    ``\\Q...\\E``, and Perl-only group prefixes (lookarounds, atomic groups,
-    named backreferences) - so valid RE2 patterns are never falsely rejected
-    with exit 2. Quantifier, inline-flag, and escape semantics are left to
-    cosign.
-    """
-    i = 0
-    n = len(pattern)
-    depth = 0
-    in_class = False
-    class_start = -1
-
-    while i < n:
-        ch = pattern[i]
-
-        if in_class:
-            if ch == "\\":
-                if i + 1 >= n:
-                    raise ValueError(
-                        f"invalid regular expression {pattern!r}: trailing backslash"
-                    )
-                i += 2
-                continue
-            # Only consume Go RE2's defined POSIX character classes inside [...],
-            # so a literal sequence like [[:a]b:] still closes at the first ']'.
-            if ch == "[" and pattern[i : i + 2] == "[:":
-                match = _RE2_POSIX_CLASS_RE.match(pattern, i)
-                if match is not None:
-                    i = match.end()
-                    continue
-            # A ']' right after '[' or '[^' is a literal character in RE2.
-            if ch == "]" and i > class_start:
-                in_class = False
-            i += 1
-            continue
-
-        if ch == "\\":
-            if i + 1 >= n:
-                raise ValueError(
-                    f"invalid regular expression {pattern!r}: trailing backslash"
-                )
-            # Go RE2 literal quoting: \Q...\E (unclosed \Q runs to end).
-            if pattern[i + 1] == "Q":
-                end_quote = pattern.find("\\E", i + 2)
-                i = n if end_quote == -1 else end_quote + 2
-                continue
-            i += 2
-            continue
-
-        if ch == "[":
-            in_class = True
-            class_start = i + 2 if i + 1 < n and pattern[i + 1] == "^" else i + 1
-            i += 1
-            continue
-
-        if ch == "(":
-            depth += 1
-            if i + 1 < n and pattern[i + 1] == "?":
-                rest = pattern[i + 2 :]
-                for unsupported in _UNSUPPORTED_RE2_GROUP_PREFIXES:
-                    if rest.startswith(unsupported):
-                        raise ValueError(
-                            f"invalid regular expression {pattern!r}: "
-                            f"unsupported RE2 group syntax '(?{unsupported}'"
-                        )
-            i += 1
-            continue
-
-        if ch == ")":
-            if depth == 0:
-                raise ValueError(
-                    f"invalid regular expression {pattern!r}: unmatched ')'"
-                )
-            depth -= 1
-            i += 1
-            continue
-
-        i += 1
-
-    if in_class:
-        raise ValueError(
-            f"invalid regular expression {pattern!r}: unclosed '['"
-        )
-    if depth > 0:
-        raise ValueError(
-            f"invalid regular expression {pattern!r}: unclosed '('"
-        )
 
 
 class RulesConfig(BaseModel):
@@ -231,10 +129,9 @@ class TrustPolicyEntry(BaseModel):
     def _check_non_blank(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        stripped = value.strip()
-        if not stripped:
+        if not value.strip():
             raise ValueError("must not be empty or whitespace")
-        return stripped
+        return value
 
     @field_validator("image")
     @classmethod
@@ -245,14 +142,6 @@ class TrustPolicyEntry(BaseModel):
             raise ValueError(
                 f"invalid image pattern {value!r}; leave out the tag and digest"
             )
-        return value
-
-    @field_validator("subject_regexp")
-    @classmethod
-    def _check_subject_regexp(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        _validate_subject_regexp(value)
         return value
 
     @model_validator(mode="after")

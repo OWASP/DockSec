@@ -74,21 +74,6 @@ class TestSchemaValidation:
         ("image: app\n    issuer: '   '\n    subject: a", "must not be empty or whitespace"),
         ("image: app\n    issuer: x\n    subject: '   '", "must not be empty or whitespace"),
         ("image: app\n    issuer: x\n    subject_regexp: '   '", "must not be empty or whitespace"),
-        ("image: app\n    issuer: x\n    subject_regexp: '[unclosed'", "invalid regular expression"),
-        ("image: app\n    issuer: x\n    subject_regexp: '[]'", "unclosed '\\['"),
-        ("image: app\n    issuer: x\n    subject_regexp: '[^]'", "unclosed '\\['"),
-        ("image: app\n    issuer: x\n    subject_regexp: '[[:alpha:]'", "unclosed '\\['"),
-        ("image: app\n    issuer: x\n    subject_regexp: 'foo)bar'", "unmatched '\\)'"),
-        ("image: app\n    issuer: x\n    subject_regexp: '(unclosed'", "unclosed '\\('"),
-        ("image: app\n    issuer: x\n    subject_regexp: 'foo\\'", "trailing backslash"),
-        ("image: app\n    issuer: x\n    subject_regexp: '[a\\'", "trailing backslash"),
-        ("image: app\n    issuer: x\n    subject_regexp: '\\\\Q[unclosed'", "unclosed '\\['"),
-        ("image: app\n    issuer: x\n    subject_regexp: 'https://github.com/acme/(?!fork).*'", "unsupported RE2 group syntax"),
-        ("image: app\n    issuer: x\n    subject_regexp: '(?=prod).*'", "unsupported RE2 group syntax"),
-        ("image: app\n    issuer: x\n    subject_regexp: '(?<=a)b'", "unsupported RE2 group syntax"),
-        ("image: app\n    issuer: x\n    subject_regexp: '(?<!a)b'", "unsupported RE2 group syntax"),
-        ("image: app\n    issuer: x\n    subject_regexp: '(?>a)'", "unsupported RE2 group syntax"),
-        ("image: app\n    issuer: x\n    subject_regexp: '(a)(?P=a)'", "unsupported RE2 group syntax"),
         ("image: app\n    issuer: x\n    subjct: a", "unknown setting"),
     ])
     def test_unusable_trust_policy_is_an_error(self, tmp_path, policy, message):
@@ -97,59 +82,22 @@ class TestSchemaValidation:
         with pytest.raises(ConfigFileError, match=message):
             load_config_file(path)
 
-    @pytest.mark.parametrize(
-        "pattern",
-        [
-            r"https://github\.com/acme/.*",
-            r"https://github\.com/acme/.*\z",
-            r"https://github\.com/\pL+/.*",
-            r"https://github\.com/\p{L}+/.*",
-            r"https://github\.com/\p{^L}+/.*",
-            r"https://github\.com/[[:alpha:]]+/.*",
-            r"https://github\.com/[[:^alpha:]]+/.*",
-            r"[[:a]b:]",
-            r"(?i)https://github\.com/acme/.*",
-            r"(?U:https://github\.com/acme/.*)",
-            r"(?P<org>[a-z]+)/.*",
-            r"(?<org>[a-z]+)/.*",
-            r"(?:https://github\.com/acme|https://gitlab\.com/acme)/.*",
-            r"\Q[literal(\E/.*",
-            r"\Q(?!literal-lookahead)\E/.*",
-            r"\Q[literal-to-end",
-            r"\Q\\",
-            r"[]a]+/[^]b]+/[\]]+",
-            r"https://github\.com/acme/.+?",
-            r"https://github\.com/acme/[a-z]{2,10}?/.*",
-        ],
-    )
-    def test_trust_policy_accepts_valid_re2_patterns(self, pattern):
+    def test_trust_policy_preserves_non_blank_values_verbatim(self):
         entry = TrustPolicyEntry(
             image="ghcr.io/acme/*",
             issuer="https://token.actions.githubusercontent.com",
-            subject_regexp=pattern,
-        )
-        assert entry.subject_regexp == pattern
-
-    def test_trust_policy_strips_surrounding_whitespace(self):
-        entry = TrustPolicyEntry(
-            image=" ghcr.io/acme/* ",
-            issuer=" https://token.actions.githubusercontent.com ",
             subject=None,
-            subject_regexp=" https://github\\.com/acme/.* ",
+            subject_regexp="https://github\\.com/acme/.* ",
         )
-        assert entry.image == "ghcr.io/acme/*"
-        assert entry.issuer == "https://token.actions.githubusercontent.com"
-        assert entry.subject is None
-        assert entry.subject_regexp == "https://github\\.com/acme/.*"
+        assert entry.subject_regexp == "https://github\\.com/acme/.* "
 
-    def test_trust_policy_accepts_explicit_null_subject_regexp(self):
-        entry = TrustPolicyEntry(
+        exact = TrustPolicyEntry(
             image="ghcr.io/acme/*",
             issuer="https://token.actions.githubusercontent.com",
-            subject="https://github.com/acme/repo/.github/workflows/release.yml@refs/heads/main",
+            subject=" signer@example.com ",
             subject_regexp=None,
         )
-        assert entry.subject_regexp is None
+        assert exact.subject == " signer@example.com "
 
     def test_trust_policy_allows_a_registry_port(self):
         entry = TrustPolicyEntry(image="localhost:5000/*", issuer="x", subject="a")
@@ -746,17 +694,17 @@ class TestCliIntegration:
         assert result.returncode == 2
         assert "unknown setting" in result.stdout + result.stderr
 
-    def test_invalid_trust_policy_subject_regexp_exits_2(self, project):
+    def test_blank_trust_policy_field_exits_2(self, project):
         write(
             project / ".docksec.yml",
             "trust_policy:\n"
             "  - image: ghcr.io/acme/*\n"
             "    issuer: https://token.actions.githubusercontent.com\n"
-            "    subject_regexp: '[unclosed'\n",
+            "    subject_regexp: '   '\n",
         )
         result = self.run(project, "Dockerfile", "--scan-only")
         assert result.returncode == 2
-        assert "invalid regular expression" in result.stdout + result.stderr
+        assert "must not be empty or whitespace" in result.stdout + result.stderr
 
     def test_env_results_dir_overrides_config_file(self, project):
         env_dir = project / "env-reports"
