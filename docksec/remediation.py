@@ -13,7 +13,7 @@ advice.
 """
 
 import re
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from docksec.enums import Severity
 from docksec.epss import priority_rank
@@ -318,22 +318,27 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
         )
     )
 
-    # Dockerfile and compose edits, deduplicated by rule. The one edit names
-    # every line or service the rule fired on and counts all of its findings
-    # (#391).
-    by_rule: Dict[str, Dict] = {}
+    # Dockerfile and compose edits. A Compose run keys Dockerfile edits by
+    # rule, file and service so two Dockerfiles that hit the same rule on the
+    # same line stay distinct (#763). A single Dockerfile is still one edit
+    # per rule, naming every line (#391). Compose-file rules stay one edit
+    # per rule, naming every service (#391).
+    by_rule: Dict[tuple, Dict] = {}
     for finding in findings:
         rule_id = str(finding.get("VulnerabilityID") or "")
         if rule_id in DOCKERFILE_FIXES:
             place, places = finding.get("Line"), "lines"
+            file, service = _dockerfile_edit_location(finding, dockerfile_path)
+            key: Tuple[str, ...] = (rule_id, file or "", service or "")
         elif rule_id in COMPOSE_FIXES:
             place, places = _service_from_target(finding.get("Target")), "services"
+            key = (rule_id,)
         else:
             continue
 
-        edit = by_rule.get(rule_id)
+        edit = by_rule.get(key)
         if edit is None:
-            edit = by_rule[rule_id] = {
+            edit = by_rule[key] = {
                 "rule": rule_id,
                 "severity": finding.get("Severity"),
                 "finding_count": 0,
@@ -341,7 +346,9 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
             }
             if places == "lines":
                 edit["instruction"], edit["edit_kind"] = DOCKERFILE_FIXES[rule_id]
-                edit["file"] = dockerfile_path or finding.get("Target")
+                edit["file"] = file
+                if service:
+                    edit["service"] = service
                 plan.dockerfile_edits.append(edit)
             else:
                 edit["instruction"] = COMPOSE_FIXES[rule_id]
@@ -353,7 +360,12 @@ def build_plan(findings: List[Dict], dockerfile_path: Optional[str] = None) -> F
     for edit in plan.dockerfile_edits:
         edit["lines"].sort()
     plan.dockerfile_edits.sort(
-        key=lambda e: (-Severity.rank(e["severity"]), e["lines"][0] if e["lines"] else 0)
+        key=lambda e: (
+            -Severity.rank(e["severity"]),
+            e["lines"][0] if e["lines"] else 0,
+            e.get("service") or "",
+            e.get("file") or "",
+        )
     )
     plan.compose_edits.sort(key=lambda e: -Severity.rank(e["severity"]))
 
@@ -385,6 +397,52 @@ def _service_from_target(target) -> Optional[str]:
         return None
     parts = str(target).rsplit(":", 2)
     return parts[1] if len(parts) == 3 else None
+
+
+def _compose_dockerfile_origin(target) -> Tuple[Optional[str], Optional[str]]:
+    """Split a compose-tagged Dockerfile target ``service (path)``.
+
+    Compose wraps each service's Dockerfile findings as
+    ``{service} ({original Target})``. A service name has no whitespace
+    and is not a path. Returns ``(service, path)`` or ``(None, None)``.
+    """
+    if not target:
+        return None, None
+    service, sep, rest = str(target).partition(" (")
+    if not service or not sep or not rest.endswith(")"):
+        return None, None
+    if any(ch.isspace() for ch in service) or "/" in service or "\\" in service:
+        return None, None
+    inner = rest[:-1].strip()
+    if not inner:
+        return None, None
+    return service, inner
+
+
+def _looks_like_compose_file(path) -> bool:
+    """True when *path* is a Compose file, not a service Dockerfile."""
+    name = str(path or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name.endswith((".yml", ".yaml")) and "compose" in name
+
+
+def _dockerfile_edit_location(
+    finding: Dict, dockerfile_path: Optional[str]
+) -> Tuple[Optional[str], Optional[str]]:
+    """Return ``(file, service)`` for a Dockerfile finding in the fix plan.
+
+    A Compose scan stores the Compose file on ``results['dockerfile_path']``,
+    so that path must not become the edit's file. The finding's Target names
+    the service Dockerfile after ``{service} ({path})``.
+    """
+    service, inner = _compose_dockerfile_origin(finding.get("Target"))
+    if inner:
+        return inner, service
+    if dockerfile_path and not _looks_like_compose_file(dockerfile_path):
+        return dockerfile_path, None
+    target = finding.get("Target")
+    if target and not _looks_like_compose_file(target):
+        return str(target), None
+    return dockerfile_path or target, None
 
 
 def suggest_base_image_pin(dockerfile_path: str) -> Optional[str]:

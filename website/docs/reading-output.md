@@ -128,6 +128,18 @@ images can need different versions of the same package:
   > apk add --no-cache busybox=1.37.0-r24  (alpine:3.22.0)
 ```
 
+Dockerfile changes in a `--compose` run name the service and file they belong
+to. Several services can hit the same rule on the same line in different
+Dockerfiles:
+
+```text
+Dockerfile changes
+  - [HIGH] Add a non-root USER before CMD/ENTRYPOINT (web, web/Dockerfile, line 12)
+  - [HIGH] Add a non-root USER before CMD/ENTRYPOINT (api, api/Dockerfile, line 12)
+```
+
+A single-Dockerfile scan still prints only the line numbers.
+
 The block ends with an explicit completion claim:
 
 ```text

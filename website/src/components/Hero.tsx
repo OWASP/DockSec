@@ -1,5 +1,6 @@
 import Link from '@docusaurus/Link';
 import React, {useCallback, useState} from 'react';
+import ProjectStats from './ProjectStats';
 import styles from './Hero.module.css';
 
 const INSTALL_COMMAND = 'pip install docksec';
@@ -74,6 +75,8 @@ export default function Hero(): React.ReactElement {
             </span>
           </button>
         </div>
+
+        <ProjectStats />
 
         <ul className={styles.trustRow}>
           {TRUST_SIGNALS.map((signal) => (
