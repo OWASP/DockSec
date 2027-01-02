@@ -49,6 +49,7 @@ wrong severity while the team believes their committed policy is in force.
 """
 
 import os
+import re
 
 from pydantic import (
     BaseModel,
@@ -70,23 +71,29 @@ SCHEMA_URL = "https://raw.githubusercontent.com/OWASP/DockSec/main/docs/docksec-
 VALID_FORMATS = ("json", "csv", "pdf", "html", "markdown")
 
 
+_RE2_POSIX_CLASS_RE = re.compile(
+    r"\[:\^?(?:alnum|alpha|ascii|blank|cntrl|digit|graph|lower|"
+    r"print|punct|space|upper|word|xdigit):\]"
+)
+_UNSUPPORTED_RE2_GROUP_PREFIXES = ("=", "!", "<=", "<!", ">", "P=")
+
+
 def _validate_subject_regexp(pattern: str) -> None:
-    """Pre-check ``subject_regexp`` for structural errors and Perl-only groups.
+    """Pre-check ``subject_regexp`` for delimiter/escape errors and Perl-only groups.
 
     cosign evaluates ``subject_regexp`` with Go's RE2 engine (wrapped in
-    ``^(?:...)$``). Using a structural pre-check instead of Python's
-    ``re.compile`` avoids rejecting valid Go RE2 constructs such as ``\\z``,
-    ``\\pL``, ``\\p{L}``, ``[[:alpha:]]``, or ``(?U:...)``, while still failing
-    fast (exit 2) on unbalanced delimiters, trailing escapes, invalid
-    quantifiers, and Perl-only group syntax that RE2 rejects. This is a
-    structural pre-check rather than a full RE2 parser.
+    ``^(?:...)$``). This lightweight pre-check rejects only syntax that Go RE2
+    never accepts - unbalanced ``[]`` or ``()``, trailing escapes outside
+    ``\\Q...\\E``, and Perl-only group prefixes (lookarounds, atomic groups,
+    named backreferences) - so valid RE2 patterns are never falsely rejected
+    with exit 2. Quantifier, inline-flag, and escape semantics are left to
+    cosign.
     """
     i = 0
     n = len(pattern)
     depth = 0
     in_class = False
     class_start = -1
-    can_quantify = False
 
     while i < n:
         ch = pattern[i]
@@ -99,16 +106,16 @@ def _validate_subject_regexp(pattern: str) -> None:
                     )
                 i += 2
                 continue
-            # POSIX character class inside [...], e.g. [[:alpha:]].
-            if ch == "[" and i + 1 < n and pattern[i + 1] == ":":
-                close = pattern.find(":]", i + 2)
-                if close != -1:
-                    i = close + 2
+            # Only consume Go RE2's defined POSIX character classes inside [...],
+            # so a literal sequence like [[:a]b:] still closes at the first ']'.
+            if ch == "[" and pattern[i : i + 2] == "[:":
+                match = _RE2_POSIX_CLASS_RE.match(pattern, i)
+                if match is not None:
+                    i = match.end()
                     continue
             # A ']' right after '[' or '[^' is a literal character in RE2.
             if ch == "]" and i > class_start:
                 in_class = False
-                can_quantify = True
             i += 1
             continue
 
@@ -121,10 +128,8 @@ def _validate_subject_regexp(pattern: str) -> None:
             if pattern[i + 1] == "Q":
                 end_quote = pattern.find("\\E", i + 2)
                 i = n if end_quote == -1 else end_quote + 2
-                can_quantify = True
                 continue
             i += 2
-            can_quantify = True
             continue
 
         if ch == "[":
@@ -135,33 +140,14 @@ def _validate_subject_regexp(pattern: str) -> None:
 
         if ch == "(":
             depth += 1
-            can_quantify = False
             if i + 1 < n and pattern[i + 1] == "?":
                 rest = pattern[i + 2 :]
-                for unsupported in ("=", "!", "<=", "<!", ">", "P="):
+                for unsupported in _UNSUPPORTED_RE2_GROUP_PREFIXES:
                     if rest.startswith(unsupported):
                         raise ValueError(
                             f"invalid regular expression {pattern!r}: "
                             f"unsupported RE2 group syntax '(?{unsupported}'"
                         )
-                i += 2
-                if i < n and pattern[i] == ":":
-                    i += 1
-                elif pattern[i : i + 2] == "P<":
-                    close = pattern.find(">", i + 2)
-                    if close == -1:
-                        raise ValueError(
-                            f"invalid regular expression {pattern!r}: "
-                            "unclosed named group"
-                        )
-                    i = close + 1
-                else:
-                    # Inline flags such as (?i) or (?U:...).
-                    while i < n and pattern[i] in "imsU-":
-                        i += 1
-                    if i < n and pattern[i] == ":":
-                        i += 1
-                continue
             i += 1
             continue
 
@@ -171,31 +157,9 @@ def _validate_subject_regexp(pattern: str) -> None:
                     f"invalid regular expression {pattern!r}: unmatched ')'"
                 )
             depth -= 1
-            can_quantify = True
             i += 1
             continue
 
-        if ch == "|":
-            can_quantify = False
-            i += 1
-            continue
-
-        if ch in "*+?":
-            if not can_quantify:
-                raise ValueError(
-                    f"invalid regular expression {pattern!r}: "
-                    f"nothing to repeat before {ch!r}"
-                )
-            # Allow lazy modifier (*?, +?, ??) after a quantifier, then disallow
-            # chained or possessive quantifiers (e.g. a**, a*+).
-            if i + 1 < n and pattern[i + 1] == "?":
-                i += 2
-            else:
-                i += 1
-            can_quantify = False
-            continue
-
-        can_quantify = True
         i += 1
 
     if in_class:

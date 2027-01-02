@@ -76,21 +76,19 @@ class TestSchemaValidation:
         ("image: app\n    issuer: x\n    subject_regexp: '   '", "must not be empty or whitespace"),
         ("image: app\n    issuer: x\n    subject_regexp: '[unclosed'", "invalid regular expression"),
         ("image: app\n    issuer: x\n    subject_regexp: '[]'", "unclosed '\\['"),
+        ("image: app\n    issuer: x\n    subject_regexp: '[^]'", "unclosed '\\['"),
+        ("image: app\n    issuer: x\n    subject_regexp: '[[:alpha:]'", "unclosed '\\['"),
         ("image: app\n    issuer: x\n    subject_regexp: 'foo)bar'", "unmatched '\\)'"),
         ("image: app\n    issuer: x\n    subject_regexp: '(unclosed'", "unclosed '\\('"),
         ("image: app\n    issuer: x\n    subject_regexp: 'foo\\'", "trailing backslash"),
         ("image: app\n    issuer: x\n    subject_regexp: '[a\\'", "trailing backslash"),
-        ("image: app\n    issuer: x\n    subject_regexp: '*invalid'", "nothing to repeat"),
-        ("image: app\n    issuer: x\n    subject_regexp: 'a|+b'", "nothing to repeat"),
-        ("image: app\n    issuer: x\n    subject_regexp: 'a*+'", "nothing to repeat"),
-        ("image: app\n    issuer: x\n    subject_regexp: '(?:*bad)'", "nothing to repeat"),
+        ("image: app\n    issuer: x\n    subject_regexp: '\\\\Q[unclosed'", "unclosed '\\['"),
         ("image: app\n    issuer: x\n    subject_regexp: 'https://github.com/acme/(?!fork).*'", "unsupported RE2 group syntax"),
         ("image: app\n    issuer: x\n    subject_regexp: '(?=prod).*'", "unsupported RE2 group syntax"),
         ("image: app\n    issuer: x\n    subject_regexp: '(?<=a)b'", "unsupported RE2 group syntax"),
         ("image: app\n    issuer: x\n    subject_regexp: '(?<!a)b'", "unsupported RE2 group syntax"),
         ("image: app\n    issuer: x\n    subject_regexp: '(?>a)'", "unsupported RE2 group syntax"),
         ("image: app\n    issuer: x\n    subject_regexp: '(a)(?P=a)'", "unsupported RE2 group syntax"),
-        ("image: app\n    issuer: x\n    subject_regexp: '(?P<org'", "unclosed named group"),
         ("image: app\n    issuer: x\n    subjct: a", "unknown setting"),
     ])
     def test_unusable_trust_policy_is_an_error(self, tmp_path, policy, message):
@@ -106,15 +104,22 @@ class TestSchemaValidation:
             r"https://github\.com/acme/.*\z",
             r"https://github\.com/\pL+/.*",
             r"https://github\.com/\p{L}+/.*",
+            r"https://github\.com/\p{^L}+/.*",
             r"https://github\.com/[[:alpha:]]+/.*",
+            r"https://github\.com/[[:^alpha:]]+/.*",
+            r"[[:a]b:]",
             r"(?i)https://github\.com/acme/.*",
             r"(?U:https://github\.com/acme/.*)",
             r"(?P<org>[a-z]+)/.*",
+            r"(?<org>[a-z]+)/.*",
             r"(?:https://github\.com/acme|https://gitlab\.com/acme)/.*",
             r"\Q[literal(\E/.*",
+            r"\Q(?!literal-lookahead)\E/.*",
             r"\Q[literal-to-end",
+            r"\Q\\",
             r"[]a]+/[^]b]+/[\]]+",
             r"https://github\.com/acme/.+?",
+            r"https://github\.com/acme/[a-z]{2,10}?/.*",
         ],
     )
     def test_trust_policy_accepts_valid_re2_patterns(self, pattern):
@@ -427,12 +432,13 @@ class TestMergeIntoArgs:
         args = self.blank_args()
         self.load(tmp_path, "offline: true\nno_cache: true\nno_redact: true\n", args)
         assert args.offline is True
-        assert os.environ["DOCKSEC_USE_CACHE"] == "false"
+        assert args.no_cache is True
         assert args.no_redact is True
 
-    def test_no_cache_false_in_file_enables_cache_in_environment(self, tmp_path):
-        self.load(tmp_path, "no_cache: false\n", self.blank_args())
-        assert os.environ["DOCKSEC_USE_CACHE"] == "true"
+    def test_no_cache_false_in_file_sets_args_no_cache_false(self, tmp_path):
+        args = self.blank_args()
+        self.load(tmp_path, "no_cache: false\n", args)
+        assert args.no_cache is False
 
     def test_explicit_false_in_file_is_applied(self, tmp_path):
         """An explicit false must be distinguishable from an absent key."""
@@ -466,34 +472,43 @@ class TestMergeIntoArgs:
         assert os.environ["DOCKSEC_DEFAULT_SEVERITY"] == "LOW"
 
     @pytest.mark.parametrize(
-        "env_value, yaml_text",
+        "env_value, yaml_text, expected_no_cache",
         [
-            ("true", "no_cache: true\n"),
-            ("false", "no_cache: false\n"),
+            ("true", "no_cache: true\n", False),
+            ("false", "no_cache: false\n", True),
         ],
     )
     def test_exported_use_cache_beats_the_file(
-        self, tmp_path, monkeypatch, env_value, yaml_text
+        self, tmp_path, monkeypatch, env_value, yaml_text, expected_no_cache
     ):
         monkeypatch.setenv("DOCKSEC_USE_CACHE", env_value)
         args = self.blank_args()
         self.load(tmp_path, yaml_text, args)
-        assert os.environ["DOCKSEC_USE_CACHE"] == env_value
-        assert args.no_cache is None
+        assert args.no_cache is expected_no_cache
 
     @pytest.mark.parametrize(
-        "yaml_text, expected_env",
+        "env_value, yaml_text, expected_no_cache",
         [
-            ("no_cache: true\n", "false"),
-            ("no_cache: false\n", "true"),
+            ("", "no_cache: true\n", True),
+            ("   ", "no_cache: true\n", True),
+            ("", "no_cache: false\n", False),
         ],
     )
     def test_empty_use_cache_env_falls_back_to_file(
-        self, tmp_path, monkeypatch, yaml_text, expected_env
+        self, tmp_path, monkeypatch, env_value, yaml_text, expected_no_cache
     ):
-        monkeypatch.setenv("DOCKSEC_USE_CACHE", "")
-        self.load(tmp_path, yaml_text, self.blank_args())
-        assert os.environ["DOCKSEC_USE_CACHE"] == expected_env
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", env_value)
+        args = self.blank_args()
+        self.load(tmp_path, yaml_text, args)
+        assert args.no_cache is expected_no_cache
+
+    def test_invalid_use_cache_env_exits_2_during_config_load(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "garbage")
+        with pytest.raises(SystemExit) as exc:
+            self.load(tmp_path, "no_cache: true\n", self.blank_args())
+        assert exc.value.code == 2
 
     @pytest.mark.parametrize(
         "yaml_text, env_value, cli_flags, expected_use_cache",
@@ -507,6 +522,8 @@ class TestMergeIntoArgs:
             ("no_cache: true\n", None, [], False),
             ("no_cache: false\n", None, [], True),
             ("no_cache: false\n", "true", ["--no-cache"], False),
+            (None, "false", ["--no-config"], False),
+            (None, None, ["--no-config"], True),
         ],
     )
     def test_cli_main_enforces_no_cache_precedence(
@@ -517,7 +534,8 @@ class TestMergeIntoArgs:
 
         (tmp_path / ".git").mkdir()
         write(tmp_path / "Dockerfile", "FROM alpine:3.19\n")
-        write(tmp_path / ".docksec.yml", yaml_text)
+        if yaml_text is not None:
+            write(tmp_path / ".docksec.yml", yaml_text)
         os.chdir(tmp_path)
 
         if env_value is None:
@@ -541,6 +559,87 @@ class TestMergeIntoArgs:
             sys,
             "argv",
             ["docksec", "Dockerfile", "--scan-only", "--offline", *cli_flags],
+        )
+
+        with pytest.raises(SystemExit):
+            cli.main()
+
+        assert observed == [expected_use_cache]
+
+    def test_cli_main_rejects_invalid_use_cache_env_without_config_file(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from docksec import cli, output
+
+        (tmp_path / ".git").mkdir()
+        write(tmp_path / "Dockerfile", "FROM alpine:3.19\n")
+        os.chdir(tmp_path)
+        monkeypatch.setenv("DOCKSEC_USE_CACHE", "garbage")
+        monkeypatch.setattr(output, "_console", None)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["docksec", "Dockerfile", "--scan-only", "--offline", "--no-config"],
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+
+        assert exc.value.code == 2
+        captured = capsys.readouterr()
+        assert "Invalid DOCKSEC_USE_CACHE" in captured.out + captured.err
+
+    @pytest.mark.parametrize(
+        "yaml_text, env_value, cli_flags, expected_use_cache",
+        [
+            ("no_cache: true\n", None, [], False),
+            ("no_cache: true\n", "true", [], True),
+            ("no_cache: false\n", "true", ["--no-cache"], False),
+        ],
+    )
+    def test_compose_per_service_scanner_honors_no_cache_precedence(
+        self, tmp_path, monkeypatch, yaml_text, env_value, cli_flags, expected_use_cache
+    ):
+        """Per-service scanners in compose mode observe resolved DOCKSEC_USE_CACHE."""
+        from docksec import cli, compose_scanner, docker_scanner, output
+
+        (tmp_path / ".git").mkdir()
+        write(tmp_path / "Dockerfile", "FROM alpine:3.19\n")
+        write(
+            tmp_path / "docker-compose.yml",
+            "services:\n  web:\n    build: .\n",
+        )
+        write(tmp_path / ".docksec.yml", yaml_text)
+        os.chdir(tmp_path)
+
+        if env_value is None:
+            monkeypatch.delenv("DOCKSEC_USE_CACHE", raising=False)
+        else:
+            monkeypatch.setenv("DOCKSEC_USE_CACHE", env_value)
+
+        observed = []
+
+        class _ProbeScanner(docker_scanner.DockerSecurityScanner):
+            def _check_tools(self):
+                return []
+
+            def run_full_scan(self, *args, **kwargs):
+                observed.append(self.use_cache)
+                raise SystemExit(0)
+
+        monkeypatch.setattr(compose_scanner, "DockerSecurityScanner", _ProbeScanner)
+        monkeypatch.setattr(output, "_console", None)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "docksec",
+                "--compose",
+                "docker-compose.yml",
+                "--scan-only",
+                "--offline",
+                *cli_flags,
+            ],
         )
 
         with pytest.raises(SystemExit):

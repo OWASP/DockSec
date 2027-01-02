@@ -43,6 +43,28 @@ def get_version() -> str:
 
     return "unknown"
 
+def _parse_use_cache_env() -> Optional[bool]:
+    """Parse DOCKSEC_USE_CACHE when set and non-empty.
+
+    Returns True or False for 'true'/'false' (case-insensitive), None when
+    unset or blank, and raises ValueError for unrecognized values so typos
+    fail fast with exit 2 instead of silently disabling the cache.
+    """
+    raw = os.getenv("DOCKSEC_USE_CACHE")
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if not normalized:
+        return None
+    if normalized == "true":
+        return True
+    if normalized == "false":
+        return False
+    raise ValueError(
+        f"Invalid DOCKSEC_USE_CACHE value {raw!r}. Valid values: true, false"
+    )
+
+
 def _load_project_config(args, output):
     """Discover, load, and apply the repo-level config file.
 
@@ -116,15 +138,27 @@ def _load_project_config(args, output):
         if value is not None and getattr(args, attr, None) is None:
             setattr(args, attr, value)
 
-    # output_dir also has an environment variable equivalent. Only apply the
-    # config file value when neither --output-dir nor DOCKSEC_RESULTS_DIR was
-    # set, preserving CLI > env > file > default.
+    # output_dir and no_cache also have environment variable equivalents.
+    # Only apply the config file value when neither the CLI flag nor the
+    # environment variable was set, preserving CLI > env > file > default.
     if (
         file_config.output_dir is not None
         and getattr(args, "output_dir", None) is None
         and not os.getenv("DOCKSEC_RESULTS_DIR")
     ):
         args.output_dir = file_config.output_dir
+
+    try:
+        env_use_cache = _parse_use_cache_env()
+    except ValueError as exc:
+        output.error(str(exc))
+        sys.exit(2)
+
+    if getattr(args, "no_cache", None) is None:
+        if env_use_cache is not None:
+            args.no_cache = not env_use_cache
+        elif file_config.no_cache is not None:
+            args.no_cache = file_config.no_cache
 
     # A trust policy that is written down but never applied would be a false
     # sense of safety, so having one turns the check on.
@@ -135,15 +169,12 @@ def _load_project_config(args, output):
     if file_config.formats is not None and args.format is None:
         args.format = ",".join(file_config.formats)
 
-    # Provider, model, and no_cache travel via environment variables. Only set
-    # them when the env var is absent, so an explicitly exported value still
-    # wins (and CLI flags override both later in _main_impl).
+    # Provider and model travel via environment variables. Only set them when
+    # the env var is absent, so an explicitly exported value still wins.
     if file_config.provider and not os.getenv("LLM_PROVIDER"):
         os.environ["LLM_PROVIDER"] = file_config.provider
     if file_config.model and not os.getenv("LLM_MODEL"):
         os.environ["LLM_MODEL"] = file_config.model
-    if file_config.no_cache is not None and not os.getenv("DOCKSEC_USE_CACHE"):
-        os.environ["DOCKSEC_USE_CACHE"] = "false" if file_config.no_cache else "true"
 
     return file_config, config_path
 
@@ -898,11 +929,20 @@ def _main_impl(audit_state: _AuditState) -> int:
     if args.compact_output:
         os.environ["DOCKSEC_COMPACT_OUTPUT"] = "true"
 
-    # --no-cache from the CLI overrides both DOCKSEC_USE_CACHE and .docksec.yml;
+    # Resolve cache setting: CLI --no-cache > DOCKSEC_USE_CACHE > .docksec.yml > default.
     # DockerSecurityScanner (and every per-service scanner in compose runs)
     # reads DOCKSEC_USE_CACHE at construction time.
-    if args.no_cache:
-        os.environ["DOCKSEC_USE_CACHE"] = "false"
+    try:
+        env_use_cache = _parse_use_cache_env()
+    except ValueError as exc:
+        output.error(str(exc))
+        return 2
+
+    if args.no_cache is None and env_use_cache is not None:
+        args.no_cache = not env_use_cache
+
+    if args.no_cache is not None:
+        os.environ["DOCKSEC_USE_CACHE"] = "false" if args.no_cache else "true"
 
     if args.verbose and not os.getenv("DOCKSEC_LOG_LEVEL"):
         os.environ["DOCKSEC_LOG_LEVEL"] = "INFO"
