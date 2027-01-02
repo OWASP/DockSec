@@ -137,6 +137,16 @@ class ScanResultsCache:
 COMPROMISED_TRIVY_VERSIONS = frozenset({"0.69.4", "0.69.5", "0.69.6"})
 
 
+# What the Docker CLI prints when it cannot reach the daemon. Docker 29 says
+# "failed to connect to the docker API", earlier versions "Cannot connect to the
+# Docker daemon". Compared in lower case.
+_DOCKER_NOT_REACHABLE = (
+    "permission denied",
+    "cannot connect to the docker daemon",
+    "failed to connect to the docker api",
+)
+
+
 # The version token, suffix included, so a release candidate is judged as the
 # release candidate it is: 0.70.0-rc.1 must not be read as the stable 0.70.0.
 _VERSION_TOKEN = r"(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?)"
@@ -439,9 +449,9 @@ class DockerSecurityScanner:
                     shell=False  # Explicitly disable shell for security
                 )
             except subprocess.CalledProcessError as e:
-                # Check if the error is due to permission issues
+                # A daemon that cannot be reached says nothing about the image.
                 error_output = e.stderr.lower() if e.stderr else ""
-                if "permission denied" in error_output or "cannot connect to the docker daemon" in error_output:
+                if any(message in error_output for message in _DOCKER_NOT_REACHABLE):
                     raise ValueError(
                         f"Unable to access Docker. This may require elevated permissions.\n"
                         f"Possible solutions:\n"

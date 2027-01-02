@@ -11,7 +11,7 @@ Each ``FROM`` is mapped to an endoflife.date product and release cycle
 one within ``WARNING_DAYS`` of it is MEDIUM. A build stage that is not the final
 one does not ship, so its findings are one level lower.
 
-Only official Docker Hub images are mapped. An image from another registry or
+Only Docker Official Images are mapped, from Docker Hub or Amazon ECR Public. An image from another registry or
 a Docker Hub namespace, a digest-only reference, an unresolved ``ARG`` or a tag
 with no version cannot be mapped reliably, so it is skipped and counted rather
 than guessed at.
@@ -31,11 +31,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, timedelta
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from docksec.enums import Severity
 from docksec.findings import _finding
-from docksec.provenance import _instructions
+from docksec.provenance import DockerfileError, _instructions
 from docksec.utils import get_custom_logger
 
 logger = get_custom_logger(__name__)
@@ -195,7 +195,9 @@ def _substitute(value: str, args: Dict[str, str]) -> Optional[str]:
     return None if unresolved else expanded
 
 
-def parse_base_images(text: str) -> Tuple[List[BaseImage], int]:
+def parse_base_images(
+    text: str, build_target: Optional[str] = None
+) -> Tuple[List[BaseImage], int]:
     """Return the base images a Dockerfile pulls, and how many have unresolved ARGs.
 
     ``ARG`` defaults declared before the first ``FROM`` are substituted, also in
@@ -204,7 +206,8 @@ def parse_base_images(text: str) -> Tuple[List[BaseImage], int]:
     left out. The image the last stage is built on, directly or through earlier
     stages, is the final one. When that stage's image is an unresolved ARG, the
     shipped image is unknown, so every image is treated as final rather than
-    downgrading one that may ship. Raises DockerfileError when the file cannot be
+    downgrading one that may ship. ``build_target`` is the stage to build, as in
+    ``docker build --target``, when it is not the last one. Raises DockerfileError when the file cannot be
     split into instructions.
     """
     args: Dict[str, str] = {}
@@ -247,6 +250,11 @@ def parse_base_images(text: str) -> Tuple[List[BaseImage], int]:
             stage_names[tokens[2].lower()] = len(stages) - 1
 
     final = len(stages) - 1
+    if build_target:
+        if build_target.isdecimal() and int(build_target) < len(stages):
+            final = int(build_target)
+        else:
+            final = stage_names.get(build_target.lower(), final)
     while final >= 0:
         builds_on = stages[final][1]
         if builds_on is None:
@@ -272,6 +280,8 @@ def _split_reference(
     if ":" in last:
         path, tag = name.rsplit(":", 1)
 
+    # Docker publishes the same official images on Amazon ECR Public.
+    path = path.removeprefix("public.ecr.aws/docker/library/")
     segments = path.split("/")
     if len(segments) > 1 and (
         "." in segments[0] or ":" in segments[0] or segments[0] == "localhost"
@@ -573,12 +583,16 @@ def scan(
     cache_dir: Optional[str] = None,
     enabled: bool = True,
     today: Optional[date] = None,
+    target: Optional[str] = None,
+    build_target: Optional[str] = None,
+    fetch: Optional[Callable[..., Dict[str, List[Dict]]]] = None,
 ) -> Tuple[List[Dict], Dict]:
     """Check a Dockerfile's base images against endoflife.date.
 
     Returns ``(findings, summary)``. The summary counts the images that were
     checked, the ones skipped and why, and the products whose lookup failed,
-    for the completeness record.
+    for the completeness record. ``target`` names the file in the findings, its
+    base name by default, and ``fetch`` replaces ``fetch_products``.
     """
     summary: Dict = {
         "enabled": enabled,
@@ -598,7 +612,7 @@ def scan(
         )
         return [], summary
 
-    images, unresolved = parse_base_images(text)
+    images, unresolved = parse_base_images(text, build_target)
     skipped: Dict[str, int] = {}
     if unresolved:
         skipped[SKIP_UNRESOLVED_ARG] = unresolved
@@ -611,12 +625,12 @@ def scan(
         pending.extend((image, release) for release in releases)
 
     products = sorted({release.product for _, release in pending})
-    data = fetch_products(products, cache_dir=cache_dir) if products else {}
+    data = (fetch or fetch_products)(products, cache_dir=cache_dir) if products else {}
     summary["failed_products"] = [
         product for product in products if product not in data
     ]
 
-    target = os.path.basename(dockerfile_path)
+    target = target or os.path.basename(dockerfile_path)
     today = today or date.today()
     findings: List[Dict] = []
     failed = summary["failed_products"]
@@ -645,6 +659,61 @@ def scan(
             findings.append(finding)
 
     summary["skipped"] = skipped
+    return findings, summary
+
+
+def scan_services(
+    services: List[Dict],
+    cache_dir: Optional[str] = None,
+    enabled: bool = True,
+    today: Optional[date] = None,
+) -> Tuple[List[Dict], Dict]:
+    """Check the Dockerfile of each Compose service, like ``scan`` for one file.
+
+    Each entry has the ``service``, the ``path`` of its Dockerfile and the
+    ``target`` stage of its build, if any. A product is looked up once, also when
+    the lookup fails, so a stack does not wait for the same timeout per service.
+    """
+    known: Dict[str, Optional[List[Dict]]] = {}
+
+    def fetch(products: List[str], cache_dir: Optional[str]) -> Dict[str, List[Dict]]:
+        missing = [product for product in products if product not in known]
+        if missing:
+            found = fetch_products(missing, cache_dir=cache_dir)
+            known.update({product: found.get(product) for product in missing})
+        return {p: known[p] for p in products if known[p] is not None}
+
+    findings: List[Dict] = []
+    summary: Dict = {
+        "enabled": enabled,
+        "checked": 0,
+        "skipped": {},
+        "failed_products": [],
+    }
+    for entry in services:
+        service, path = entry["service"], entry["path"]
+        try:
+            found, result = scan(
+                path,
+                cache_dir=cache_dir,
+                enabled=enabled,
+                today=today,
+                target=f"{service} ({path})",
+                build_target=entry.get("target"),
+                fetch=fetch,
+            )
+        except DockerfileError as exc:
+            # One unreadable Dockerfile must not hide the other services.
+            logger.debug(f"Could not read the base images of {path}: {exc}")
+            summary["failed_products"].append(f"the base images of {service}")
+            continue
+        findings.extend(found)
+        summary["checked"] += result["checked"]
+        for reason, count in result["skipped"].items():
+            summary["skipped"][reason] = summary["skipped"].get(reason, 0) + count
+        for product in result["failed_products"]:
+            if product not in summary["failed_products"]:
+                summary["failed_products"].append(product)
     return findings, summary
 
 

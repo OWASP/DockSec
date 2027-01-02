@@ -1,7 +1,7 @@
 # Build and deploy the documentation site.
 #
 # Pull requests build the site but do not deploy: a broken build should fail
-# review, not production. Only a push to main that touches website/** ships.
+# review, not production. Main also deploys on schedule to refresh the homepage stats.
 #
 # The Pages source must be set to "GitHub Actions" in repository settings for
 # the deploy step to work. Until it is, the build job still runs and guards
@@ -11,6 +11,8 @@ name: Website
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '23 * * * *'
   push:
     branches: [main]
     paths:
@@ -52,6 +54,10 @@ jobs:
         run: npm run typecheck
         working-directory: website
 
+      - name: Refresh public project statistics
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: python3 website/scripts/refresh_project_stats.py
+
       # docusaurus.config.ts sets onBrokenLinks: 'throw', so a dead internal
       # link fails here rather than shipping.
       - name: Build
@@ -59,7 +65,7 @@ jobs:
         working-directory: website
 
       - name: Upload Pages artifact
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: website/build
@@ -67,7 +73,7 @@ jobs:
   deploy:
     name: Deploy to GitHub Pages
     needs: build
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read

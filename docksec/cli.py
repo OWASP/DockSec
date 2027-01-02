@@ -150,7 +150,9 @@ def _apply_disabled_rules(results, disabled_rules, output, audit_state=None):
             finding for finding in results["hidden_findings"]
             if str(finding.get("VulnerabilityID", "")).lower() not in disabled
         ]
-    if not disabled_rules or not results.get("json_data"):
+    if not disabled_rules or (
+        not results.get("json_data") and not results.get("dockerfile_findings")
+    ):
         if audit_state is not None:
             audit_state.update(disabled_rule_ids=[])
         return 0
@@ -158,13 +160,20 @@ def _apply_disabled_rules(results, disabled_rules, output, audit_state=None):
     kept = []
     removed = 0
     removed_ids = set()
-    for finding in results["json_data"]:
+    for finding in results.get("json_data") or []:
         rule_id = str(finding.get("VulnerabilityID", "")).lower()
         if rule_id in disabled:
             removed += 1
             removed_ids.add(str(finding.get("VulnerabilityID", "")))
         else:
             kept.append(finding)
+
+    if results.get("dockerfile_findings"):
+        results["dockerfile_findings"] = [
+            finding
+            for finding in results["dockerfile_findings"]
+            if str(finding.get("VulnerabilityID", "")).lower() not in disabled
+        ]
 
     # Recorded for the audit log even when nothing matched, so a run can
     # prove which rules were switched off and what they suppressed.
@@ -1235,15 +1244,25 @@ def _main_impl(audit_state: _AuditState) -> int:
             # Only product names are sent; a failed lookup is recorded as a
             # detection gap rather than failing the scan.
             eol_summary = None
-            if not run_compose_analysis and not args.image_only and args.dockerfile:
+            service_dockerfiles = results.get("service_dockerfiles") or []
+            if service_dockerfiles or (
+                not run_compose_analysis and not args.image_only and args.dockerfile
+            ):
                 from docksec import eol as eol_mod
                 eol_enabled = not args.no_eol and not args.offline
                 try:
-                    eol_findings, eol_summary = eol_mod.scan(
-                        args.dockerfile,
-                        cache_dir=scanner.RESULTS_DIR,
-                        enabled=eol_enabled,
-                    )
+                    if run_compose_analysis:
+                        eol_findings, eol_summary = eol_mod.scan_services(
+                            service_dockerfiles,
+                            cache_dir=scanner.RESULTS_DIR,
+                            enabled=eol_enabled,
+                        )
+                    else:
+                        eol_findings, eol_summary = eol_mod.scan(
+                            args.dockerfile,
+                            cache_dir=scanner.RESULTS_DIR,
+                            enabled=eol_enabled,
+                        )
                 except Exception as exc:
                     # An advisory, network-fed check must not abort the scan.
                     from docksec.utils import get_custom_logger
@@ -1312,6 +1331,10 @@ def _main_impl(audit_state: _AuditState) -> int:
                 })
                 if suppressed_count:
                     results["json_data"] = kept_findings
+                    if results.get("dockerfile_findings"):
+                        results["dockerfile_findings"], _, _ = apply_ignores(
+                            results["dockerfile_findings"], ignore_entries
+                        )
                     # Recorded so the reports and JSON payload can state that
                     # findings were waived rather than silently absent.
                     results["suppressed_count"] = suppressed_count
@@ -1762,6 +1785,31 @@ def _apply_autofix(output, args, results, audit_state=None):
     return True
 
 
+def _compose_yaml():
+    """Return a safe YAML loader that reads Compose's own tags.
+
+    ``!reset`` removes a value and ``!override`` replaces the one from an earlier
+    file. In a single file they read as null and as the value written there.
+    """
+    from ruamel.yaml import YAML
+    from ruamel.yaml.constructor import SafeConstructor
+
+    class ComposeConstructor(SafeConstructor):
+        def construct_object(self, node, deep=False):
+            if node.tag == "!reset":
+                return None
+            if node.tag == "!override":
+                # Give the node the tag it would have without "!override".
+                # A plain scalar has the style None, or '' with ruamel's C parser.
+                plain = not getattr(node, "style", None)
+                node.tag = self.resolver.resolve(type(node), node.value, (plain, False))
+            return super().construct_object(node, deep=deep)
+
+    yaml = YAML(typ="safe")
+    yaml.Constructor = ComposeConstructor
+    return yaml
+
+
 def _load_compose_topology(compose_path):
     """Parse the compose file for its service topology.
 
@@ -1770,13 +1818,11 @@ def _load_compose_topology(compose_path):
     the analysis degrades to per-service reasoning.
     """
     try:
-        from ruamel.yaml import YAML
-
         from docksec.compose_scanner import expand_compose_defaults
 
         with open(compose_path, "r", encoding="utf-8") as handle:
             text = handle.read()
-        return YAML(typ="safe").load(expand_compose_defaults(text))
+        return _compose_yaml().load(expand_compose_defaults(text))
     except Exception as exc:  # noqa: BLE001 - topology is optional context
         from docksec.utils import get_custom_logger
         get_custom_logger(__name__).debug(f"Could not parse compose topology: {exc}")

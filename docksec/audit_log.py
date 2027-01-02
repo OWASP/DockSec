@@ -278,6 +278,7 @@ _KNOWN_AUDIT_IDS = frozenset(
         "image-unsigned",
         # Completeness gap codes
         "dockerfile_scanner_failed",
+        "compose_build_not_scanned",
         "compose_dockerfile_not_found",
         "compose_service_scan_failed",
         "eol_lookup_failed",

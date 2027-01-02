@@ -677,10 +677,14 @@ class ComposeOrchestrator:
         any_dockerfile_linted = False
         failed_services = []
         missing_dockerfiles: List[Dict[str, str]] = []
+        # Builds without a Dockerfile on this machine, which are never read.
+        unscanned_builds: List[Dict[str, str]] = []
         # Images scanned without an OS package list, so a clean result proves
         # nothing about their OS packages.
         no_os_inventory: List[Dict[str, str]] = []
         hidden_findings: List[Dict] = []
+        # Read again by the end-of-life check, which runs after the scan.
+        service_dockerfiles: List[Dict[str, Optional[str]]] = []
         
         for service_name, config in services.items():
             if not isinstance(config, dict):
@@ -701,6 +705,13 @@ class ComposeOrchestrator:
                     dockerfile_path = os.path.join(context, dockerfile)
                 if dockerfile_path:
                     dockerfile_path = os.path.expanduser(dockerfile_path)
+            elif build:
+                # Without the URL of a remote context, which can hold a token.
+                inline = isinstance(build, dict) and build.get('dockerfile_inline')
+                unscanned_builds.append({
+                    "service": service_name,
+                    "reason": "dockerfile_inline" if inline else "remote build context"
+                })
                     
             if dockerfile_path and not os.path.isfile(dockerfile_path):
                 # Try relative to compose file
@@ -717,6 +728,14 @@ class ComposeOrchestrator:
                     })
                     dockerfile_path = None
                     
+            if dockerfile_path:
+                stage = build.get('target') if isinstance(build, dict) else None
+                service_dockerfiles.append({
+                    "service": service_name,
+                    "path": dockerfile_path,
+                    "target": None if stage is None else str(stage),
+                })
+
             if not dockerfile_path and not image_name:
                 continue
                 
@@ -860,9 +879,11 @@ class ComposeOrchestrator:
             'missing_dockerfiles': missing_dockerfiles,
             'no_os_inventory': no_os_inventory,
             'hidden_findings': hidden_findings,
+            'service_dockerfiles': service_dockerfiles,
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
             'total_services': len(services),
+            'unscanned_builds': unscanned_builds,
             'included_files': self.scanner.get_included_files()
         }
