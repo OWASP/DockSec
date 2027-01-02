@@ -6,6 +6,8 @@ mounts the Docker socket must never outrank a clean one, however the weights are
 later retuned.
 """
 
+import os
+import tempfile
 import unittest
 
 from docksec.score_calculator import SecurityScoreCalculator
@@ -419,6 +421,50 @@ class TestComposeConfigurationAxis(unittest.TestCase):
         )["configuration"]
         self.assertEqual(one, five)
 
+    def test_the_compose_file_is_not_read_as_a_dockerfile(self):
+        """`dockerfile_path` is the Compose file in these results, and the
+        Dockerfile checks would find no USER and no HEALTHCHECK in it."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "compose.yml")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "# Never run this with --privileged\n"
+                    "services:\n  web:\n    image: nginx:1.31.6-alpine\n"
+                )
+            findings = [_finding("LOW", "compose-missing-healthcheck")]
+            results = {**_results(findings, dockerfile_path=path),
+                       "scan_mode": "compose"}
+            score = self.calc.get_score_breakdown(results)["configuration"]
+        self.assertEqual(
+            score, 100.0 - self.calc.COMPOSE_CONFIG_PENALTIES["compose-missing-healthcheck"]
+        )
+
+    def test_an_inline_dockerfile_is_still_scored(self):
+        """Nothing else reads it. Root and HEALTHCHECK are left to the compose
+        rules, because the service can set `user:` and `healthcheck:`."""
+        clean = "FROM nginx:1.31.6-alpine"
+        secret = "FROM nginx:latest\nENV DB_PASSWORD=example\nUSER root\n"
+        scores = [
+            self.calc.get_score_breakdown(
+                {**_results(), "scan_mode": "compose", "inline_dockerfiles": inline})
+            for inline in ([], [clean], [clean, secret])
+        ]
+        # -30 for the password and -15 for :latest.
+        self.assertEqual([s["configuration"] for s in scores], [100.0, 100.0, 55.0])
+        self.assertEqual([s["overall"] for s in scores], [100.0, 100.0, 20.0])
+
+    def test_an_inline_dockerfile_does_not_hide_the_base_image_of_the_next_one(self):
+        pinned = "FROM nginx:1.31.6-alpine"
+        for first, second in (
+            (pinned + "\nRUN nginx -t \\", "FROM nginx:latest"),
+            (pinned + "\nRUN nginx -t \\\n# end\n", "FROM nginx:latest"),
+            (pinned, "ARG TAG=latest\nFROM nginx:$TAG"),
+        ):
+            with self.subTest(first=first, second=second):
+                results = {**_results(), "scan_mode": "compose",
+                           "inline_dockerfiles": [first, second]}
+                self.assertEqual(self.calc._calculate_config_score(results), 85.0)
+
 
 class TestDockerfileConfigurationAxis(unittest.TestCase):
     """The root and base image checks must read the Dockerfile as Docker does."""
@@ -501,7 +547,7 @@ class TestBundledExamples(unittest.TestCase):
         self.assertTrue(scanner.parse(), f"failed to parse {path}")
         findings = scanner.scan()
         calc = SecurityScoreCalculator(skip_llm=True)
-        results = _results(findings, dockerfile_path=path)
+        results = {**_results(findings, dockerfile_path=path), "scan_mode": "compose"}
         return calc.get_score_breakdown(results)["overall"], findings
 
     def test_insecure_example_scores_poorly(self):
@@ -516,11 +562,12 @@ class TestBundledExamples(unittest.TestCase):
         self.assertTrue(findings)
 
     def test_secure_example_scores_well(self):
-        score, _ = self._score_compose(
+        score, findings = self._score_compose(
             "examples/compose/docker-compose-secure.yml"
         )
-        self.assertGreater(
-            score, 70.0,
+        self.assertEqual(findings, [])
+        self.assertEqual(
+            score, 100.0,
             f"the hardened example scored {score}; a secure stack must not be "
             f"penalized or the score carries no signal",
         )

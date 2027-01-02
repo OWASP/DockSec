@@ -687,7 +687,9 @@ class ComposeOrchestrator:
         no_os_inventory: List[Dict[str, str]] = []
         # Read again by the end-of-life check, which runs after the scan.
         service_dockerfiles: List[Dict[str, Optional[str]]] = []
-        
+        # Scored with the compose rules, because nothing else reads them.
+        inline_dockerfiles: List[str] = []
+
         for service_name, config in services.items():
             if not isinstance(config, dict):
                 continue
@@ -696,6 +698,8 @@ class ComposeOrchestrator:
             image_name = config.get('image')
             
             build = config.get('build')
+            if isinstance(build, dict) and build.get('dockerfile_inline'):
+                inline_dockerfiles.append(str(build['dockerfile_inline']))
             # With dockerfile_inline, Compose does not read the Dockerfile that
             # may be in the build context.
             if build and _expects_local_dockerfile(build):
@@ -880,6 +884,7 @@ class ComposeOrchestrator:
             'missing_dockerfiles': missing_dockerfiles,
             'no_os_inventory': no_os_inventory,
             'service_dockerfiles': service_dockerfiles,
+            'inline_dockerfiles': inline_dockerfiles,
             'dockerfile_path': self.compose_path,
             'scan_mode': 'compose',
             'failed_services': failed_services,
