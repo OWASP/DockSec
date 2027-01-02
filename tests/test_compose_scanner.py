@@ -1314,6 +1314,47 @@ def test_variable_defaults_preserve_plain_scalar_types_and_expand_keys(tmp_path)
     assert env["CUSTOM_FLAG"] == "yes"
 
 
+def test_variable_defaults_structured_yaml12_and_key_line_data(tmp_path):
+    """Structured defaults, YAML 1.2 scalars, and CommentedMap .lc line metadata survive expansion."""
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text(
+        "services:\n"
+        "  app:\n"
+        "    image: python:3.12-slim\n"
+        "    cap_add: ${CAPS:-[SYS_ADMIN]}\n"
+        "    ports: ${PORTS:-[8080:8080]}\n"
+        "    environment:\n"
+        "      HEX_VAL: ${HEX_VAL:-0x10}\n"
+        "      OCT_VAL: ${OCT_VAL:-0o10}\n"
+        "      INF_VAL: ${INF_VAL:-.inf}\n"
+        "      NAN_VAL: ${NAN_VAL:-.nan}\n"
+        "      ${ENV_KEY:-CUSTOM_FLAG}: yes\n",
+        encoding="utf-8",
+    )
+    scanner = ComposeScanner(str(compose))
+    assert scanner.parse() is True
+    app = scanner.data["services"]["app"]
+    assert app["cap_add"] == ["SYS_ADMIN"]
+    assert app["ports"] == ["8080:8080"]
+    env = app["environment"]
+    assert env["HEX_VAL"] == 0x10
+    assert env["OCT_VAL"] == 0o10
+    assert env["INF_VAL"] == float("inf")
+    import math
+    assert math.isnan(env["NAN_VAL"])
+    assert env["CUSTOM_FLAG"] == "yes"
+    # Line metadata for renamed dict key is preserved.
+    assert "CUSTOM_FLAG" in env.lc.data
+
+    from docksec.compose_scanner import _resolve_plain_scalar
+    assert _resolve_plain_scalar("foo #bar") == "foo #bar"
+    assert _resolve_plain_scalar("a: b") == "a: b"
+
+    findings = scanner.scan()
+    ids = {f["VulnerabilityID"] for f in findings}
+    assert "compose-dangerous-capabilities" in ids
+
+
 def test_variable_defaults_give_the_same_findings_as_literal_values(tmp_path):
     """Issue #421: a default written in the file is the value Compose uses."""
     literal = (

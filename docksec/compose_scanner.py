@@ -120,24 +120,40 @@ def expand_compose_defaults(text: str) -> str:
     return _expand_defaults(text)
 
 
-def _resolve_plain_scalar(value: str):
-    """Resolve YAML scalar types for an expanded plain (unquoted) string.
+_SCALAR_YAML = YAML()
+_SCALAR_YAML.preserve_quotes = True
 
-    Preserves strings that start with YAML indicator characters (e.g. ``@``,
-    ``#``, ``!``, ``&``) instead of letting YAML treat them as syntax/comments.
+_NON_COLLECTION_INDICATORS = ('@', '#', '!', '&', '*', '|', '>', '%', '`', "'", '"')
+
+
+def _resolve_plain_scalar(value: str):
+    """Resolve YAML 1.2 scalar types and flow collections for an expanded plain value.
+
+    Delegates to ``ruamel.yaml`` so hex (``0x10``), octal, ``.inf``, ``.nan``,
+    timestamps, booleans, ints, floats, nulls, and flow lists/mappings like
+    ``ports: ${P:-[80]}`` or ``cap_add: ${CAPS:-[SYS_ADMIN]}`` match YAML
+    parsing. Strings starting with non-collection YAML indicator characters
+    (e.g. ``@``, ``#``, ``!``, ``&``) or containing inline `` #`` stay literal
+    strings instead of breaking parsing or being truncated as comments.
     """
-    lowered = value.lower()
-    if lowered == "true":
-        return True
-    if lowered == "false":
-        return False
-    if lowered in ("null", "~"):
-        return None
-    if re.fullmatch(r"[+-]?[0-9]+", value):
-        return int(value)
-    if re.fullmatch(r"[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value):
-        return float(value)
-    return value
+    stripped = value.strip()
+    if not stripped:
+        return value
+    if stripped[0] in _NON_COLLECTION_INDICATORS or ' #' in value:
+        return value
+    try:
+        parsed = _SCALAR_YAML.load(value)
+    except Exception:
+        return value
+    if isinstance(parsed, list):
+        if stripped.startswith('[') and stripped.endswith(']'):
+            return parsed
+        return value
+    if isinstance(parsed, dict):
+        if stripped.startswith('{') and stripped.endswith('}'):
+            return parsed
+        return value
+    return parsed
 
 
 def _is_quoted_scalar(value: str) -> bool:
@@ -176,16 +192,38 @@ def expand_compose_defaults_in_data(value):
             isinstance(k, str) and _expand_defaults(k) != k for k in keys
         )
         if has_changed_key:
-            items = [
-                (
-                    _expand_defaults(k) if isinstance(k, str) else k,
-                    expand_compose_defaults_in_data(value[k]),
-                )
-                for k in keys
-            ]
+            old_lc_data = (
+                value.lc.data
+                if hasattr(value, "lc") and hasattr(value.lc, "data")
+                else None
+            )
+            items = []
+            seen_keys = set()
+            for k in keys:
+                new_key = _expand_defaults(k) if isinstance(k, str) else k
+                new_val = expand_compose_defaults_in_data(value[k])
+                lc_entry = old_lc_data.get(k) if old_lc_data is not None else None
+                try:
+                    if new_key in seen_keys:
+                        logger.warning(
+                            "Compose key expansion collision for %r (from %r); later value wins",
+                            new_key,
+                            k,
+                        )
+                    seen_keys.add(new_key)
+                except TypeError:
+                    pass
+                items.append((new_key, new_val, lc_entry))
             value.clear()
-            for new_key, new_val in items:
+            new_lc_data = (
+                value.lc.data
+                if hasattr(value, "lc") and hasattr(value.lc, "data")
+                else None
+            )
+            for new_key, new_val, lc_entry in items:
                 value[new_key] = new_val
+                if new_lc_data is not None and lc_entry is not None:
+                    new_lc_data[new_key] = lc_entry
         else:
             for key in keys:
                 value[key] = expand_compose_defaults_in_data(value[key])
